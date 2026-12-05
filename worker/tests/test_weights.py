@@ -44,6 +44,9 @@ def test_tree_entry_parsing():
         TreeEntry.parse("https:h/x=y#md5:abc")
     with pytest.raises(ValueError):
         TreeEntry.parse("https:h/x=y#sha256:abc")
+    assert TreeEntry.parse("weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4") == TreeEntry(
+        "volume", "weights/fasth3-trim-8step-nvfp4-comfy", "fasth3-trim-8step-nvfp4"
+    )
     with pytest.raises(ValueError):
         TreeEntry.parse("nope/x")
 

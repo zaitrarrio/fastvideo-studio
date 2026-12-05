@@ -2226,7 +2226,6 @@
     ]
    },
    "knobs": [
-    "fv.reference_strength",
     "expand.prompt"
    ],
    "recipe": {
@@ -2303,7 +2302,6 @@
     ]
    },
    "knobs": [
-    "fv.reference_strength",
     "expand.prompt"
    ],
    "recipe": {
@@ -2389,7 +2387,7 @@
    "trees": [
     "weights/h3-base",
     "weights/fasth3-trim-8step",
-    "weights/fasth3-trim-8step-nvfp4"
+    "weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4"
    ],
    "stage": [],
    "vram_gib": 80,
@@ -2792,7 +2790,7 @@
    ],
    "recipe": {
     "variant": "ltx25-distill-sol-nvfp4-taehv",
-    "process": "ltx"
+    "process": "ltx-nvfp4"
    },
    "trees": [
     "weights/ltx25",

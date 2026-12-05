@@ -104,7 +104,13 @@ class TreeEntry:
                     raise ValueError(f"tree entry {entry!r}: sha256 must be 64 hex digits")
             return TreeEntry("https", src.strip("/"), name.strip("/"), sha256)
         if entry.startswith("weights/"):
-            return TreeEntry("volume", entry, entry[len("weights/"):])
+            # `weights/<tree>=<name>`: the tree under another link name (the volume's Trim
+            # ComfyUI file is fv-serve's `fasth3-trim-8step-nvfp4`).
+            rest = entry[len("weights/"):]
+            if "=" in rest:
+                src, name = rest.split("=", 1)
+                return TreeEntry("volume", "weights/" + src, name)
+            return TreeEntry("volume", entry, rest)
         if entry.startswith("h3-rs/"):
             return TreeEntry("volume", entry, entry)
         raise ValueError(f"unknown tree entry {entry!r}")

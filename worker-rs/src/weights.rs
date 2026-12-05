@@ -139,7 +139,12 @@ impl TreeEntry {
             return Ok(e);
         }
         if let Some(rest) = entry.strip_prefix("weights/") {
-            return Ok(t("volume", entry, rest));
+            // `weights/<tree>=<name>`: the tree under another link name (the
+            // volume's Trim ComfyUI file is fv-serve's `fasth3-trim-8step-nvfp4`).
+            return Ok(match rest.split_once('=') {
+                Some((src, name)) => t("volume", &format!("weights/{src}"), name),
+                None => t("volume", entry, rest),
+            });
         }
         if entry.starts_with("h3-rs/") {
             return Ok(t("volume", entry, entry));
@@ -1277,6 +1282,15 @@ mod tests {
         );
         assert!(TreeEntry::parse("https:h/x=y#md5:abc").is_err());
         assert!(TreeEntry::parse("https:h/x=y#sha256:abc").is_err());
+        assert_eq!(
+            TreeEntry::parse("weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4").unwrap(),
+            TreeEntry {
+                kind: "volume".into(),
+                source: "weights/fasth3-trim-8step-nvfp4-comfy".into(),
+                name: "fasth3-trim-8step-nvfp4".into(),
+                sha256: None,
+            }
+        );
         assert!(TreeEntry::parse("nope/x").is_err());
     }
 

@@ -100,6 +100,21 @@ def test_when_knob_with_default_is_dropped_not_refused(catalog):
         catalog.validate({**GOOD, "options": {"attention": "dense", "vsa_sparsity": 0.9}})
 
 
+def test_fastvideo_models_sharing_a_process_need_no_different_process_wide_settings(catalog):
+    # fv-serve refuses to start with ltx25-distill-sol-nvfp4-taehv (process-wide FASTVIDEO_NVFP4=static_6)
+    # beside models that need none: every LTX job failed while loading.
+    proc = lambda i: (catalog.model("fastvideo", i).recipe.get("process") or i)  # noqa: E731
+    assert proc("ltx25-distill-sol-nvfp4-taehv") != proc("ltx25-distill-sol")
+    assert proc("ltx25-distill-dense") == proc("ltx25-distill-sol")
+
+
+def test_only_ltx_ref2v_takes_a_reference_strength(catalog):
+    # fv-serve: "`reference_strength` is not supported by model `h3-ref2v-turbo`".
+    for i in ("h3-ref2v-turbo", "h3-ref2v-max"):
+        assert "fv.reference_strength" not in catalog.model("fastvideo", i).knobs
+    assert "fv.reference_strength" in catalog.model("fastvideo", "ltx25-ref2v").knobs
+
+
 def test_fv_h3_canvases_are_on_the_32_grid(catalog):
     # fv-serve refuses any other H3 canvas ("H3 height and width must be positive multiples of 32"):
     # 480x272 failed every fv-h3 model.

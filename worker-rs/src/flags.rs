@@ -1602,7 +1602,7 @@ mod tests {
         assert_eq!(b["start_s"], json!(0.0));
         assert!((b["end_s"].as_f64().unwrap() - 49.0 / 24.0).abs() < 1e-3);
         assert!(!b.contains_key("size") && !b.contains_key("num_frames") && !b.contains_key("fps"));
-        let j = c.validate(&json!({"engine": "fastvideo", "model": "h3-ref2v-turbo", "task": "ref2v", "prompt": "P", "inputs": {"references": [{"url": "https://e/a.png"}]}, "options": {"reference_strength": 0.5}})).unwrap();
+        let j = c.validate(&json!({"engine": "fastvideo", "model": "ltx25-ref2v", "task": "ref2v", "prompt": "P", "inputs": {"references": [{"url": "https://e/a.png"}]}, "options": {"reference_strength": 0.5}})).unwrap();
         let b = fastvideo_body(
             &j,
             &c.knobs,

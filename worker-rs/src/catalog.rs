@@ -1316,6 +1316,28 @@ pub mod tests {
     }
 
     #[test]
+    fn fastvideo_models_sharing_a_process_need_no_different_process_wide_settings() {
+        // fv-serve refuses to start with `ltx25-distill-sol-nvfp4-taehv` (process-wide
+        // FASTVIDEO_NVFP4=static_6) beside models that need none: every LTX job failed
+        // while loading. The NVFP4 model has a process of its own.
+        let c = catalog();
+        let proc = |id: &str| crate::engines::fastvideo::process_of(c.model("fastvideo", id).unwrap());
+        assert_ne!(proc("ltx25-distill-sol-nvfp4-taehv"), proc("ltx25-distill-sol"));
+        assert_eq!(proc("ltx25-distill-dense"), proc("ltx25-distill-sol"));
+    }
+
+    #[test]
+    fn only_ltx_ref2v_takes_a_reference_strength() {
+        // fv-serve: "`reference_strength` is not supported by model `h3-ref2v-turbo`".
+        let c = catalog();
+        for id in ["h3-ref2v-turbo", "h3-ref2v-max"] {
+            let m = c.model("fastvideo", id).unwrap();
+            assert!(!m.knobs.iter().any(|k| k == "fv.reference_strength"), "{id}");
+        }
+        assert!(c.model("fastvideo", "ltx25-ref2v").unwrap().knobs.iter().any(|k| k == "fv.reference_strength"));
+    }
+
+    #[test]
     fn fv_h3_canvases_are_on_the_32_grid() {
         // fv-serve refuses any other H3 canvas (`H3 height and width must be
         // positive multiples of 32`): 480x272 failed every fv-h3 model.

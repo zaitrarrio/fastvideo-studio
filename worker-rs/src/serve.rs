@@ -943,6 +943,9 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/warm" || path.starts_with("/warm/") {
         return handle_warm(state, req, method, &path);
     }
+    if path == "/netcheck" && method == Method::Get {
+        return reply(req, 200, &netcheck());
+    }
     match (method, path.as_str()) {
         (Method::Get, "/health") => reply(req, 200, &state.health()),
         (Method::Get, "/info") => {
@@ -1035,6 +1038,57 @@ pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
 /// A session for another model restarts fv-serve (it keeps one model
 /// resident), which would kill the sessions already on it: refuse instead,
 /// naming them.
+/// Can this pod do what a WebRTC publish needs: send UDP out and get a reply back? A STUN
+/// binding request to two public servers; the mapped address is the pod's public IP. A live
+/// stream's WHIP publish to Cloudflare Stream failed with `NegotiationTimeout` (2026-12-05).
+pub fn netcheck() -> Value {
+    let targets = [("stun.cloudflare.com", 3478u16), ("stun.l.google.com", 19302u16)];
+    let results: Vec<Value> = targets
+        .iter()
+        .map(|(h, p)| {
+            let mut r = stun_binding(&format!("{h}:{p}"), Duration::from_secs(3));
+            r["server"] = json!(format!("{h}:{p}"));
+            r
+        })
+        .collect();
+    let ok = results.iter().any(|r| r["ok"] == true);
+    json!({"udp_out": ok, "stun": results})
+}
+
+/// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.
+pub fn stun_binding(server: &str, wait: Duration) -> Value {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    let Some(addr) = server.to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4())) else {
+        return json!({"ok": false, "error": "dns: no IPv4 address"});
+    };
+    let sock = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": format!("bind: {e}")}),
+    };
+    let _ = sock.set_read_timeout(Some(wait));
+    let mut req = vec![0u8, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+    req.extend_from_slice(&random_hex(6).as_bytes()[..12]);
+    if let Err(e) = sock.send_to(&req, addr) {
+        return json!({"ok": false, "error": format!("send: {e}")});
+    }
+    let mut buf = [0u8; 1500];
+    let n = match sock.recv_from(&mut buf) {
+        Ok((n, _)) => n,
+        Err(e) => return json!({"ok": false, "error": format!("no reply in {} s: {e}", wait.as_secs())}),
+    };
+    let mut i = 20;
+    while i + 4 <= n {
+        let (t, l) = (u16::from_be_bytes([buf[i], buf[i + 1]]), u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize);
+        if t == 0x0020 && l >= 8 && i + 4 + l <= n {
+            let port = u16::from_be_bytes([buf[i + 6], buf[i + 7]]) ^ 0x2112;
+            let ip = [buf[i + 8] ^ 0x21, buf[i + 9] ^ 0x12, buf[i + 10] ^ 0xA4, buf[i + 11] ^ 0x42];
+            return json!({"ok": true, "mapped": format!("{}.{}.{}.{}:{port}", ip[0], ip[1], ip[2], ip[3])});
+        }
+        i += 4 + l + ((4 - l % 4) % 4);
+    }
+    json!({"ok": true, "mapped": null, "note": "a reply without a mapped address"})
+}
+
 /// `POST /warm {model}` starts staging the model's trees and starting its fv-serve on a thread
 /// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`.
 /// Opening a live stream or a segment session on a cold model used to hold the request for the

@@ -91,6 +91,10 @@ def _default_catalog() -> Path:
     return default_catalog_path()
 
 
+# Volume trees holding the Real-ESRGAN (`h3-rs/assets`) and TAEH3 weights.
+HELPER_TREES = ("h3-rs/assets", "weights/auxiliary/tae/taeh3.safetensors")
+
+
 class Worker:
     def __init__(self, cfg: Config, catalog: Catalog, store: ObjectStore | None, bucket: str | None,
                  weights_store: ObjectStore | None = None, log: Callable[[str], None] | None = None):
@@ -102,6 +106,16 @@ class Worker:
         self.roots = Roots.from_catalog(catalog.trees)
         self.weights = WeightsResolver(self.roots, weights_store or store, log=self.log, dry_run=env_flag("STUDIO_STAGE_DRY_RUN"))
         self.sidecars = SidecarManager(log=self.log, load_timeout_s=cfg.load_timeout_s)
+        # The two helper files the h3 / fastwan options point at (Real-ESRGAN for `upscale`, TAEH3 for
+        # `preview`) are in trees no model lists. They are checked once, below, so they are linked first:
+        # on a fresh pod or a cold worker nothing was linked yet, the check found no file and every
+        # `upscale` / `preview` job was refused (2026-12-05).
+        if self.roots.volume.is_dir():
+            for tree in HELPER_TREES:
+                try:
+                    self.weights.ensure_tree(tree)
+                except Exception as e:  # a missing helper only leaves its option unavailable
+                    self.log(f"helper tree {tree}: {e}")
         self.settings = EngineSettings(
             h3_bin=str(cfg.bin_dir / "h3"), fastwan_bin=str(cfg.bin_dir / "fastwan"), backend=cfg.backend,
             synthetic=cfg.synthetic,

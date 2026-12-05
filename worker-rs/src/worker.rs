@@ -150,6 +150,9 @@ pub struct Worker {
     pub jobs_done: AtomicU64,
 }
 
+/// Volume trees holding the Real-ESRGAN (`h3-rs/assets`) and TAEH3 weights.
+const HELPER_TREES: [&str; 2] = ["h3-rs/assets", "weights/auxiliary/tae/taeh3.safetensors"];
+
 impl Worker {
     pub fn new(
         cfg: Config,
@@ -167,6 +170,18 @@ impl Worker {
             env_flag(&env, "STUDIO_STAGE_DRY_RUN", false),
         );
         let sidecars = SidecarManager::new(log.clone(), cfg.load_timeout_s);
+        // The two helper files the h3 / fastwan options point at (Real-ESRGAN for
+        // `upscale`, TAEH3 for `preview`) are in trees no model lists. They are
+        // checked once, below, so they are linked first: on a fresh pod or a cold
+        // worker nothing was linked yet, the check found no file and every
+        // `upscale` / `preview` job was refused (2026-12-05).
+        if roots.volume.is_dir() {
+            for tree in HELPER_TREES {
+                if let Err(e) = weights.ensure_tree(tree) {
+                    log(&format!("helper tree {tree}: {}", e.message));
+                }
+            }
+        }
         let settings = EngineSettings {
             h3_bin: cfg.bin_dir.join("h3").to_string_lossy().into_owned(),
             fastwan_bin: cfg.bin_dir.join("fastwan").to_string_lossy().into_owned(),
@@ -1151,6 +1166,42 @@ mod tests {
         assert_eq!(fv["FV_PUBLIC_BASE_URL"], "http://127.0.0.1:8777");
         // h3 and fastwan serve their own files; the knob is fv-serve's only.
         assert!(!w.env_for("h3").contains_key("FV_PUBLIC_BASE_URL"));
+    }
+
+    #[test]
+    fn upscale_and_preview_weights_are_linked_before_the_first_job() {
+        // On a fresh pod nothing is linked; the settings used to see no
+        // Real-ESRGAN / TAEH3 file and refuse every upscale / preview job.
+        let dir = crate::tempdir("worker-helpers");
+        let vol = dir.join("vol");
+        std::fs::create_dir_all(vol.join("h3-rs/assets")).unwrap();
+        std::fs::write(vol.join("h3-rs/assets/realesr-animevideov3.safetensors"), b"x").unwrap();
+        std::fs::create_dir_all(vol.join("weights/auxiliary/tae")).unwrap();
+        std::fs::write(vol.join("weights/auxiliary/tae/taeh3.safetensors"), b"x").unwrap();
+        let e: EnvMap = [
+            ("STUDIO_R2_LOCAL_DIR", dir.join("r2").to_str().unwrap()),
+            ("STUDIO_VOLUME", vol.to_str().unwrap()),
+            ("STUDIO_VOLUME_WEIGHTS", vol.join("weights").to_str().unwrap()),
+            ("STUDIO_VOLUME_EXTRAS", vol.join("h3-rs").to_str().unwrap()),
+            ("STUDIO_LINK_ROOT", dir.join("w").to_str().unwrap()),
+            ("STUDIO_STAGE_DIR", dir.join("stage").to_str().unwrap()),
+            ("STUDIO_ESRGAN", dir.join("w/h3-rs/assets/realesr-animevideov3.safetensors").to_str().unwrap()),
+            ("STUDIO_TAEH3", dir.join("w/auxiliary/tae/taeh3.safetensors").to_str().unwrap()),
+            ("STUDIO_JOBS_DIR", dir.join("jobs").to_str().unwrap()),
+            (
+                "STUDIO_CATALOG",
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../catalog/catalog.json")
+                    .to_str()
+                    .unwrap(),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let w = Worker::from_env_map(&e, crate::null_log()).unwrap();
+        assert!(w.settings.esrgan.is_some(), "esrgan: {:?}", w.settings.esrgan);
+        assert!(w.settings.taeh3.is_some(), "taeh3: {:?}", w.settings.taeh3);
     }
 
     #[test]

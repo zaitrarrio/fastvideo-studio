@@ -255,3 +255,4 @@ def test_warm(worker_env, fake_runpod):
     h, fake, root = worker_env
     out = run_job(h, fake_runpod, "warm-1", {"op": "warm", "engine": "fastwan", "model": "fastwan-1.3b"})
     assert out["op"] == "warm" and out["sidecars"]["fastwan"]["alive"] is True
+

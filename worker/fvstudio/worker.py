@@ -335,7 +335,7 @@ class Worker:
         report = Reporter(progress, engine, model.id)
         t0 = time.time()
         report("staging", force=True)
-        staged = self.weights.ensure_model(model.trees, model.stage, lambda d: report("staging", d))
+        staged = self.weights.ensure_model(model.trees, model.stage, lambda d: report("staging", d), self.sidecars.stop_all)
         probe = {"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size[0],
                  "height": model.default_size[1], "frames": model.frames.default}
         job = self.catalog.validate(probe)
@@ -362,7 +362,7 @@ class Worker:
             _, load_s = self.sidecars.ensure("fastvideo", fastvideo.KEY, lambda: Sidecar("fastvideo", fastvideo.KEY, fastvideo.serve_argv(ctx), ctx.env["fastvideo"], ping_probe(f"http://127.0.0.1:{port}/ping")), model.vram_gib, lambda st, t: report("loading", f"{t:.0f} s"))
         report("done", force=True)
         return {"op": "warm", "engine": engine, "model": model.id, "stage_s": staged["stage_s"], "fetched": staged["fetched"],
-                "staged": staged["staged"], "load_s": round(load_s, 1), "total_s": round(time.time() - t0, 1),
+                "staged": staged["staged"], "evicted": staged["evicted"], "load_s": round(load_s, 1), "total_s": round(time.time() - t0, 1),
                 "sidecars": self.sidecars.resident()}
 
     # ---- generate -------------------------------------------------------------------
@@ -378,7 +378,7 @@ class Worker:
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
             report("staging", force=True)
-            staged = self.weights.ensure_model(job.model.trees, job.model.stage, lambda d: report("staging", d))
+            staged = self.weights.ensure_model(job.model.trees, job.model.stage, lambda d: report("staging", d), self.sidecars.stop_all)
             original_prompt = job.prompt
             expanded = self.expand_prompt(job, job_dir, report)
             ctx = self._ctx(job, job_dir, report)

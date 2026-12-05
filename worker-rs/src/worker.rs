@@ -721,6 +721,7 @@ impl Worker {
             &model.trees,
             &model.stage,
             Some(&|d: &str| report.detail("staging", d)),
+            Some(&|| self.sidecars.stop_all()),
         )?;
         let probe = json!({"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size.0, "height": model.default_size.1, "frames": model.frames.default});
         let job = self.catalog.validate(&probe)?;
@@ -790,7 +791,7 @@ impl Worker {
         }
         report.force("done");
         Ok(
-            json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged,
+            json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged, "evicted": staged.evicted,
                   "load_s": crate::py::round_to(load_s, 1), "total_s": crate::py::round_to(now_s() - t0, 1), "sidecars": self.sidecars.resident()}),
         )
     }
@@ -818,6 +819,7 @@ impl Worker {
                 &job.model.trees,
                 &job.model.stage,
                 Some(&|d: &str| report.detail("staging", d)),
+                Some(&|| self.sidecars.stop_all()),
             )?;
             let original_prompt = job.prompt.clone();
             let expanded = self.expand_prompt(&mut job, &job_dir, &report);
@@ -874,6 +876,7 @@ impl Worker {
                 &model.trees,
                 &model.stage,
                 Some(&|d: &str| report.detail("staging", d)),
+                Some(&|| self.sidecars.stop_all()),
             )?;
         }
         let engine_env: EngineEnv = ["h3", "fastwan", "fastvideo"]

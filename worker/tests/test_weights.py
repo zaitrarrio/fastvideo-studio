@@ -8,7 +8,7 @@ import pytest
 
 from fvstudio.errors import JobError
 from fvstudio.r2 import LocalStore
-from fvstudio.weights import COMPLETE_MARKER, Roots, TreeEntry, WeightsResolver
+from fvstudio.weights import COMPLETE_MARKER, LAST_USED_MARKER, Roots, TreeEntry, WeightsResolver
 
 
 def roots(tmp_path) -> Roots:
@@ -219,3 +219,49 @@ def test_object_store_failure_is_a_stage_error(tmp_path):
     with pytest.raises(JobError) as ei:
         r.ensure_tree("r2:fv-weights/weights/fastwan21-1.3b=fastwan")
     assert ei.value.where == "stage" and "AccessDenied" in ei.value.message
+
+
+def _du(d):
+    return sum(p.lstat().st_size for p in d.rglob("*") if p.is_file() and not p.is_symlink())
+
+
+def test_staging_evicts_the_least_recently_used_trees_when_the_disk_is_short(tmp_path):
+    r = roots(tmp_path)
+    for t in "abcd":
+        (r.volume_weights / t / "transformer").mkdir(parents=True)
+        (r.volume_weights / t / "transformer" / "w.bin").write_bytes(b"x" * 1000)
+        (r.volume_weights / t / "config.json").write_text("{}")
+    cap = {"bytes": 2600}
+    w = WeightsResolver(r, None, log=lambda s: None, stage_reserve=0, disk_free=lambda p: max(cap["bytes"] - _du(r.stage_dir), 0))
+    stops = []
+    model = lambda t: ((f"weights/{t}",), (f"{t}:transformer",))  # noqa: E731
+    for t in "ab":
+        out = w.ensure_model(*model(t), None, lambda: stops.append(t))
+        assert out["staged"] == [f"{t}:transformer"] and out["evicted"] == []
+        assert (r.stage_dir / t / LAST_USED_MARKER).is_file()
+        os.utime(r.stage_dir / t / LAST_USED_MARKER, (1e9 + len(stops), 1e9 + ord(t)))  # a is older than b
+    assert stops == []
+    # c needs 1000 bytes, 600 are free: a (the oldest use) goes, b stays.
+    out = w.ensure_model(*model("c"), None, lambda: stops.append("c"))
+    assert out["evicted"] == ["a"] and out["staged"] == ["c:transformer"]
+    assert stops == ["c"]
+    assert not (r.stage_dir / "a").exists()
+    assert (r.stage_dir / "b" / COMPLETE_MARKER).is_file() and (r.stage_dir / "c" / COMPLETE_MARKER).is_file()
+    a = r.link_root / "a"
+    assert a.is_symlink() and os.path.realpath(a) == os.path.realpath(r.volume_weights / "a")
+    assert (a / "transformer/w.bin").is_file()
+    # Using b again makes it the newest: the next eviction takes c.
+    os.utime(r.stage_dir / "c" / LAST_USED_MARKER, (1e9, 1e9))
+    out = w.ensure_model(*model("b"), None, None)
+    assert out["staged"] == [] and out["evicted"] == []
+    out = w.ensure_model(*model("d"), None, None)
+    assert out["evicted"] == ["c"]
+    # A disk too small for the model even when everything else is gone.
+    cap["bytes"] = 900
+    with pytest.raises(JobError, match="container disk: .*raise the pod's disk"):
+        w.ensure_model(*model("a"), None, None)
+    assert not (r.stage_dir / "b").exists() and not (r.stage_dir / "d").exists()
+    cap["bytes"] = 1100
+    w.ensure_model(*model("d"), None, None)
+    out = w.ensure_model(*model("d"), None, None)
+    assert out["evicted"] == [] and out["staged"] == []

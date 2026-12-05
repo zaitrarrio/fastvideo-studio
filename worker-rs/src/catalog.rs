@@ -789,8 +789,10 @@ impl Catalog {
         if prompt.is_empty() && !PROMPT_OPTIONAL_TASKS.contains(&task_id.as_str()) {
             return Err(bad("prompt is required".into()));
         }
+        // The page sends every field; an empty negative prompt is none.
         let negative = match obj.get("negative_prompt") {
             None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.is_empty() => None,
             Some(v) => {
                 if !model.negative_prompt {
                     return Err(bad(format!("model {} takes no negative_prompt", model.id)));
@@ -1311,6 +1313,19 @@ pub mod tests {
             e.message,
             "option vsa_sparsity applies only when attention is 'vsa' (it is 'dense')"
         );
+    }
+
+    #[test]
+    fn an_empty_negative_prompt_is_none() {
+        let c = catalog();
+        let j = c
+            .validate(&json!({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": ""}))
+            .unwrap();
+        assert!(j.negative_prompt.is_none());
+        let e = c
+            .validate(&json!({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": "blurry"}))
+            .unwrap_err();
+        assert!(e.message.contains("takes no negative_prompt"), "{}", e.message);
     }
 
     #[test]

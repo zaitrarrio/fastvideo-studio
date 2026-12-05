@@ -38,6 +38,20 @@ from .r2 import ObjectStore
 
 STAGE_PARALLEL = 8
 COMPLETE_MARKER = ".complete"
+# Touched in a staged tree (or beside a fetched file) each time a model uses
+# it: the eviction order under disk pressure.
+LAST_USED_MARKER = ".last-used"
+# Bytes kept free on the container disk after staging (job directories, part
+# files, the engines' scratch).
+STAGE_RESERVE_BYTES = 8 << 30
+
+
+def disk_free_bytes(path: Path) -> int | None:
+    """Free bytes on the filesystem holding `path`; None when unknown."""
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return None
 REVISION_MARKER = ".fv-revision"
 STUDIO_FILES_MARKER = ".studio-files"  # files this worker fetched (subset fetches)
 
@@ -117,6 +131,9 @@ class WeightsResolver:
     weights_bucket: str = "fv-weights"
     log: Log = field(default=lambda s: None)
     dry_run: bool = False  # tests: never copy
+    # free bytes on the stage disk (tests: a fake disk of fixed size)
+    disk_free: Callable[[Path], int | None] = field(default=disk_free_bytes)
+    stage_reserve: int = STAGE_RESERVE_BYTES  # bytes kept free after staging (tests: 0)
 
     # ---- status ------------------------------------------------------------
 
@@ -134,9 +151,20 @@ class WeightsResolver:
 
     # ---- ensure --------------------------------------------------------------
 
-    def ensure_model(self, trees: tuple[str, ...], stage: tuple[str, ...], progress: Callable[[str], None] | None = None) -> dict:
-        """Every tree present and linked, then the stage entries copied.
-        Returns `{"stage_s": float, "fetched": [...], "staged": [...]}`."""
+    def ensure_model(
+        self,
+        trees: tuple[str, ...],
+        stage: tuple[str, ...],
+        progress: Callable[[str], None] | None = None,
+        before_evict: Callable[[], None] | None = None,
+    ) -> dict:
+        """Every tree present and linked, then the stage entries copied. When
+        the container disk cannot hold the copies, staged trees of other
+        models go first, least recently used first (`before_evict` runs once
+        before the first removal: the worker stops its sidecars, whose open
+        files would otherwise keep the space). A 300 GB pod disk holds three
+        or four H3 recipes; the fifth model used to fail with ENOSPC.
+        Returns `{"stage_s": float, "fetched": [...], "staged": [...], "evicted": [...]}`."""
         t0 = time.time()
         fetched: list[str] = []
         staged: list[str] = []
@@ -145,12 +173,141 @@ class WeightsResolver:
                 progress(f"weights: {entry}")
             if self.ensure_tree(entry):
                 fetched.append(entry)
+        # What this model keeps on the container disk: its trees (fetched
+        # ones live there) and the trees it stages.
+        keep = [TreeEntry.parse(e).name for e in trees] + [s.partition(":")[0] for s in stage]
+        need = sum(self._stage_missing_bytes(s) for s in stage)
+        evicted = self._make_disk_room(need, keep, progress, before_evict) if need else []
         for s in stage:
             if progress:
                 progress(f"staging {s}")
             if self.stage(s):
                 staged.append(s)
-        return {"stage_s": round(time.time() - t0, 3), "fetched": fetched, "staged": staged}
+        for name in keep:
+            self._touch_last_used(name)
+        return {"stage_s": round(time.time() - t0, 3), "fetched": fetched, "staged": staged, "evicted": evicted}
+
+    def _stage_missing_bytes(self, spec: str) -> int:
+        """Bytes `stage(spec)` would still copy: the files of its subs missing
+        from the staged copy or there at another size."""
+        tree, _, subs_s = spec.partition(":")
+        src = self._resolve_source_dir(tree)
+        if src is None:
+            return 0
+        dst = self.roots.stage_dir / tree
+        if os.path.realpath(src) == os.path.realpath(dst):
+            return 0
+        subs = [s for s in subs_s.split(",") if s] or sorted(e.name for e in src.iterdir() if not e.name.startswith(".."))
+        need = 0
+        for sub in subs:
+            s = src / sub
+            files = [s] if s.is_file() else ([p for p in s.rglob("*") if p.is_file()] if s.is_dir() else [])
+            for f in files:
+                size = f.stat().st_size
+                d = dst / f.relative_to(src)
+                if not d.is_file() or d.stat().st_size != size:
+                    need += size
+        return need
+
+    def _staged_candidates(self) -> list[tuple[str, Path, float]]:
+        """The staged trees and fetched files on the container disk, as (name
+        under the stage dir, path, last use), oldest first. A directory that
+        holds only other directories or links (`h3-rs/`, `h3-turbo-fl2v/`)
+        is a group: its children are the candidates."""
+
+        def last_used(p: Path) -> float:
+            marker = p / LAST_USED_MARKER if p.is_dir() else p.with_name(p.name + LAST_USED_MARKER)
+            try:
+                return marker.stat().st_mtime
+            except OSError:
+                try:
+                    return p.lstat().st_mtime
+                except OSError:
+                    return 0.0
+
+        def is_group(p: Path) -> bool:
+            if not p.is_dir() or (p / COMPLETE_MARKER).exists():
+                return False
+            entries = list(p.iterdir())
+            return bool(entries) and not any(e.is_file() and not e.is_symlink() for e in entries)
+
+        skip = lambda n: n.endswith(LAST_USED_MARKER) or n.endswith(".part")  # noqa: E731
+        out: list[tuple[str, Path, float]] = []
+        if not self.roots.stage_dir.is_dir():
+            return out
+        for e in self.roots.stage_dir.iterdir():
+            if skip(e.name):
+                continue
+            if is_group(e):
+                out.extend((f"{e.name}/{c.name}", c, last_used(c)) for c in e.iterdir() if not skip(c.name))
+            else:
+                out.append((e.name, e, last_used(e)))
+        out.sort(key=lambda t: t[2])
+        return out
+
+    def _make_disk_room(
+        self,
+        need: int,
+        keep: list[str],
+        progress: Callable[[str], None] | None,
+        before_evict: Callable[[], None] | None,
+    ) -> list[str]:
+        """Free `need` + the reserve on the stage disk by removing other
+        models' staged trees, least recently used first."""
+        want = need + self.stage_reserve
+        free = self.disk_free(self.roots.stage_dir)
+        if free is None or free >= want:
+            return []
+        overlaps = lambda name: any(k == name or k.startswith(name + "/") or name.startswith(k + "/") for k in keep)  # noqa: E731
+        gb = lambda b: b / 1e9  # noqa: E731
+        evicted: list[str] = []
+        for name, path, _ in self._staged_candidates():
+            if free >= want:
+                break
+            if overlaps(name):
+                continue
+            if not evicted and before_evict:
+                before_evict()
+            files = [p for p in path.rglob("*") if p.is_file() and not p.is_symlink()] if path.is_dir() else [path]
+            size = sum(f.lstat().st_size for f in files)
+            msg = f"evicting staged {name} ({gb(size):.1f} GB): {gb(free):.1f} GB free, staging needs {gb(want):.1f} GB"
+            self.log(msg)
+            if progress:
+                progress(msg)
+            self._remove_staged(name, path)
+            evicted.append(name)
+            free = self.disk_free(self.roots.stage_dir)
+            if free is None:
+                free = want
+        if free < want:
+            raise JobError(
+                "stage",
+                f"container disk: {gb(free):.1f} GB free, staging needs {gb(need):.1f} GB (+ {gb(self.stage_reserve):.1f} GB reserve) and "
+                "nothing else is staged to evict: raise the pod's disk (POD_DISK_GB / the endpoint's container disk)",
+            )
+        return evicted
+
+    def _remove_staged(self, name: str, path: Path) -> None:
+        """Remove a staged copy or fetched file and point its link back at the
+        volume (a fetched tree loses its link: `ensure_tree` fetches it again)."""
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+            path.with_name(path.name + LAST_USED_MARKER).unlink(missing_ok=True)
+        link = self.roots.link_root / name
+        if link.is_symlink():
+            link.unlink()
+        vol = self._resolve_source_dir(name)
+        if vol is not None:
+            self._link(link, vol)
+
+    def _touch_last_used(self, name: str) -> None:
+        p = self.roots.stage_dir / name
+        if p.is_dir():
+            (p / LAST_USED_MARKER).touch()
+        elif p.is_file():
+            p.with_name(p.name + LAST_USED_MARKER).touch()
 
     def ensure_tree(self, entry: str) -> bool:
         """One tree present under the link root; an object-store failure (a

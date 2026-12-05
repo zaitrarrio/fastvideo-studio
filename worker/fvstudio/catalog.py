@@ -364,6 +364,8 @@ class Catalog:
         if not prompt and task_id not in PROMPT_OPTIONAL_TASKS:
             raise bad("prompt is required")
         negative = inp.get("negative_prompt")
+        if negative == "":
+            negative = None  # the page sends every field; an empty one is none
         if negative is not None:
             if not model.negative_prompt:
                 raise bad(f"model {model.id} takes no negative_prompt")

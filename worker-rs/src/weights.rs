@@ -173,6 +173,32 @@ pub struct EnsureReport {
     pub stage_s: f64,
     pub fetched: Vec<String>,
     pub staged: Vec<String>,
+    /// Staged trees removed from the container disk to make room (names
+    /// under the stage dir), least recently used first.
+    pub evicted: Vec<String>,
+}
+
+/// Touched in a staged tree (or beside a fetched file) each time a model
+/// uses it: the eviction order under disk pressure.
+pub const LAST_USED_MARKER: &str = ".last-used";
+
+/// Bytes kept free on the container disk after staging: job directories,
+/// part files, the engines' own scratch.
+pub const STAGE_RESERVE_BYTES: u64 = 8 << 30;
+
+/// Free bytes on the filesystem holding `path` (`df`): None when unknown.
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    let out = std::process::Command::new("df")
+        .arg("-B1")
+        .arg("--output=avail")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().last()?.trim().parse().ok()
 }
 
 pub struct WeightsResolver {
@@ -184,6 +210,10 @@ pub struct WeightsResolver {
     pub dry_run: bool,
     /// tests: `http` against a local server
     pub https_scheme: String,
+    /// Free bytes on the stage disk (tests: a fake disk of fixed size).
+    pub disk_free: Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>,
+    /// Bytes kept free after staging (`STAGE_RESERVE_BYTES`; tests: 0).
+    pub stage_reserve: u64,
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -230,6 +260,8 @@ impl WeightsResolver {
             log,
             dry_run,
             https_scheme: "https".into(),
+            disk_free: Arc::new(disk_free_bytes),
+            stage_reserve: STAGE_RESERVE_BYTES,
         }
     }
 
@@ -258,11 +290,19 @@ impl WeightsResolver {
     // ---- ensure --------------------------------------------------------------
 
     /// Every tree present and linked, then the stage entries copied.
+    /// Every tree present and linked, then the stage entries copied. When
+    /// the container disk cannot hold the copies, staged trees of other
+    /// models go first, least recently used first (`before_evict` runs once
+    /// before the first removal: the worker stops its sidecars, whose open
+    /// files would otherwise keep the space). A 300 GB pod disk holds three
+    /// or four H3 recipes: the fifth model used to fail with ENOSPC
+    /// (2026-12-05, `docs/runs/2026-12-05-runpod-6000s-every-model`).
     pub fn ensure_model(
         &self,
         trees: &[String],
         stage: &[String],
         progress: Option<&dyn Fn(&str)>,
+        before_evict: Option<&dyn Fn()>,
     ) -> JobResult<EnsureReport> {
         let t0 = now_s();
         let mut fetched = Vec::new();
@@ -275,6 +315,24 @@ impl WeightsResolver {
                 fetched.push(entry.clone());
             }
         }
+        // What this model keeps on the container disk: its trees (fetched
+        // ones live there) and the trees it stages.
+        let mut keep: Vec<String> = trees
+            .iter()
+            .filter_map(|e| TreeEntry::parse(e).ok())
+            .map(|t| t.name)
+            .collect();
+        keep.extend(
+            stage
+                .iter()
+                .map(|s| s.split_once(':').map(|(t, _)| t).unwrap_or(s).to_string()),
+        );
+        let need: u64 = stage.iter().map(|s| self.stage_missing_bytes(s)).sum();
+        let evicted = if need > 0 {
+            self.make_disk_room(need, &keep, progress, before_evict)?
+        } else {
+            Vec::new()
+        };
         for s in stage {
             if let Some(p) = progress {
                 p(&format!("staging {s}"));
@@ -283,11 +341,234 @@ impl WeightsResolver {
                 staged.push(s.clone());
             }
         }
+        for name in &keep {
+            self.touch_last_used(name);
+        }
         Ok(EnsureReport {
             stage_s: crate::py::round_to(now_s() - t0, 3),
             fetched,
             staged,
+            evicted,
         })
+    }
+
+    /// Bytes `stage(spec)` would still copy: the files of its subs that are
+    /// missing from the staged copy or there at another size.
+    fn stage_missing_bytes(&self, spec: &str) -> u64 {
+        let (tree, subs_s) = spec.split_once(':').unwrap_or((spec, ""));
+        let Some(src) = self.resolve_source_dir(tree) else {
+            return 0;
+        };
+        let dst = self.roots.stage_dir.join(tree);
+        if realpath(&src) == realpath(&dst) {
+            return 0;
+        }
+        let subs: Vec<String> = if subs_s.is_empty() {
+            std::fs::read_dir(&src)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .filter(|n| !n.starts_with(".."))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            subs_s.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()
+        };
+        let mut need = 0u64;
+        for sub in subs {
+            let s = src.join(&sub);
+            let mut files = Vec::new();
+            if s.is_file() {
+                files.push(s.clone());
+            } else if s.is_dir() {
+                files_under(&s, &mut files);
+            }
+            for f in files {
+                let Ok(size) = std::fs::metadata(&f).map(|m| m.len()) else {
+                    continue;
+                };
+                let d = dst.join(f.strip_prefix(&src).unwrap());
+                let have = std::fs::metadata(&d).ok().filter(|m| m.is_file()).map(|m| m.len());
+                if have != Some(size) {
+                    need += size;
+                }
+            }
+        }
+        need
+    }
+
+    /// The staged trees and fetched files on the container disk, as (name
+    /// under the stage dir, path, last use). A directory that holds only
+    /// other directories or links (`h3-rs/`, `h3-turbo-fl2v/`) is a group:
+    /// its children are the candidates.
+    fn staged_candidates(&self) -> Vec<(String, PathBuf, std::time::SystemTime)> {
+        fn last_used(p: &Path) -> std::time::SystemTime {
+            let marker = if p.is_dir() {
+                p.join(LAST_USED_MARKER)
+            } else {
+                PathBuf::from(format!("{}{}", p.display(), LAST_USED_MARKER))
+            };
+            std::fs::metadata(&marker)
+                .or_else(|_| std::fs::symlink_metadata(p))
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH)
+        }
+        fn is_group(p: &Path) -> bool {
+            if !p.is_dir() || p.join(COMPLETE_MARKER).exists() {
+                return false;
+            }
+            let Ok(rd) = std::fs::read_dir(p) else {
+                return false;
+            };
+            let mut any = false;
+            for e in rd.flatten() {
+                any = true;
+                let ft = e.file_type();
+                if ft.map(|t| t.is_file()).unwrap_or(true) {
+                    return false;
+                }
+            }
+            any
+        }
+        let mut out = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&self.roots.stage_dir) else {
+            return out;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(LAST_USED_MARKER) || name.ends_with(".part") {
+                continue;
+            }
+            let p = e.path();
+            if is_group(&p) {
+                if let Ok(rd2) = std::fs::read_dir(&p) {
+                    for c in rd2.flatten() {
+                        let cname = c.file_name().to_string_lossy().into_owned();
+                        if cname.ends_with(LAST_USED_MARKER) || cname.ends_with(".part") {
+                            continue;
+                        }
+                        let cp = c.path();
+                        out.push((format!("{name}/{cname}"), cp.clone(), last_used(&cp)));
+                    }
+                }
+            } else {
+                out.push((name, p.clone(), last_used(&p)));
+            }
+        }
+        out.sort_by_key(|(_, _, t)| *t);
+        out
+    }
+
+    /// Free `need` + the reserve on the stage disk by removing other models'
+    /// staged trees, least recently used first. Returns what was removed.
+    fn make_disk_room(
+        &self,
+        need: u64,
+        keep: &[String],
+        progress: Option<&dyn Fn(&str)>,
+        before_evict: Option<&dyn Fn()>,
+    ) -> JobResult<Vec<String>> {
+        let want = need.saturating_add(self.stage_reserve);
+        let Some(mut free) = (self.disk_free)(&self.roots.stage_dir) else {
+            return Ok(Vec::new());
+        };
+        if free >= want {
+            return Ok(Vec::new());
+        }
+        let overlaps = |name: &str| {
+            keep.iter().any(|k| {
+                k == name || k.starts_with(&format!("{name}/")) || name.starts_with(&format!("{k}/"))
+            })
+        };
+        let gb = |b: u64| b as f64 / 1e9;
+        let mut evicted = Vec::new();
+        for (name, path, _) in self.staged_candidates() {
+            if free >= want {
+                break;
+            }
+            if overlaps(&name) {
+                continue;
+            }
+            if evicted.is_empty() {
+                if let Some(f) = before_evict {
+                    f();
+                }
+            }
+            let mut files = Vec::new();
+            if path.is_dir() {
+                files_under(&path, &mut files);
+            } else {
+                files.push(path.clone());
+            }
+            let bytes: u64 = files
+                .iter()
+                .filter_map(|f| std::fs::symlink_metadata(f).ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum();
+            let msg = format!(
+                "evicting staged {name} ({:.1} GB): {:.1} GB free, staging needs {:.1} GB",
+                gb(bytes),
+                gb(free),
+                gb(want)
+            );
+            (self.log)(&msg);
+            if let Some(p) = progress {
+                p(&msg);
+            }
+            self.remove_staged(&name, &path)
+                .map_err(|e| JobError::stage(format!("evict {name}: {e:#}")))?;
+            evicted.push(name);
+            free = (self.disk_free)(&self.roots.stage_dir).unwrap_or(u64::MAX);
+        }
+        if free < want {
+            return Err(JobError::stage(format!(
+                "container disk: {:.1} GB free, staging needs {:.1} GB (+ {:.1} GB reserve) and \
+                 nothing else is staged to evict: raise the pod's disk (POD_DISK_GB / the \
+                 endpoint's container disk)",
+                gb(free),
+                gb(need),
+                gb(self.stage_reserve)
+            )));
+        }
+        Ok(evicted)
+    }
+
+    /// Remove a staged copy or fetched file and point its link back at the
+    /// volume (a fetched tree loses its link: `ensure_tree` fetches it
+    /// again on its next use).
+    fn remove_staged(&self, name: &str, path: &Path) -> anyhow::Result<()> {
+        if path.is_dir() && !is_symlink(path) {
+            std::fs::remove_dir_all(path)?;
+        } else {
+            std::fs::remove_file(path)?;
+            let marker = PathBuf::from(format!("{}{}", path.display(), LAST_USED_MARKER));
+            let _ = std::fs::remove_file(marker);
+        }
+        let link = self.roots.link_root.join(name);
+        if is_symlink(&link) {
+            std::fs::remove_file(&link)?;
+        }
+        if let Some(vol) = self.resolve_source_dir(name) {
+            self.link(&link, &vol)?;
+        }
+        Ok(())
+    }
+
+    /// Record a use of a staged tree or fetched file (nothing for volume links).
+    fn touch_last_used(&self, name: &str) {
+        let p = self.roots.stage_dir.join(name);
+        let marker = if p.is_dir() {
+            p.join(LAST_USED_MARKER)
+        } else if p.is_file() {
+            PathBuf::from(format!("{}{}", p.display(), LAST_USED_MARKER))
+        } else {
+            return;
+        };
+        if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&marker) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
     }
 
     /// One tree present under the link root; an object-store failure (a
@@ -1261,7 +1542,7 @@ mod tests {
         std::fs::create_dir_all(r.volume_weights.join("fastwan")).unwrap();
         let w = resolver(r.clone(), None);
         let out = w
-            .ensure_model(&["weights/fastwan".to_string()], &[], None)
+            .ensure_model(&["weights/fastwan".to_string()], &[], None, None)
             .unwrap();
         assert!(out.fetched.is_empty() && out.staged.is_empty() && out.stage_s >= 0.0);
         let dry = WeightsResolver {
@@ -1270,6 +1551,90 @@ mod tests {
         };
         assert!(!dry.stage("fastwan").unwrap());
         assert!(!r.stage_dir.join("fastwan").exists() && is_symlink(&r.link_root.join("fastwan")));
+    }
+
+    /// Bytes of the regular files under `dir` (links not followed).
+    fn du(dir: &Path) -> u64 {
+        let mut files = Vec::new();
+        files_under(dir, &mut files);
+        files
+            .iter()
+            .filter_map(|f| std::fs::symlink_metadata(f).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    #[test]
+    fn staging_evicts_the_least_recently_used_trees_when_the_disk_is_short() {
+        let dir = tempdir("w-evict");
+        let r = roots(&dir);
+        for t in ["a", "b", "c", "d"] {
+            let d = r.volume_weights.join(t).join("transformer");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("w.bin"), vec![b'x'; 1000]).unwrap();
+            std::fs::write(r.volume_weights.join(t).join("config.json"), b"{}").unwrap();
+        }
+        // A fake disk of `cap` bytes holding the stage dir.
+        let cap = Arc::new(std::sync::atomic::AtomicU64::new(2600));
+        let stage_dir = r.stage_dir.clone();
+        let cap2 = cap.clone();
+        let w = WeightsResolver {
+            stage_reserve: 0,
+            disk_free: Arc::new(move |_: &Path| {
+                Some(cap2.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(du(&stage_dir)))
+            }),
+            ..resolver(r.clone(), None)
+        };
+        let stops = std::cell::Cell::new(0usize);
+        let hook = || stops.set(stops.get() + 1);
+        let model = |t: &str| (vec![format!("weights/{t}")], vec![format!("{t}:transformer")]);
+        for t in ["a", "b"] {
+            let (trees, stage) = model(t);
+            let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+            assert_eq!(out.staged, stage);
+            assert!(out.evicted.is_empty());
+            assert!(r.stage_dir.join(t).join(LAST_USED_MARKER).is_file());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(stops.get(), 0);
+        // c needs 1000 bytes, 600 are free: a (the oldest use) goes, b stays.
+        let (trees, stage) = model("c");
+        let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+        assert_eq!(out.evicted, vec!["a".to_string()]);
+        assert_eq!(out.staged, stage);
+        assert_eq!(stops.get(), 1, "the sidecars are stopped once, before the first removal");
+        assert!(!r.stage_dir.join("a").exists());
+        assert!(r.stage_dir.join("b").join(COMPLETE_MARKER).is_file());
+        assert!(r.stage_dir.join("c").join(COMPLETE_MARKER).is_file());
+        // a's link points back at the volume; it still resolves.
+        let a = r.link_root.join("a");
+        assert!(is_symlink(&a));
+        assert_eq!(realpath(&a), realpath(&r.volume_weights.join("a")));
+        assert!(a.join("transformer/w.bin").is_file());
+        // Using b again makes it the newest: the next eviction takes c.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (trees, stage) = model("b");
+        let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+        assert!(out.staged.is_empty() && out.evicted.is_empty());
+        let (trees, stage) = model("d");
+        let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+        assert_eq!(out.evicted, vec!["c".to_string()]);
+        // A disk too small for the model even when everything else is gone.
+        cap.store(900, std::sync::atomic::Ordering::SeqCst);
+        let (trees, stage) = model("a");
+        let e = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap_err();
+        assert_eq!(e.where_, "stage");
+        assert!(e.message.contains("container disk") && e.message.contains("raise the pod's disk"), "{}", e.message);
+        assert!(!r.stage_dir.join("b").exists() && !r.stage_dir.join("d").exists());
+        // The model's own trees are never evicted: with d kept, only b's
+        // removal was available (already gone), so a smaller need fits.
+        cap.store(1100, std::sync::atomic::Ordering::SeqCst);
+        let (trees, stage) = model("d");
+        w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+        let (trees, stage) = model("d");
+        let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
+        assert!(out.evicted.is_empty() && out.staged.is_empty());
     }
 
     /// Serve one body at every path on a local port, in a thread.

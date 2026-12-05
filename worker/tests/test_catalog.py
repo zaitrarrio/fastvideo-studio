@@ -100,6 +100,13 @@ def test_when_knob_with_default_is_dropped_not_refused(catalog):
         catalog.validate({**GOOD, "options": {"attention": "dense", "vsa_sparsity": 0.9}})
 
 
+def test_an_empty_negative_prompt_is_none(catalog):
+    j = catalog.validate({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": ""})
+    assert j.negative_prompt is None
+    with pytest.raises(JobError, match="takes no negative_prompt"):
+        catalog.validate({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": "blurry"})
+
+
 def test_long_video_cache_must_hold_the_sink_and_a_block(catalog):
     long = lambda **o: {"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o}  # noqa: E731
     catalog.validate(long(cache_frames=6, sink_frames=3))

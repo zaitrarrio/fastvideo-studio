@@ -14,6 +14,19 @@ use crate::{httpc, py};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
+/// `h3 regen2k` needs a draft of at least 121 frames (`h3-model/src/regen.rs`).
+const REGEN_MIN_DRAFT_FRAMES: u64 = 121;
+
+fn check_regen_draft(y4m: &Path) -> JobResult<()> {
+    match fr::read_y4m_info(y4m) {
+        Ok(info) if info.frames < REGEN_MIN_DRAFT_FRAMES => Err(JobError::validate(format!(
+            "the draft has {} frames; Regenerate-2K needs at least {REGEN_MIN_DRAFT_FRAMES} (about 5 s at 24 fps)",
+            info.frames
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub const ENGINE: &str = "h3";
 /// h3 serve's cap on a body with media (inputs.max_body_bytes)
 pub const SERVE_BODY_MAX: u64 = 64 * 1024 * 1024;
@@ -244,7 +257,7 @@ pub fn prepare_media(ctx: &Ctx, job: &Job) -> JobResult<H3Media> {
     if let Some(m) = job.inputs.get("draft") {
         let lm = md::fetch_media(m, &mdir, "draft", ctx.store_ref(), ctx.bucket.as_deref())?;
         let is_y4m = lm.path.extension().map(|e| e == "y4m").unwrap_or(false);
-        out.draft = Some(if is_y4m {
+        let draft = if is_y4m {
             s(&lm.path)
         } else {
             s(&mux::to_y4m(
@@ -256,7 +269,13 @@ pub fn prepare_media(ctx: &Ctx, job: &Job) -> JobResult<H3Media> {
                 None,
             )
             .map_err(|e| anyhow::anyhow!("RuntimeError: {e}"))?)
-        });
+        };
+        // `h3 regen2k` refuses a shorter draft only after loading the model
+        // (75 s on the Server Edition): say so before the stage and the load.
+        if job.task == "regen2k" {
+            check_regen_draft(Path::new(&draft))?;
+        }
+        out.draft = Some(draft);
     }
     Ok(out)
 }
@@ -462,6 +481,28 @@ fn run_cli_job(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_short_regen2k_draft_is_refused_before_the_load() {
+        let dir = crate::tempdir("h3-draft");
+        let y4m = |name: &str, frames: usize| {
+            let p = dir.join(name);
+            let mut b = b"YUV4MPEG2 W16 H16 F24:1 Ip C420jpeg\n".to_vec();
+            for _ in 0..frames {
+                b.extend_from_slice(b"FRAME\n");
+                b.extend(std::iter::repeat(0u8).take(16 * 16 * 3 / 2));
+            }
+            std::fs::write(&p, b).unwrap();
+            p
+        };
+        let e = check_regen_draft(&y4m("short.y4m", 48)).unwrap_err();
+        assert_eq!(e.where_, "validate");
+        assert_eq!(
+            e.message,
+            "the draft has 48 frames; Regenerate-2K needs at least 121 (about 5 s at 24 fps)"
+        );
+        check_regen_draft(&y4m("ok.y4m", 121)).unwrap();
+    }
+
     use super::*;
     use crate::tempdir;
 

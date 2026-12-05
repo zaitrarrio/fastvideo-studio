@@ -1565,7 +1565,7 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/fasth3-trim-8step-nvfp4"
+    "r2:fv-weights/weights/fasth3-trim-8step-nvfp4=fasth3-trim-8step-nvfp4"
    ],
    "stage": [
     "fasth3-trim-8step-nvfp4",
@@ -1573,7 +1573,7 @@
    ],
    "vram_gib": 28,
    "min_sm": 80,
-   "verify": "the exact NVFP4 file name under diffusion_models/"
+   "verify": "the volume's fasth3-trim-8step-nvfp4 has no diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors (it stages in 4 s; the tree was set aside as .broken-2026-12-03): fetched from the R2 weights store by its manifest (11.9 GB) until the volume's tree is refilled"
   },
   {
    "id": "pika-flex",
@@ -2389,7 +2389,7 @@
    "trees": [
     "weights/h3-base",
     "weights/fasth3-trim-8step",
-    "weights/fasth3-trim-8step-nvfp4"
+    "r2:fv-weights/weights/fasth3-trim-8step-nvfp4=fasth3-trim-8step-nvfp4"
    ],
    "stage": [],
    "vram_gib": 80,

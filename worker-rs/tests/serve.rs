@@ -404,6 +404,7 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
     let pod = Pod::start(env);
     assert_eq!(pod.call("POST", "/warm", Some(json!({"model": "nope"})), true).0, 400);
     assert_eq!(pod.call("GET", "/warm/ltx25-distill-sol", None, true).0, 404);
+    assert_eq!(pod.call("GET", "/logs/fastvideo", None, true).0, 404, "no sidecar, no log");
     let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
     assert!(code == 202 || code == 200, "{code} {w}");
     assert!(w["state"] == "loading" || w["state"] == "ready", "{w}");

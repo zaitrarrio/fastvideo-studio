@@ -946,6 +946,20 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/netcheck" && method == Method::Get {
         return reply(req, 200, &netcheck());
     }
+    // The last lines a sidecar printed (`?n=` lines, default 200): the only way to see what an
+    // fv-serve did around a stream that failed without an error of its own.
+    if let (Method::Get, Some(rest)) = (&method, path.strip_prefix("/logs/")) {
+        let n = url
+            .split_once("n=")
+            .and_then(|(_, v)| v.split('&').next())
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(200)
+            .min(2000);
+        return match state.worker.sidecars.get(rest) {
+            Some(sc) => reply(req, 200, &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)})),
+            None => reply(req, 404, &json!({"error": format!("no {rest} sidecar is running")})),
+        };
+    }
     match (method, path.as_str()) {
         (Method::Get, "/health") => reply(req, 200, &state.health()),
         (Method::Get, "/info") => {

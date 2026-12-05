@@ -1555,7 +1555,7 @@
    "recipe": {
     "variant": "fasth3-trim",
     "model_dir": "/workspace/w/h3-base",
-    "transformer": "/workspace/w/fasth3-trim-8step-nvfp4/diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors",
+    "transformer": "/workspace/w/fasth3-trim-8step-nvfp4-comfy/diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors",
     "flags": [
      "--decoder-weights",
      "mxfp8",
@@ -1565,15 +1565,15 @@
    },
    "trees": [
     "weights/h3-base",
-    "r2:fv-weights/weights/fasth3-trim-8step-nvfp4=fasth3-trim-8step-nvfp4"
+    "r2:fv-weights/weights/fasth3-trim-8step-nvfp4=fasth3-trim-8step-nvfp4-comfy"
    ],
    "stage": [
-    "fasth3-trim-8step-nvfp4",
+    "fasth3-trim-8step-nvfp4-comfy",
     "h3-base:text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 28,
    "min_sm": 80,
-   "verify": "the volume's fasth3-trim-8step-nvfp4 has no diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors (it stages in 4 s; the tree was set aside as .broken-2026-12-03): fetched from the R2 weights store by its manifest (11.9 GB) until the volume's tree is refilled"
+   "verify": "h3-rs loads the ComfyUI single-file NVFP4 (diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors). The volume's fasth3-trim-8step-nvfp4 was replaced on 2026-12-03 by a diffusers-layout tree (transformer/); the ComfyUI file survives only in fasth3-trim-8step-nvfp4.broken-2026-12-03. The R2 tree of the same name (manifest f66c13dc, the ComfyUI file, 11.9 GB) is fetched under its own link name until the volume has room for a copy"
   },
   {
    "id": "pika-flex",
@@ -2389,7 +2389,7 @@
    "trees": [
     "weights/h3-base",
     "weights/fasth3-trim-8step",
-    "r2:fv-weights/weights/fasth3-trim-8step-nvfp4=fasth3-trim-8step-nvfp4"
+    "weights/fasth3-trim-8step-nvfp4"
    ],
    "stage": [],
    "vram_gib": 80,

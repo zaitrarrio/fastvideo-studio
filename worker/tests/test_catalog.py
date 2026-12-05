@@ -100,6 +100,15 @@ def test_when_knob_with_default_is_dropped_not_refused(catalog):
         catalog.validate({**GOOD, "options": {"attention": "dense", "vsa_sparsity": 0.9}})
 
 
+def test_long_video_cache_must_hold_the_sink_and_a_block(catalog):
+    long = lambda **o: {"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o}  # noqa: E731
+    catalog.validate(long(cache_frames=6, sink_frames=3))
+    catalog.validate(long(cache_frames=9, sink_frames=6))
+    catalog.validate(long(sink_frames=6))  # the default cache of 12
+    with pytest.raises(JobError, match="cache_frames must be at least sink_frames \\+ 3"):
+        catalog.validate(long(cache_frames=6, sink_frames=4))
+
+
 def test_upscale_is_top_level_and_the_knob_is_ignored(catalog):
     j = catalog.validate({**GOOD, "upscale": 2, "options": {"upscale_factor": "4"}})
     assert j.upscale == 2 and "h3.upscale_factor" not in j.explicit

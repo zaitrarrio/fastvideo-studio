@@ -19,6 +19,9 @@ from .errors import JobError
 OPS = ("generate", "info", "warm")
 UPSCALE_VALUES = (0, 2, 3, 4)
 PROMPT_MAX_CHARS = 2000
+# fastwan's causal models denoise 3 latent frames per block: the K/V cache
+# must hold the sink and one block (`fastwan-model/src/causal.rs`).
+CAUSAL_BLOCK_FRAMES = 3
 # Tasks whose prompt fv-serve lets be empty (the source media carries the content).
 PROMPT_OPTIONAL_TASKS = ("extend", "retake", "a2v")
 MEDIA_INPUT_KEYS = ("first_image", "last_image", "references", "audio", "video", "draft")
@@ -405,6 +408,14 @@ class Catalog:
                         options[kid] = knob.default
                     else:
                         raise bad(f"option {knob.short} applies only when {dep_short} is {want!r} (it is {have!r})")
+        # fastwan's causal rollout needs room for the sink and one 3-frame block
+        # (`CausalRollout::new`): refuse the pair here instead of after the load.
+        cache, sink = options.get("fw.cache_frames"), options.get("fw.sink_frames")
+        if isinstance(cache, int) and isinstance(sink, int) and cache < sink + CAUSAL_BLOCK_FRAMES:
+            raise bad(
+                f"option cache_frames must be at least sink_frames + {CAUSAL_BLOCK_FRAMES} "
+                f"(a cache of {cache} frames cannot hold a {sink}-frame sink and a {CAUSAL_BLOCK_FRAMES}-frame block)"
+            )
         upscale = self._validate_upscale(inp.get("upscale"), options, model, explicit)
         return Job(
             engine=engine,

@@ -855,7 +855,7 @@
    "recipe": {
     "variant": "h3-turbo4",
     "model_dir": "/workspace/w/h3-base",
-    "variant_dir": "/workspace/w/h3-ref2va/Minimax-h3-Turbo",
+    "variant_dir": "/workspace/w/h3-turbo-fl2v",
     "flags": [
      "--weights",
      "mxfp8",
@@ -866,13 +866,14 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "https:huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/3ec17a324ced54151364f24f8b5fb6bf7e26414f/minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors=h3-turbo-fl2v/minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors#sha256:1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 40,
-   "min_sm": 80
+   "min_sm": 80,
+   "verify": "the FL2V/T2V Turbo adapter is not on the EU volume (h3-ref2va/Minimax-h3-Turbo holds the two Ref2V files only): fetched from the Hub on first use (1.4\u20131.5 GB, SHA-256 checked)"
   },
   {
    "id": "h3-turbo4-ref",
@@ -1050,7 +1051,7 @@
    "recipe": {
     "variant": "h3-turbo8",
     "model_dir": "/workspace/w/h3-base",
-    "variant_dir": "/workspace/w/h3-ref2va/Minimax-h3-Turbo",
+    "variant_dir": "/workspace/w/h3-turbo-fl2v",
     "flags": [
      "--weights",
      "mxfp8",
@@ -1061,13 +1062,14 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "https:huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/ff0edf44b7a96e1b1b4a0c84287dfe9f6a7d133e/minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors=h3-turbo-fl2v/minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors#sha256:4c94278f9207209c193efd489e89c992d225e3fb3986c3658cf992c1e51f7b39"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 40,
-   "min_sm": 80
+   "min_sm": 80,
+   "verify": "the FL2V/T2V Turbo adapter is not on the EU volume (h3-ref2va/Minimax-h3-Turbo holds the two Ref2V files only): fetched from the Hub on first use (1.4\u20131.5 GB, SHA-256 checked)"
   },
   {
    "id": "h3-turbo8-ref",
@@ -1366,7 +1368,7 @@
    },
    "trees": [
     "weights/h3-base",
-    "h3-rs/cfg"
+    "https:huggingface.co/Efficient-Large-Model/LongLive-Plug-MiniMax-H3-cfg/resolve/de1f4e8c7310917a7bf0417ff041abb8bb7b0927/adapter_model.safetensors=h3-rs/cfg/adapter_model.safetensors#sha256:04593217a4e96ccad38bf3c510b28b0b7c8207084b0638f8d7c19dd2ee478432"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1376,7 +1378,7 @@
    "knob_defaults": {
     "h3.steps": 25
    },
-   "verify": "adapter location on the volume (h3-rs/cfg) before first use"
+   "verify": "the CFG adapter was never on the EU volume (h3-rs/cfg): fetched from the Hub on first use (2.8 GB, SHA-256 checked)"
   },
   {
    "id": "fasth3-omni",

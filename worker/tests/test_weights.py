@@ -36,8 +36,45 @@ def test_tree_entry_parsing():
     assert TreeEntry.parse("h3-rs/tables") == TreeEntry("volume", "h3-rs/tables", "h3-rs/tables")
     assert TreeEntry.parse("r2:fv-weights/weights/fastwan21-1.3b=fastwan") == TreeEntry("r2", "fv-weights/weights/fastwan21-1.3b", "fastwan")
     assert TreeEntry.parse("https:weights.fastwan.dev/v1/x.safetensors=fastwan-public/x.safetensors") == TreeEntry("https", "weights.fastwan.dev/v1/x.safetensors", "fastwan-public/x.safetensors")
+    d = "1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c"
+    assert TreeEntry.parse(f"https:huggingface.co/o/r/resolve/abc/a.safetensors=d/a.safetensors#sha256:{d}") == TreeEntry(
+        "https", "huggingface.co/o/r/resolve/abc/a.safetensors", "d/a.safetensors", d
+    )
+    with pytest.raises(ValueError):
+        TreeEntry.parse("https:h/x=y#md5:abc")
+    with pytest.raises(ValueError):
+        TreeEntry.parse("https:h/x=y#sha256:abc")
     with pytest.raises(ValueError):
         TreeEntry.parse("nope/x")
+
+
+def test_https_trees_check_their_sha256(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import urllib.request
+
+    body = b"not really a safetensors file"
+    good = hashlib.sha256(body).hexdigest()
+
+    class Resp(io.BytesIO):
+        headers = {"Content-Length": str(len(body))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.close()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: Resp(body))
+    r = roots(tmp_path)
+    w = WeightsResolver(r, None, log=lambda s: None)
+    with pytest.raises(JobError, match="sha256"):
+        w.ensure_tree("https:h/a/x.safetensors=d/x.safetensors#sha256:" + "0" * 64)
+    assert not (r.stage_dir / "d/x.safetensors").exists()
+    assert not (r.stage_dir / "d/x.safetensors.part").exists()
+    assert w.ensure_tree(f"https:h/a/x.safetensors=d/x.safetensors#sha256:{good}")
+    assert (r.link_root / "d/x.safetensors").read_bytes() == body
+    assert not w.ensure_tree(f"https:h/a/x.safetensors=d/x.safetensors#sha256:{good}")
 
 
 def test_volume_trees_are_linked_not_copied(tmp_path):

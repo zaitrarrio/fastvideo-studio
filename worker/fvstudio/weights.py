@@ -22,6 +22,7 @@ The volume is add-only and this module never writes under it.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -70,6 +71,7 @@ class TreeEntry:
     kind: str  # volume | r2 | https
     source: str  # volume-relative path, `bucket/prefix`, or `host/path`
     name: str  # the path under the link root
+    sha256: str | None = None  # `#sha256:<hex>` on an https entry, checked after the fetch
 
     @staticmethod
     def parse(entry: str) -> "TreeEntry":
@@ -78,7 +80,15 @@ class TreeEntry:
             return TreeEntry("r2", src.strip("/"), name.strip("/"))
         if entry.startswith("https:"):
             src, name = entry[6:].split("=", 1)
-            return TreeEntry("https", src.strip("/"), name.strip("/"))
+            sha256 = None
+            if "#" in name:
+                name, tag = name.rsplit("#", 1)
+                if not tag.startswith("sha256:"):
+                    raise ValueError(f"unknown tree entry {entry!r}")
+                sha256 = tag[len("sha256:"):].lower()
+                if len(sha256) != 64 or any(c not in "0123456789abcdef" for c in sha256):
+                    raise ValueError(f"tree entry {entry!r}: sha256 must be 64 hex digits")
+            return TreeEntry("https", src.strip("/"), name.strip("/"), sha256)
         if entry.startswith("weights/"):
             return TreeEntry("volume", entry, entry[len("weights/"):])
         if entry.startswith("h3-rs/"):
@@ -179,7 +189,7 @@ class WeightsResolver:
             self._link(link, dst)
             return fetched
         if t.kind == "https":
-            fetched = self._fetch_https("https://" + t.source, dst)
+            fetched = self._fetch_https("https://" + t.source, dst, t.sha256)
             self._link(link, dst)
             return fetched
         raise JobError("stage", f"unknown tree kind {t.kind}")
@@ -425,8 +435,9 @@ class WeightsResolver:
         (dst / COMPLETE_MARKER).write_text(json.dumps({"source": f"r2:{bucket}/{prefix}"}) + "\n")
         return fetched > 0
 
-    def _fetch_https(self, url: str, dst: Path) -> bool:
-        """One file; the size is checked against Content-Length."""
+    def _fetch_https(self, url: str, dst: Path, sha256: str | None = None) -> bool:
+        """One file; the size is checked against Content-Length and, when the
+        entry carries one, the SHA-256 against its digest."""
         if dst.is_file():
             return False
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -437,7 +448,17 @@ class WeightsResolver:
             want = r.headers.get("Content-Length")
             shutil.copyfileobj(r, f, 8 * 1024 * 1024)
         if want is not None and tmp.stat().st_size != int(want):
+            got = tmp.stat().st_size
             tmp.unlink(missing_ok=True)
-            raise JobError("stage", f"{url}: got {tmp.stat().st_size if tmp.exists() else 0} bytes, Content-Length {want}")
+            raise JobError("stage", f"{url}: got {got} bytes, Content-Length {want}")
+        if sha256 is not None:
+            h = hashlib.sha256()
+            with open(tmp, "rb") as f:
+                for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+                    h.update(chunk)
+            got = h.hexdigest()
+            if got != sha256:
+                tmp.unlink(missing_ok=True)
+                raise JobError("stage", f"{url}: sha256 {got} does not match the catalog's {sha256}")
         os.replace(tmp, dst)
         return True

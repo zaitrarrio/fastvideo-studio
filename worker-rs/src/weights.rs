@@ -96,6 +96,9 @@ pub struct TreeEntry {
     pub source: String,
     /// the path under the link root
     pub name: String,
+    /// `#sha256:<hex>` on an https entry: the file's digest, checked after
+    /// the fetch (huggingface.co's LFS `oid` is this value).
+    pub sha256: Option<String>,
 }
 
 impl TreeEntry {
@@ -104,6 +107,7 @@ impl TreeEntry {
             kind: k.into(),
             source: s.into(),
             name: n.into(),
+            sha256: None,
         };
         if let Some(rest) = entry.strip_prefix("r2:") {
             let (src, name) = rest
@@ -115,7 +119,24 @@ impl TreeEntry {
             let (src, name) = rest
                 .split_once('=')
                 .ok_or_else(|| format!("unknown tree entry {}", crate::py::py_str_repr(entry)))?;
-            return Ok(t("https", src.trim_matches('/'), name.trim_matches('/')));
+            let (name, sha256) = match name.rsplit_once('#') {
+                Some((n, tag)) => {
+                    let hex = tag.strip_prefix("sha256:").ok_or_else(|| {
+                        format!("unknown tree entry {}", crate::py::py_str_repr(entry))
+                    })?;
+                    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(format!(
+                            "tree entry {}: sha256 must be 64 hex digits",
+                            crate::py::py_str_repr(entry)
+                        ));
+                    }
+                    (n, Some(hex.to_ascii_lowercase()))
+                }
+                None => (name, None),
+            };
+            let mut e = t("https", src.trim_matches('/'), name.trim_matches('/'));
+            e.sha256 = sha256;
+            return Ok(e);
         }
         if let Some(rest) = entry.strip_prefix("weights/") {
             return Ok(t("volume", entry, rest));
@@ -161,6 +182,8 @@ pub struct WeightsResolver {
     pub log: Log,
     /// tests: never copy
     pub dry_run: bool,
+    /// tests: `http` against a local server
+    pub https_scheme: String,
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -206,6 +229,7 @@ impl WeightsResolver {
             weights_bucket: "fv-weights".into(),
             log,
             dry_run,
+            https_scheme: "https".into(),
         }
     }
 
@@ -311,7 +335,8 @@ impl WeightsResolver {
             return Ok(fetched);
         }
         if t.kind == "https" {
-            let fetched = self.fetch_https(&format!("https://{}", t.source), &dst)?;
+            let url = format!("{}://{}", self.https_scheme, t.source);
+            let fetched = self.fetch_https(&url, &dst, t.sha256.as_deref())?;
             self.link(&link, &dst)?;
             return Ok(fetched);
         }
@@ -817,7 +842,10 @@ impl WeightsResolver {
     }
 
     /// One file; the size is checked against Content-Length.
-    fn fetch_https(&self, url: &str, dst: &Path) -> anyhow::Result<bool> {
+    /// One file; the size is checked against Content-Length and, when the
+    /// entry carries one, the SHA-256 against its digest. A file already
+    /// there is trusted (it was checked when it arrived).
+    fn fetch_https(&self, url: &str, dst: &Path, sha256: Option<&str>) -> anyhow::Result<bool> {
         if dst.is_file() {
             return Ok(false);
         }
@@ -837,9 +865,27 @@ impl WeightsResolver {
                 .into());
             }
         }
+        if let Some(want) = sha256 {
+            let got = sha256_file(&tmp)?;
+            if got != want {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(JobError::stage(format!(
+                    "{url}: sha256 {got} does not match the catalog's {want}"
+                ))
+                .into());
+            }
+        }
         std::fs::rename(&tmp, dst)?;
         Ok(true)
     }
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use sha2::Digest;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = sha2::Sha256::new();
+    std::io::copy(&mut f, &mut h)?;
+    Ok(format!("{:x}", h.finalize()))
 }
 
 #[cfg(test)]
@@ -903,7 +949,8 @@ mod tests {
             TreeEntry {
                 kind: "volume".into(),
                 source: "weights/h3-base".into(),
-                name: "h3-base".into()
+                name: "h3-base".into(),
+                sha256: None,
             }
         );
         assert_eq!(
@@ -911,7 +958,8 @@ mod tests {
             TreeEntry {
                 kind: "volume".into(),
                 source: "h3-rs/tables".into(),
-                name: "h3-rs/tables".into()
+                name: "h3-rs/tables".into(),
+                sha256: None,
             }
         );
         assert_eq!(
@@ -919,7 +967,8 @@ mod tests {
             TreeEntry {
                 kind: "r2".into(),
                 source: "fv-weights/weights/fastwan21-1.3b".into(),
-                name: "fastwan".into()
+                name: "fastwan".into(),
+                sha256: None,
             }
         );
         assert_eq!(
@@ -930,9 +979,23 @@ mod tests {
             TreeEntry {
                 kind: "https".into(),
                 source: "weights.fastwan.dev/v1/x.safetensors".into(),
-                name: "fastwan-public/x.safetensors".into()
+                name: "fastwan-public/x.safetensors".into(),
+                sha256: None,
             }
         );
+        let d = "1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c";
+        assert_eq!(
+            TreeEntry::parse(&format!("https:huggingface.co/o/r/resolve/abc/a.safetensors=d/a.safetensors#sha256:{d}"))
+                .unwrap(),
+            TreeEntry {
+                kind: "https".into(),
+                source: "huggingface.co/o/r/resolve/abc/a.safetensors".into(),
+                name: "d/a.safetensors".into(),
+                sha256: Some(d.into()),
+            }
+        );
+        assert!(TreeEntry::parse("https:h/x=y#md5:abc").is_err());
+        assert!(TreeEntry::parse("https:h/x=y#sha256:abc").is_err());
         assert!(TreeEntry::parse("nope/x").is_err());
     }
 
@@ -1207,6 +1270,53 @@ mod tests {
         };
         assert!(!dry.stage("fastwan").unwrap());
         assert!(!r.stage_dir.join("fastwan").exists() && is_symlink(&r.link_root.join("fastwan")));
+    }
+
+    /// Serve one body at every path on a local port, in a thread.
+    fn one_file_server(body: Vec<u8>) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let r = tiny_http::Response::from_data(body.clone());
+                let _ = req.respond(r);
+            }
+        });
+        format!("{}:{}", addr.ip(), addr.port())
+    }
+
+    #[test]
+    fn https_trees_check_their_sha256() {
+        let dir = tempdir("w-https");
+        let r = roots(&dir);
+        let body = b"not really a safetensors file".to_vec();
+        let good = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(&body))
+        };
+        let host = one_file_server(body.clone());
+        let w = WeightsResolver {
+            https_scheme: "http".into(),
+            ..resolver(r.clone(), None)
+        };
+        // A wrong digest: the part file is removed and nothing is linked.
+        let bad = "0".repeat(64);
+        let e = w
+            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{bad}"))
+            .unwrap_err();
+        assert!(e.to_string().contains("sha256"), "{e}");
+        assert!(!r.stage_dir.join("d/x.safetensors").exists());
+        assert!(!r.stage_dir.join("d/x.safetensors.part").exists());
+        // The right digest: fetched once, linked, and a rerun fetches nothing.
+        let fetched = w
+            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"))
+            .unwrap();
+        assert!(fetched);
+        assert_eq!(std::fs::read(r.link_root.join("d/x.safetensors")).unwrap(), body);
+        let again = w
+            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"))
+            .unwrap();
+        assert!(!again);
     }
 
     struct Denied;

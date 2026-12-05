@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 pub const OPS: [&str; 3] = ["generate", "info", "warm"];
 pub const UPSCALE_VALUES: [i64; 4] = [0, 2, 3, 4];
 pub const PROMPT_MAX_CHARS: usize = 2000;
+/// fastwan's causal models denoise 3 latent frames per block
+/// (`fastwan-model/src/causal.rs`): the K/V cache must hold the sink and one block.
+const CAUSAL_BLOCK_FRAMES: i64 = 3;
 /// Tasks whose prompt fv-serve lets be empty (the source media carries the content).
 pub const PROMPT_OPTIONAL_TASKS: [&str; 3] = ["extend", "retake", "a2v"];
 pub const MEDIA_INPUT_KEYS: [&str; 6] = [
@@ -891,6 +894,21 @@ impl Catalog {
                 }
             }
         }
+        // fastwan's causal rollout needs room for the sink and one 3-frame
+        // block (`CausalRollout::new`): refuse the pair here instead of after
+        // the model has loaded.
+        if let (Some(cache), Some(sink)) = (
+            options.get("fw.cache_frames").and_then(Value::as_i64),
+            options.get("fw.sink_frames").and_then(Value::as_i64),
+        ) {
+            if cache < sink + CAUSAL_BLOCK_FRAMES {
+                return Err(bad(format!(
+                    "option cache_frames must be at least sink_frames + {CAUSAL_BLOCK_FRAMES} \
+                     (a cache of {cache} frames cannot hold a {sink}-frame sink and a \
+                     {CAUSAL_BLOCK_FRAMES}-frame block)"
+                )));
+            }
+        }
         let upscale =
             self.validate_upscale(obj.get("upscale"), &mut options, model, &mut explicit)?;
         Ok(Job {
@@ -1293,6 +1311,24 @@ pub mod tests {
             e.message,
             "option vsa_sparsity applies only when attention is 'vsa' (it is 'dense')"
         );
+    }
+
+    #[test]
+    fn long_video_cache_must_hold_the_sink_and_a_block() {
+        let c = catalog();
+        let long = |o: Value| {
+            json!({"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o})
+        };
+        c.validate(&long(json!({"cache_frames": 6, "sink_frames": 3}))).unwrap();
+        c.validate(&long(json!({"cache_frames": 9, "sink_frames": 6}))).unwrap();
+        let e = c
+            .validate(&long(json!({"cache_frames": 6, "sink_frames": 4})))
+            .unwrap_err();
+        assert_eq!(e.where_, "validate");
+        assert!(e.message.starts_with("option cache_frames must be at least sink_frames + 3"), "{}", e.message);
+        // The default cache (12) against the largest sink is fine; History
+        // Forcing's default cache is 21.
+        c.validate(&long(json!({"sink_frames": 6}))).unwrap();
     }
 
     #[test]

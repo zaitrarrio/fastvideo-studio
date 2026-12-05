@@ -109,34 +109,44 @@ Edition, driver 595.112.07):
 - **Regen-2K draft.** The worker now refuses a draft under 121 frames
   before the stage and the load.
 
-## The volume is full (inventory of 2026-12-05, read-only)
+## The shared volume (inventory, growth and fill, 2026-12-05)
 
-A read-only CPU pod (`python:3.12-slim`, 4 vCPU, EU-RO-1, nothing written)
-listed `bz0ofkfx45` (1000 GB): its 23 trees add up to about 990 GB. The
-catalog's trees that are **not** on it, all fetched to the container disk on
-first use today (R2, the Hub or the public bucket):
+A read-only CPU pod listed `bz0ofkfx45` (EU-RO-1): 23 trees adding up to
+about 990 GB of its 1000 GB, so nothing more fitted. On the owner's go-ahead the volume was
+**grown to 1300 GB** (`PATCH /v2/network-volumes/bz0ofkfx45`, +300 GB, about
+$21 a month) and filled, add-only, by one CPU pod (`python:3.12-slim`, 8 vCPU,
+$0.24/h, EU-RO-1; fastvideo-rs's `r2-fetch.py --add-only --full-hash` and
+`compare-dir` for the R2 trees, the same writer pod for the rest; the repo's rule of one pod on the volume
+at a time held). Logs: `volume-fill/`.
 
-| tree | size | from |
-|---|---:|---|
-| `wan21-t2v-14b` + the two LongLive-Plug adapters | 84.1 GB | R2 |
-| `wan22-ti2v-5b` | 34.2 GB | R2 |
-| `fastwan21-1.3b` | 29.2 GB | R2 |
-| `sfwan21-1.3b` | 28.9 GB | R2 |
-| `fastwan22-ti2v-5b` | 24.2 GB | R2 |
-| Trim NVFP4 (ComfyUI file) | 11.9 GB | R2 |
-| Turbo FL2V 4-step v1.0 and 8-step v1.2 | 2.9 GB | Hub |
-| h3-cfg adapter | 2.8 GB | Hub |
-| `self-forcing-1.3b-f16` | about 2.9 GB | public bucket |
+| tree (under `weights/`) | size | from | check |
+|---|---:|---|---|
+| `fastwan21-1.3b` | 29.2 GB | R2 | every part and file against the manifest, then `compare-dir` |
+| `fastwan22-ti2v-5b` | 24.2 GB | R2 | same |
+| `wan22-ti2v-5b` | 34.2 GB | R2 | same |
+| `wan21-t2v-14b` | 80.4 GB | R2 | same |
+| `longlive-plug/wan21-t2v-14b-few-step`, `-cfg` | 1.2 / 2.5 GB | R2 | same |
+| `sfwan21-1.3b` | 28.9 GB | R2 | same |
+| `longlive-plug/minimax-h3-cfg` (the h3-cfg adapter) | 2.8 GB | R2 | same |
+| `h3-turbo-fl2v/` (Turbo FL2V 4-step v1.0 768p, 8-step v1.2 768p) | 2.9 GB | Hub, pinned revisions | SHA-256 and size |
+| `fastwan-public/self-forcing-1.3b-f16.safetensors` | 2.8 GB | the public bucket | SHA-256 and size (recorded from one download) |
+| `fasth3-trim-8step-nvfp4-comfy/` (the ComfyUI Trim NVFP4) | 11.9 GB | a copy inside the volume of the file in `fasth3-trim-8step-nvfp4.broken-2026-12-03` | SHA-256 against the one the R2 manifest recorded |
 
-About 221 GB in all. Not added, by design: History Forcing (no stated
-licence) and LongLive 1.3B (non-commercial). The volume has no room for
-the rest without growing it or removing something, and fastvideo-rs's rule
-is that the volume is add-only; nothing was written.
+Every tree that was on the volume before has the same size as in the
+inventory: nothing was moved, replaced or removed. Not added: History
+Forcing (no stated licence) and LongLive 1.3B (non-commercial).
 
-Two notes for whoever owns the volume: `fasth3-v1-bf16` (70 GB, written
-2026-12-03, no `.complete`, not in the catalog) may be a fetch that ran
-out of space; and the 2026-12-03 swap of the Trim tree broke h3-rs's Trim
-recipe for anyone reading it from the volume.
+**R2.** The store's key the pods carry (`fv_r2_*`) is read-only; the write
+key is on the owner's machine, and none of the RunPod secrets holds one. Not
+done, and why: publishing to `fv-weights` needs it. What R2 lacks that the Studio serves
+from the volume: `fasth3-omni-8step-v1` (70.1 GB), `h3-8step-mxfp8`
+(25.6 GB), `open-h3-regenerate-2k` (20.9 GB), `pika-h3-flex` (5.5 GB),
+`h3-turbo-fl2v` (2.9 GB), the diffusers-layout `fasth3-trim-8step-nvfp4`
+now on the volume (11.9 GB), and `fasth3-v1-bf16` (70.1 GB, no `.complete`).
+
+Two notes for whoever owns the volume: `fasth3-v1-bf16` is written but not
+in the catalog and has no markers; and the 2026-12-03 swap of the Trim tree
+broke h3-rs's Trim recipe for anyone reading it from the volume.
 
 ## Not run
 

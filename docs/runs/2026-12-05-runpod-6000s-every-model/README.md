@@ -68,6 +68,81 @@ failure.
 
 The round-1 pod was terminated at 13:25 UTC (46 min, disk full).
 
-## Round 2 (the fixes, image from this branch)
+## Round 2 and 3 (the fixes; pods on `sha-7ed32a2` and `sha-ee34cd2`, 500 GB container disk)
 
-_pending_
+Only the 15 jobs that failed in round 1 were rerun (the 10 passes were
+kept). Seven passed on `sha-7ed32a2`, four needed more fixes.
+
+| job | result | wall |
+|---|---|---|
+| h3-turbo4 T2V, FL2V | ok (the adapter fetched from the Hub, SHA-256 checked) | 224.8 / 59.3 s |
+| h3-turbo8 T2V, FL2V | ok | 140.6 / 52.7 s |
+| h3-cfg T2V, FL2V (8 steps) | ok | 154.8 / 56.4 s |
+| fasth3-omni Ref2V | ok (the disk-full failure gone) | 200.7 s |
+| pika-flex FL2V, Ref2V | ok | 124.5 / 417.2 s |
+| fastwan-1.3b T2V | ok (29 GB from R2 on first use) | 172.5 s |
+| self-forcing-1.3b long, 165 frames | ok (checkpoint from the public bucket) | 107.8 s |
+| fasth3-trim T2V | **fail** on `sha-7ed32a2`: the volume's tree has no `diffusion_models/…nvfp4.safetensors` | 24.9 s |
+| regen-2k | **fail**: the test draft had 48 frames, Regen-2K needs 121 (found after a 75 s load) | 145.3 s |
+| fasth3-4step-vsa T2V, I2V | **fail**: `H3 height and width must be positive multiples of 32, got 272x480` | 123.9 / 4.9 s |
+
+Fixes for those four, rerun on `sha-ee34cd2` (the same RTX PRO 6000 Server
+Edition, driver 595.112.07):
+
+| job | result | wall |
+|---|---|---|
+| fasth3-trim T2V 480×272×124 | ok (ComfyUI NVFP4 from R2, 11.9 GB) | 372.6 s |
+| regen-2k 2560×1440×121 from a 132-frame draft | ok | 505.4 s |
+| fasth3-4step-vsa T2V 480×288×107 | ok | 193.7 s |
+| fasth3-4step-vsa I2V 480×288×107 | ok | 14.9 s (warm) |
+
+- **Trim.** The volume's `fasth3-trim-8step-nvfp4` was replaced on 2026-12-03
+  by a diffusers-layout tree (`transformer/nvfp4_weights.safetensors`);
+  the ComfyUI file h3-rs loads survives only in
+  `fasth3-trim-8step-nvfp4.broken-2026-12-03` (complete, manifest revision
+  f66c13dc). `fasth3-trim` now fetches the R2 tree of that revision under
+  the link name `fasth3-trim-8step-nvfp4-comfy`; `fasth3-trim-nvfp4`
+  (fv-serve) keeps the volume tree.
+- **Canvases.** fv-serve takes exact multiples of 32 for H3. Every fv-h3
+  model listed 480×272 / 272×480 (16 sizes); they are 480×288 / 288×480,
+  H3's small tier, with a test in both workers.
+- **Regen-2K draft.** The worker now refuses a draft under 121 frames
+  before the stage and the load.
+
+## The volume is full (inventory of 2026-12-05, read-only)
+
+A read-only CPU pod (`python:3.12-slim`, 4 vCPU, EU-RO-1, nothing written)
+listed `bz0ofkfx45` (1000 GB): its 23 trees add up to about 990 GB. The
+catalog's trees that are **not** on it, all fetched to the container disk on
+first use today (R2, the Hub or the public bucket):
+
+| tree | size | from |
+|---|---:|---|
+| `wan21-t2v-14b` + the two LongLive-Plug adapters | 84.1 GB | R2 |
+| `wan22-ti2v-5b` | 34.2 GB | R2 |
+| `fastwan21-1.3b` | 29.2 GB | R2 |
+| `sfwan21-1.3b` | 28.9 GB | R2 |
+| `fastwan22-ti2v-5b` | 24.2 GB | R2 |
+| Trim NVFP4 (ComfyUI file) | 11.9 GB | R2 |
+| Turbo FL2V 4-step v1.0 and 8-step v1.2 | 2.9 GB | Hub |
+| h3-cfg adapter | 2.8 GB | Hub |
+| `self-forcing-1.3b-f16` | about 2.9 GB | public bucket |
+
+About 221 GB in all. Not added, by design: History Forcing (no stated
+licence) and LongLive 1.3B (non-commercial). The volume has no room for
+the rest without growing it or removing something, and fastvideo-rs's rule
+is that the volume is add-only; nothing was written.
+
+Two notes for whoever owns the volume: `fasth3-v1-bf16` (70 GB, written
+2026-12-03, no `.complete`, not in the catalog) may be a fetch that ran
+out of space; and the 2026-12-03 swap of the Trim tree broke h3-rs's Trim
+recipe for anyone reading it from the volume.
+
+## Not run
+
+The plan held 100 jobs. Round 1 stopped at 25 (the disk filled), so the
+remaining 75 never ran: every fastvideo-engine model after
+fasth3-4step-vsa (sol-h3, h3-ref2v-*, fasth3-v2-nvfp4, h3-lightx2v-turbo,
+the eight LTX-2.5 models), the Wan / FastWan 2.2 / Wan 14B models, and
+the 33 knob variations. Segments and streams were not probed either. The
+fv-h3 canvas bug above is the kind of failure they may share.

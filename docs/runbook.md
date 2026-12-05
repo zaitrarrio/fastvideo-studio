@@ -12,10 +12,14 @@ Nothing below has been run on a GPU yet. Each step says what to check.
   Studio Worker binds the same bucket).
 - The volume must hold the trees the catalog names. Missing today for the
   h3-rs engine: nothing for the V2 / plug4 / pika / omni / regen recipes
-  (`h3-rs/docs/runs/2026-11-12-runpod-volume-fill`); `h3-rs/cfg` (the
-  h3-cfg adapter) and the FastH3 V1 LoRA path are flagged `verify` in the
-  catalog. FastWan and Self-Forcing are fetched from R2 / the public bucket
-  on first use. Never run two writers on the volume.
+  (`h3-rs/docs/runs/2026-11-12-runpod-volume-fill`). The FL2V/T2V Turbo
+  adapters (h3-turbo4 / h3-turbo8: the volume's
+  `h3-ref2va/Minimax-h3-Turbo` holds only the two Ref2V files) and the
+  h3-cfg adapter (`h3-rs/cfg` never existed) are `https:` trees fetched
+  from the Hub on first use, 1.4–2.8 GB each per cold worker, SHA-256
+  checked (`#sha256:` on the entry); adding them to the volume would make
+  them volume trees again. FastWan and Self-Forcing are fetched from R2 /
+  the public bucket on first use. Never run two writers on the volume.
 - `RUNPOD_API_KEY` in the environment of whoever runs
   `scripts/runpod/endpoint.py`.
 

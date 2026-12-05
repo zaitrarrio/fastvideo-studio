@@ -1316,6 +1316,18 @@ pub mod tests {
     }
 
     #[test]
+    fn fv_h3_canvases_are_on_the_32_grid() {
+        // fv-serve refuses any other H3 canvas (`H3 height and width must be
+        // positive multiples of 32`): 480x272 failed every fv-h3 model.
+        let c = catalog();
+        for m in c.models.iter().filter(|m| m.engine == "fastvideo" && m.family == "fv-h3") {
+            for (w, h) in m.sizes.iter().chain(std::iter::once(&m.default_size)) {
+                assert!(w % 32 == 0 && h % 32 == 0, "{}: {w}x{h}", m.id);
+            }
+        }
+    }
+
+    #[test]
     fn an_empty_negative_prompt_is_none() {
         let c = catalog();
         let j = c

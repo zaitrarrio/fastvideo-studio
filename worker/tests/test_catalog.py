@@ -100,6 +100,15 @@ def test_when_knob_with_default_is_dropped_not_refused(catalog):
         catalog.validate({**GOOD, "options": {"attention": "dense", "vsa_sparsity": 0.9}})
 
 
+def test_fv_h3_canvases_are_on_the_32_grid(catalog):
+    # fv-serve refuses any other H3 canvas ("H3 height and width must be positive multiples of 32"):
+    # 480x272 failed every fv-h3 model.
+    for m in catalog.models:
+        if m.engine == "fastvideo" and m.family == "fv-h3":
+            for w, h in [*m.sizes, m.default_size]:
+                assert w % 32 == 0 and h % 32 == 0, (m.id, w, h)
+
+
 def test_an_empty_negative_prompt_is_none(catalog):
     j = catalog.validate({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": ""})
     assert j.negative_prompt is None

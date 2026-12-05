@@ -78,7 +78,7 @@ class Config:
         c.fv_fake = env_flag("STUDIO_FV_FAKE")
         c.image = e.get("STUDIO_IMAGE", "")
         c.url_ttl_s = int(e.get("STUDIO_URL_TTL_S", c.url_ttl_s))
-        c.esrgan = e.get("STUDIO_ESRGAN") or "/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors"
+        c.esrgan = e.get("STUDIO_ESRGAN") or "/workspace/w/fastwan-public/realesr-animevideov3.safetensors"
         c.taeh3 = e.get("STUDIO_TAEH3") or "/workspace/w/auxiliary/tae/taeh3.safetensors"
         c.keep_job_dirs = env_flag("STUDIO_KEEP_JOB_DIRS")
         c.load_timeout_s = float(e.get("STUDIO_LOAD_TIMEOUT_S", c.load_timeout_s))
@@ -91,9 +91,9 @@ def _default_catalog() -> Path:
     return default_catalog_path()
 
 
-# Volume trees holding the Real-ESRGAN (`h3-rs/assets`) and TAEH3 weights.
-HELPER_TREES = ("h3-rs/assets", "weights/auxiliary/tae/taeh3.safetensors")
-
+# Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
+# (weights/fastwan-public, from the public bucket) and the TAEH3 weights.
+HELPER_TREES = ("weights/fastwan-public/realesr-animevideov3.safetensors", "weights/auxiliary/tae/taeh3.safetensors")
 
 class Worker:
     def __init__(self, cfg: Config, catalog: Catalog, store: ObjectStore | None, bucket: str | None,

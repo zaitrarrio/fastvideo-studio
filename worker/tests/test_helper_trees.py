@@ -10,14 +10,14 @@ def test_upscale_and_preview_weights_are_linked_before_the_first_job(tmp_path, m
     from fvstudio.worker import Config, Worker
 
     vol = tmp_path / "vol"
-    (vol / "h3-rs/assets").mkdir(parents=True)
-    (vol / "h3-rs/assets/realesr-animevideov3.safetensors").write_bytes(b"x")
+    (vol / "weights/fastwan-public").mkdir(parents=True)
+    (vol / "weights/fastwan-public/realesr-animevideov3.safetensors").write_bytes(b"x")
     (vol / "weights/auxiliary/tae").mkdir(parents=True)
     (vol / "weights/auxiliary/tae/taeh3.safetensors").write_bytes(b"x")
     for k, v in {
         "STUDIO_VOLUME": vol, "STUDIO_VOLUME_WEIGHTS": vol / "weights", "STUDIO_VOLUME_EXTRAS": vol / "h3-rs",
         "STUDIO_LINK_ROOT": tmp_path / "w", "STUDIO_STAGE_DIR": tmp_path / "stage",
-        "STUDIO_ESRGAN": tmp_path / "w/h3-rs/assets/realesr-animevideov3.safetensors",
+        "STUDIO_ESRGAN": tmp_path / "w/fastwan-public/realesr-animevideov3.safetensors",
         "STUDIO_TAEH3": tmp_path / "w/auxiliary/tae/taeh3.safetensors",
     }.items():
         monkeypatch.setenv(k, str(v))

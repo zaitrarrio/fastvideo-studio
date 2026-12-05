@@ -121,7 +121,7 @@ impl Config {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(c.url_ttl_s);
         c.esrgan = Some(get("STUDIO_ESRGAN").unwrap_or_else(|| {
-            "/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors".into()
+            "/workspace/w/fastwan-public/realesr-animevideov3.safetensors".into()
         }));
         c.taeh3 = Some(
             get("STUDIO_TAEH3")
@@ -150,8 +150,12 @@ pub struct Worker {
     pub jobs_done: AtomicU64,
 }
 
-/// Volume trees holding the Real-ESRGAN (`h3-rs/assets`) and TAEH3 weights.
-const HELPER_TREES: [&str; 2] = ["h3-rs/assets", "weights/auxiliary/tae/taeh3.safetensors"];
+/// Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
+/// (`weights/fastwan-public`, from the public bucket) and the TAEH3 weights.
+const HELPER_TREES: [&str; 2] = [
+    "weights/fastwan-public/realesr-animevideov3.safetensors",
+    "weights/auxiliary/tae/taeh3.safetensors",
+];
 
 impl Worker {
     pub fn new(
@@ -1137,7 +1141,7 @@ mod tests {
         );
         assert_eq!(
             c.esrgan.as_deref(),
-            Some("/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors")
+            Some("/workspace/w/fastwan-public/realesr-animevideov3.safetensors")
         );
         assert_eq!(c.llama_bin, up::LLAMA_BIN);
     }
@@ -1174,8 +1178,8 @@ mod tests {
         // Real-ESRGAN / TAEH3 file and refuse every upscale / preview job.
         let dir = crate::tempdir("worker-helpers");
         let vol = dir.join("vol");
-        std::fs::create_dir_all(vol.join("h3-rs/assets")).unwrap();
-        std::fs::write(vol.join("h3-rs/assets/realesr-animevideov3.safetensors"), b"x").unwrap();
+        std::fs::create_dir_all(vol.join("weights/fastwan-public")).unwrap();
+        std::fs::write(vol.join("weights/fastwan-public/realesr-animevideov3.safetensors"), b"x").unwrap();
         std::fs::create_dir_all(vol.join("weights/auxiliary/tae")).unwrap();
         std::fs::write(vol.join("weights/auxiliary/tae/taeh3.safetensors"), b"x").unwrap();
         let e: EnvMap = [
@@ -1185,7 +1189,7 @@ mod tests {
             ("STUDIO_VOLUME_EXTRAS", vol.join("h3-rs").to_str().unwrap()),
             ("STUDIO_LINK_ROOT", dir.join("w").to_str().unwrap()),
             ("STUDIO_STAGE_DIR", dir.join("stage").to_str().unwrap()),
-            ("STUDIO_ESRGAN", dir.join("w/h3-rs/assets/realesr-animevideov3.safetensors").to_str().unwrap()),
+            ("STUDIO_ESRGAN", dir.join("w/fastwan-public/realesr-animevideov3.safetensors").to_str().unwrap()),
             ("STUDIO_TAEH3", dir.join("w/auxiliary/tae/taeh3.safetensors").to_str().unwrap()),
             ("STUDIO_JOBS_DIR", dir.join("jobs").to_str().unwrap()),
             (

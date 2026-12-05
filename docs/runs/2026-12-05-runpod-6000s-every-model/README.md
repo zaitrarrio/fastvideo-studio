@@ -148,11 +148,55 @@ Two notes for whoever owns the volume: `fasth3-v1-bf16` is written but not
 in the catalog and has no markers; and the 2026-12-03 swap of the Trim tree
 broke h3-rs's Trim recipe for anyone reading it from the volume.
 
-## Not run
+## Rounds 4 to 7: the 75 jobs that never ran, and what they found
 
-The plan held 100 jobs. Round 1 stopped at 25 (the disk filled), so the
-remaining 75 never ran: every fastvideo-engine model after
-fasth3-4step-vsa (sol-h3, h3-ref2v-*, fasth3-v2-nvfp4, h3-lightx2v-turbo,
-the eight LTX-2.5 models), the Wan / FastWan 2.2 / Wan 14B models, and
-the 33 knob variations. Segments and streams were not probed either. The
-fv-h3 canvas bug above is the kind of failure they may share.
+With the volume filled, a pod on `sha-1d0c044` ran everything not yet passed on its current
+configuration: 84 jobs, **56 passed, 28 failed**. The failures, by cause:
+
+| failures | cause | fix |
+|---|---|---|
+| 22 (all eight LTX models, every task) | fv-serve refused to start: `ltx25-distill-sol-nvfp4-taehv` needs the process-wide `FASTVIDEO_NVFP4=static_6` and shared a process with models that need none | the NVFP4 model has its own process |
+| 2 (h3-ref2v-turbo, h3-ref2v-max) | the worker sent `reference_strength`, which fv-serve takes for LTX only | knob removed from the two H3 models |
+| 1 (fasth3-trim-nvfp4) | fv-serve 0.1.87 reads `fasth3-trim-8step-nvfp4/diffusion_models/…`, the layout the 2026-12-03 swap removed | volume trees take a link name: the ComfyUI tree is linked under that name |
+| 2 (h3-plug4 `upscale`, `preview`) | the worker checked once at start whether the Real-ESRGAN and TAEH3 files exist, before any tree was linked, so on a fresh pod they never did; and the Real-ESRGAN file was never in `h3-rs/assets` (it is in the public bucket) | both are linked at start; the Real-ESRGAN file is on the volume at `weights/fastwan-public` (SHA-256 checked) |
+| 1 (wan14b-plug-4step) | the sidecar was killed loading its 57 GB DiT on a 94 GB pod (host memory 93–96 %); RunPod hands out 94, 188 or 283 GB hosts | the Studio's pods ask for `gpu.minRamPerGpu` 150; the worker refuses the model with a reason when its RAM is below `min_ram_gib` |
+
+Rerun on the fixed images, **all passed**: the 28 failures on `sha-c838b5a` (26) and `sha-2297c52`
+(upscale), and Wan 14B on a 283 GB pod (394 s, again 398.5 s on `sha-48a270a`). A last pass on
+`sha-48a270a` (fastwan-1.3b 150 s, self-forcing 39 s, ltx25-distill-sol 235 s, wan14b 399 s, h3-plug4
+upscale 214 s) found nothing new. **Final tally: every one of the 100 planned jobs (34 models, every
+task and knob) has completed on a fixed configuration.**
+
+### Live streams (the three `POST /api/streams` 503s in the Worker's logs)
+
+A stream or a segment session on a cold model held the pod's request while the trees staged and the
+model loaded, longer than RunPod's 120 s proxy limit (a 524, the Worker's 503): `ltx25-distill-sol`
+died at the proxy on the first probe. The pod now has `POST /warm {model}` (answers at once, loads on a
+thread) and `GET /warm/<model>`; the Worker warms and polls before it opens the stream or the segment.
+On `sha-48a270a`: `/warm` answered in 0.7 s while the LTX load took 130 s in the background; with the
+Studio's Cloudflare secrets (`fv_cf_account_id`, `fv_cf_stream_api_token`) a stream on `sfwan21-1.3b`
+opened a real Cloudflare Stream live input (WHEP and iframe URLs, `output_state: connecting`) 87 s
+after the warm-up started. The earlier "no Cloudflare Stream account" answer came from a test pod
+created without those two variables; the Worker passes them to every pod it creates.
+
+### R2 (`fv-weights`)
+
+A bucket-scoped token (Object Read & Write on `fv-weights` only, expiring 2026-12-12) was minted
+and stored as the RunPod secrets `fv_r2_rw_access_key_id` / `fv_r2_rw_secret_access_key`. Published
+add-only and deep-verified by CPU pods (`r2-publish/`): `h3-turbo-fl2v` (2.9 GB), `fasth3-omni-8step-v1`
+(70.1 GB, 24 files), `pika-h3-flex` (5.5 GB), `open-h3-regenerate-2k` (20.9 GB) and
+`h3-8step-mxfp8` (25.6 GB). Not published: the diffusers-layout `fasth3-trim-8step-nvfp4` that replaced
+the ComfyUI one on the volume and `fasth3-v1-bf16` (70 GB): neither has a recorded source or revision.
+
+## Not done
+
+- The Cloudflare credential this environment injects for `api.cloudflare.com` stopped working
+  after the first Worker deploy (every call answers `Authentication failed`), so the final
+  Worker (`sha-48a270a`, `/warm`, `POD_MIN_RAM_GB`) is **not deployed**: the live Worker still
+  creates pods on `sha-ee34cd2` and warms nothing. `studio/wrangler.toml` is ready; `npx wrangler@4 deploy`
+  from `studio/` deploys it (`keep_vars` keeps the dashboard variables). The serverless endpoint is on
+  `sha-48a270a` already.
+- Segment sessions (`/segments`) were not probed this time; they use the same warm-up.
+- A serverless endpoint cannot ask for a RAM floor: Wan 14B there fails with the worker's refusal
+  on a 94 GB host.
+- History Forcing and LongLive 1.3B (hidden, no licence / non-commercial) stay off the volume.

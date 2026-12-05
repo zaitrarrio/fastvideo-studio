@@ -180,6 +180,7 @@ class Model:
     stage: tuple[str, ...]
     vram_gib: float
     min_sm: int
+    min_ram_gib: float  # host RAM the model needs (GB); 0 = no floor
     fps: int
     audio: bool
     steps: int | None = None
@@ -209,6 +210,7 @@ class Model:
             stage=tuple(spec.get("stage", [])),
             vram_gib=float(spec.get("vram_gib", 0)),
             min_sm=int(spec.get("min_sm", 0)),
+            min_ram_gib=float(spec.get("min_ram_gib", 0)),
             fps=int(spec.get("fps", 24)),
             audio=bool(spec.get("audio", False)),
             steps=spec.get("steps"),

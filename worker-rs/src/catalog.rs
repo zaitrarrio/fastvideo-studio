@@ -316,6 +316,8 @@ pub struct Model {
     pub stage: Vec<String>,
     pub vram_gib: f64,
     pub min_sm: i64,
+    /// host RAM the model needs (GB); 0 = no floor (the worker refuses a job it cannot hold)
+    pub min_ram_gib: f64,
     pub fps: i64,
     pub audio: bool,
     pub steps: Option<i64>,
@@ -378,6 +380,7 @@ impl Model {
             stage: str_list(&spec["stage"]),
             vram_gib: spec["vram_gib"].as_f64().unwrap_or(0.0),
             min_sm: spec["min_sm"].as_f64().unwrap_or(0.0) as i64,
+            min_ram_gib: spec["min_ram_gib"].as_f64().unwrap_or(0.0),
             fps: spec["fps"].as_f64().unwrap_or(24.0) as i64,
             audio: truthy(&spec["audio"]),
             steps: spec["steps"].as_f64().map(|f| f as i64),

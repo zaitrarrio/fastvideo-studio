@@ -134,3 +134,22 @@ live stream").
    finished MP4 into the bucket under `segments/<stream>/<index>-<id>.mp4`
    and answers a presigned URL; the fake fv-serve finishes a segment on
    its first status read). Not yet run on a pod.
+
+
+## `/warm`: staging and loading outside the proxy's 120 s
+
+RunPod's proxy cuts a request at 120 s (a 524), and the pod answers one request at a time. Opening a
+live stream or a segment session on a cold model stages the trees and starts fv-serve first, which
+takes minutes (2026-12-05: a stream on `ltx25-distill-sol` died at the proxy, the Worker's 503).
+`POST /warm {model}` starts that on a thread and answers `202 {state: "loading"}` at once;
+`GET /warm/<model>` answers `loading`, `ready {load_s}` or `failed {error, where, log_tail}`. The
+Worker calls it before `/streams` and `/segments` and polls every 4 s for up to 9 minutes; an older pod
+image answers 404 and the open call loads the model itself, as before.
+
+## Host RAM
+
+RunPod gives a pod 94, 188 or 283 GB of host RAM depending on the host (`gpu.memory` in the pod
+record). Wan 14B (`min_ram_gib: 150` in the catalog) was killed loading its 57 GB DiT on a 94 GB pod
+(memory at 93-96 %) and ran in 394 s on a 283 GB one. The Worker and `pod.py` create pods with
+`gpu.minRamPerGpu` = `POD_MIN_RAM_GB` (150); a serverless endpoint has no such floor, so the worker
+refuses a model whose `min_ram_gib` its cgroup limit or `/proc/meminfo` cannot hold, with that reason.

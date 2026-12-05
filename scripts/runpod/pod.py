@@ -21,7 +21,7 @@ CF_ACCOUNT_ID + CF_STREAM_API_TOKEN are set, Cloudflare Stream for live
 streams. The ledger is ./.runpod-pod.json (STUDIO_POD_STATE): id, url, token.
 Env defaults: POD_GPU (the RTX PRO 6000 Blackwell Server Edition), POD_DC
 (EU-RO-1), POD_VOLUME (bz0ofkfx45, at /runpod-volume), POD_DISK_GB (300),
-POD_HOURS (4), POD_MIN_CUDA (13.0), STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
+POD_HOURS (4), POD_MIN_CUDA (13.0), POD_MIN_RAM_GB (150), STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
 """
 
 import argparse
@@ -107,6 +107,7 @@ def settings(a: argparse.Namespace | None = None) -> dict:
         "disk": int((a and a.disk) or e.get("POD_DISK_GB", DEFAULTS["disk"])),
         "hours": float((a and a.hours) or e.get("POD_HOURS", DEFAULTS["hours"])),
         "min_cuda": e.get("POD_MIN_CUDA", DEFAULTS["min_cuda"]),
+        "min_ram_gb": int(e.get("POD_MIN_RAM_GB", "150") or 0),
     }
     if not s["image"]:
         sys.exit("no image: pass --image or set STUDIO_IMAGE (ghcr.io/zaitrarrio/fastvideo-studio-worker:sha-…)")
@@ -146,7 +147,7 @@ def create_body(s: dict, token: str, name: str) -> dict:
         "name": name,
         "image": s["image"],
         "cloud": "SECURE",
-        "gpu": {"id": s["gpu"], "count": 1, "minCudaVersion": s["min_cuda"]},
+        "gpu": {"id": s["gpu"], "count": 1, "minCudaVersion": s["min_cuda"], **({"minRamPerGpu": s["min_ram_gb"]} if s["min_ram_gb"] > 0 else {})},
         "disk": s["disk"],
         "ports": ["8000/http"],
         "cmd": ["serve"],

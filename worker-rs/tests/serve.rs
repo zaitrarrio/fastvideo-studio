@@ -395,6 +395,35 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
 }
 
 #[test]
+fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
+    // RunPod's proxy cuts a request at 120 s; staging and loading a model takes minutes. The
+    // Worker POSTs /warm, which answers at once, and polls GET /warm/<model>.
+    let dir = fvstudio::tempdir("serve-warm");
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    let pod = Pod::start(env);
+    assert_eq!(pod.call("POST", "/warm", Some(json!({"model": "nope"})), true).0, 400);
+    assert_eq!(pod.call("GET", "/warm/ltx25-distill-sol", None, true).0, 404);
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert!(code == 202 || code == 200, "{code} {w}");
+    assert!(w["state"] == "loading" || w["state"] == "ready", "{w}");
+    let mut last = json!(null);
+    for _ in 0..100 {
+        let (code, g) = pod.call("GET", "/warm/ltx25-distill-sol", None, true);
+        assert_eq!(code, 200);
+        last = g;
+        if last["state"] != "loading" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(last["state"], "ready", "{last}");
+    // a repeat is cheap and idempotent
+    let (code, _) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert!(code == 202 || code == 200);
+}
+
+#[test]
 fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     let dir = fvstudio::tempdir("serve-segments");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);

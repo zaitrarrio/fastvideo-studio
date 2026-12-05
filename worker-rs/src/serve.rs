@@ -148,6 +148,10 @@ struct State {
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
     seg_urls: Mutex<HashMap<String, Value>>,
+    /// `POST /warm`: model id → {state: loading | ready | failed, …}. Staging and loading a
+    /// model takes minutes, RunPod's proxy cuts a request at 120 s: the Worker starts the
+    /// warm-up here and polls it, then opens the stream or segment on a resident model.
+    warming: Mutex<HashMap<String, Value>>,
     stop: AtomicBool,
     jobs_done: AtomicU64,
     started: f64,
@@ -936,6 +940,9 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/segments" || path.starts_with("/segments/") {
         return handle_segments(state, req, method, &path);
     }
+    if path == "/warm" || path.starts_with("/warm/") {
+        return handle_warm(state, req, method, &path);
+    }
     match (method, path.as_str()) {
         (Method::Get, "/health") => reply(req, 200, &state.health()),
         (Method::Get, "/info") => {
@@ -1028,6 +1035,80 @@ pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
 /// A session for another model restarts fv-serve (it keeps one model
 /// resident), which would kill the sessions already on it: refuse instead,
 /// naming them.
+/// `POST /warm {model}` starts staging the model's trees and starting its fv-serve on a thread
+/// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`.
+/// Opening a live stream or a segment session on a cold model used to hold the request for the
+/// whole load, past RunPod's 120 s proxy limit (a 524, the Worker's 503).
+fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str) {
+    if method == Method::Get {
+        let id = path.strip_prefix("/warm/").unwrap_or("");
+        return match state.warming.lock().unwrap().get(id) {
+            Some(v) => reply(req, 200, v),
+            None => reply(req, 404, &json!({"error": "no warm-up for this model"})),
+        };
+    }
+    if method != Method::Post || path != "/warm" {
+        return reply(req, 405, &json!({"error": "method not allowed"}));
+    }
+    let body = match read_body(&mut req) {
+        Ok(b) if b.is_object() => b,
+        Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+        Err(e) => return reply(req, 400, &json!({"error": e})),
+    };
+    let model_id = body.get("model").map(py_str).unwrap_or_default();
+    let Some(model) = state.worker.catalog.model("fastvideo", &model_id).cloned() else {
+        return reply(
+            req,
+            400,
+            &json!({"error": format!("unknown fastvideo model {}", crate::py::py_str_repr(&model_id))}),
+        );
+    };
+    if let Some(c) = session_conflict(state, &model) {
+        return reply(req, 409, &c);
+    }
+    {
+        let mut w = state.warming.lock().unwrap();
+        if let Some(cur) = w.get(&model.id) {
+            if cur["state"] == "loading" {
+                return reply(req, 200, cur);
+            }
+        }
+        w.insert(
+            model.id.clone(),
+            json!({"model": model.id, "state": "loading", "started_at": now_s()}),
+        );
+    }
+    let st = Arc::clone(state);
+    let id = model.id.clone();
+    let started = now_s();
+    let spawned = std::thread::Builder::new().name("serve-warm".into()).spawn(move || {
+        let out = match st.worker.fastvideo_serve(&id, None) {
+            Ok((_, load_s)) => json!({
+                "model": id, "state": "ready", "load_s": crate::py::round_to(load_s, 1),
+                "elapsed_s": crate::py::round_to(now_s() - started, 1),
+            }),
+            Err(e) => {
+                let mut v = e.to_output();
+                v["model"] = json!(id);
+                v["state"] = json!("failed");
+                v["elapsed_s"] = json!(crate::py::round_to(now_s() - started, 1));
+                v
+            }
+        };
+        (st.log)(&format!("serve: warm {id}: {}", out["state"]));
+        st.warming.lock().unwrap().insert(id, out);
+    });
+    if let Err(e) = spawned {
+        state.warming.lock().unwrap().remove(&model.id);
+        return reply(req, 500, &json!({"error": format!("warm thread: {e}")}));
+    }
+    reply(
+        req,
+        202,
+        &json!({"model": model.id, "state": "loading", "started_at": started}),
+    )
+}
+
 fn session_conflict(state: &Arc<State>, model: &crate::catalog::Model) -> Option<Value> {
     let mut others: Vec<String> = Vec::new();
     for (id, (_, m)) in state.live.lock().unwrap().iter() {
@@ -1088,6 +1169,7 @@ pub fn serve(
         running: Mutex::new(None),
         live: Mutex::new(HashMap::new()),
         seg_streams: Mutex::new(HashMap::new()),
+        warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),
         stop: AtomicBool::new(false),
         jobs_done: AtomicU64::new(0),

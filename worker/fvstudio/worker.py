@@ -91,6 +91,49 @@ def _default_catalog() -> Path:
     return default_catalog_path()
 
 
+
+def parse_host_ram(cgroup_limit: str | None, meminfo: str | None) -> float | None:
+    """GB the worker may use: the container's cgroup limit when there is one, else MemTotal."""
+    limit = None
+    try:
+        b = float((cgroup_limit or "").strip())
+        if 0 < b < 1e15:
+            limit = b / 1e9
+    except ValueError:
+        pass
+    total = None
+    for line in (meminfo or "").splitlines():
+        if line.startswith("MemTotal:"):
+            total = float(line.split()[1]) * 1024 / 1e9
+            break
+    return min(limit, total) if limit is not None and total is not None else (limit if limit is not None else total)
+
+
+def host_ram_gib() -> float | None:
+    cg = None
+    for p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            cg = Path(p).read_text()
+            break
+        except OSError:
+            continue
+    try:
+        mi = Path("/proc/meminfo").read_text()
+    except OSError:
+        mi = None
+    return parse_host_ram(cg, mi)
+
+
+def check_host_ram(model, have: float | None) -> None:
+    """Wan 14B's sidecar was killed while loading on a 94 GB host (2026-12-05): refuse a model this
+    worker's RAM cannot hold before staging 80 GB of weights and the load."""
+    if have is not None and model.min_ram_gib > 0 and have < model.min_ram_gib:
+        raise JobError(
+            "validate",
+            f"{model.id} needs about {model.min_ram_gib:.0f} GB of host RAM and this worker has {have:.0f} GB (the load was killed on a 94 GB host): "
+            "use a pod created with a larger RAM floor (POD_MIN_RAM_GB), not the serverless endpoint",
+        )
+
 # Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
 # (weights/fastwan-public, from the public bucket) and the TAEH3 weights.
 HELPER_TREES = ("weights/fastwan-public/realesr-animevideov3.safetensors", "weights/auxiliary/tae/taeh3.safetensors")
@@ -384,6 +427,7 @@ class Worker:
     def generate(self, job_id: str, inp: dict, progress: Progress | None) -> dict:
         t_start = time.time()
         job = self.catalog.validate(inp)
+        check_host_ram(job.model, host_ram_gib())
         report = Reporter(progress, job.engine, job.model.id)
         report("queued", force=True)
         job_dir = self.cfg.jobs_dir / _safe(job_id)

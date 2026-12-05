@@ -150,6 +150,48 @@ pub struct Worker {
     pub jobs_done: AtomicU64,
 }
 
+/// The host RAM this worker may use: the container's cgroup limit when there is one,
+/// else `/proc/meminfo`'s total (GB). `None` when neither is readable.
+pub fn host_ram_gib() -> Option<f64> {
+    let cg = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok());
+    let mi = std::fs::read_to_string("/proc/meminfo").ok();
+    parse_host_ram(cg.as_deref(), mi.as_deref())
+}
+
+pub fn parse_host_ram(cgroup_limit: Option<&str>, meminfo: Option<&str>) -> Option<f64> {
+    let gib = |bytes: f64| bytes / 1e9;
+    let limit = cgroup_limit
+        .and_then(|t| t.trim().parse::<f64>().ok())
+        .filter(|b| *b > 0.0 && *b < 1e15)
+        .map(gib);
+    let total = meminfo.and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|kb| kb.parse::<f64>().ok())
+            .map(|kb| gib(kb * 1024.0))
+    });
+    match (limit, total) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Wan 14B's sidecar was killed while loading on a 94 GB host (2026-12-05): refuse a model
+/// this worker's RAM cannot hold before staging 80 GB of weights and the load.
+pub fn check_host_ram(model: &crate::catalog::Model, have: Option<f64>) -> JobResult<()> {
+    match have {
+        Some(have) if model.min_ram_gib > 0.0 && have < model.min_ram_gib => Err(JobError::validate(format!(
+            "{} needs about {:.0} GB of host RAM and this worker has {:.0} GB (the load was killed on a 94 GB host): \
+             use a pod created with a larger RAM floor (POD_MIN_RAM_GB), not the serverless endpoint",
+            model.id, model.min_ram_gib, have
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
 /// (`weights/fastwan-public`, from the public bucket) and the TAEH3 weights.
 const HELPER_TREES: [&str; 2] = [
@@ -825,6 +867,7 @@ impl Worker {
     ) -> JobResult<Value> {
         let t_start = now_s();
         let mut job = self.catalog.validate(inp)?;
+        check_host_ram(&job.model, host_ram_gib())?;
         let report = Reporter::new(progress, &job.engine, &job.model.id);
         report.force("queued");
         let job_dir = self.cfg.jobs_dir.join(safe(job_id));
@@ -1170,6 +1213,24 @@ mod tests {
         assert_eq!(fv["FV_PUBLIC_BASE_URL"], "http://127.0.0.1:8777");
         // h3 and fastwan serve their own files; the knob is fv-serve's only.
         assert!(!w.env_for("h3").contains_key("FV_PUBLIC_BASE_URL"));
+    }
+
+    #[test]
+    fn a_model_that_needs_more_host_ram_than_the_worker_has_is_refused() {
+        let c = crate::catalog::tests::catalog();
+        let m = c.model("fastvideo", "wan14b-plug-4step").unwrap();
+        assert!(m.min_ram_gib >= 100.0);
+        // the pod that killed it: 94 GB; the one that ran it: 283 GB
+        let e = check_host_ram(m, Some(94.0)).unwrap_err();
+        assert_eq!(e.where_, "validate");
+        assert!(e.message.contains("needs about 150 GB of host RAM and this worker has 94 GB"), "{}", e.message);
+        check_host_ram(m, Some(283.0)).unwrap();
+        check_host_ram(m, None).unwrap(); // unknown: let it try
+        check_host_ram(c.model("h3", "h3-plug4").unwrap(), Some(8.0)).unwrap(); // no floor
+        // cgroup limit and /proc/meminfo: the smaller wins; "max" is no limit
+        assert_eq!(parse_host_ram(Some("max\n"), Some("MemTotal:  98304000 kB\n")).map(|g| g.round()), Some(101.0));
+        assert_eq!(parse_host_ram(Some("94000000000\n"), Some("MemTotal:  296000000 kB\n")).map(|g| g.round()), Some(94.0));
+        assert_eq!(parse_host_ram(None, None), None);
     }
 
     #[test]

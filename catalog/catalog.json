@@ -3211,7 +3211,9 @@
    ],
    "stage": [],
    "vram_gib": 80,
-   "min_sm": 80
+   "min_sm": 80,
+   "min_ram_gib": 150,
+   "verify": "needs about 150 GB of host RAM: the sidecar was killed (host memory at 93-96 %) while loading its 57 GB DiT on a 94 GB RunPod pod, and passed on a 283 GB pod (394 s). Pods ask for it (POD_MIN_RAM_GB); a serverless endpoint has no RAM floor, so the worker refuses the job when it has less. Not tried between 94 and 283 GB"
   },
   {
    "id": "fastwan21-1.3b",

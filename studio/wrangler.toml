@@ -31,13 +31,15 @@ ENDPOINT_LABEL = "RunPod EU · PRO 6000"
 # The pod backend (docs/pod-mode.md): the worker image the pod runs in `serve`
 # mode (the same image as the endpoint's), its GPU type, data centre and the
 # weights volume, the container disk, the wall-clock cap in hours.
-POD_IMAGE = "ghcr.io/zaitrarrio/fastvideo-studio-worker:sha-ee34cd2"
+POD_IMAGE = "ghcr.io/zaitrarrio/fastvideo-studio-worker:sha-2297c52"
 POD_GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 POD_DC = "EU-RO-1"
 POD_VOLUME = "bz0ofkfx45"
 POD_DISK_GB = "300"
 POD_HOURS = "4"
 POD_MIN_CUDA = "13.0"
+# Host RAM floor per GPU (GB): Wan 14B needs ~150 GB and RunPod also hands out 94 GB hosts.
+POD_MIN_RAM_GB = "150"
 # The Studio bucket's S3 endpoint for the pod (the endpoint's STUDIO_R2_ENDPOINT).
 STUDIO_R2_ENDPOINT = "https://0cd06fd37ee4e07de370821cb3852a8a.r2.cloudflarestorage.com"
 STUDIO_R2_BUCKET = "fastvideo-studio"

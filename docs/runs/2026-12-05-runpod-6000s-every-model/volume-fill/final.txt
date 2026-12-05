@@ -1,0 +1,36 @@
+## df -B1 /workspace
+Filesystem                      1B-blocks             Used       Available Use% Mounted on
+mfs#euro.runpod.net:9421 2536021842853888 2041328390832128 494693452021760  81% /workspace
+## du -sb (depth 1)
+6824752098	/workspace/weights/FastH3-4-step-Preview-v1-LoRA
+375481973	/workspace/weights/auxiliary
+55194056774	/workspace/weights/fasth3-4step-vsa-nvfp4
+70142348211	/workspace/weights/fasth3-omni-8step-v1
+43878962748	/workspace/weights/fasth3-trim-8step
+11923740706	/workspace/weights/fasth3-trim-8step-nvfp4
+11894623430	/workspace/weights/fasth3-trim-8step-nvfp4-comfy
+11894625474	/workspace/weights/fasth3-trim-8step-nvfp4.broken-2026-12-03
+70099654244	/workspace/weights/fasth3-v1-bf16
+55194039755	/workspace/weights/fasth3-v2-nvfp4
+2838077074	/workspace/weights/fastwan-public
+29212157217	/workspace/weights/fastwan21-1.3b
+24201801817	/workspace/weights/fastwan22-ti2v-5b
+147857050935	/workspace/weights/h3-8step
+25599877462	/workspace/weights/h3-8step-mxfp8
+220712764550	/workspace/weights/h3-base
+69059573070	/workspace/weights/h3-ref2va
+389543330	/workspace/weights/h3-to-ltx
+2926969546	/workspace/weights/h3-turbo-fl2v
+3547222148	/workspace/weights/h3-turbo-loras
+6448047892	/workspace/weights/longlive-plug
+125115473332	/workspace/weights/ltx25
+37976713557	/workspace/weights/ltx25-dev
+1308815392	/workspace/weights/ltx25-ic-lora-ingredients
+20853104618	/workspace/weights/open-h3-regenerate-2k
+5546037770	/workspace/weights/pika-h3-flex
+28928851250	/workspace/weights/sfwan21-1.3b
+690594394	/workspace/weights/upscaler
+851506681	/workspace/weights/vdn-h3-dmd-250-turbo
+4613688238	/workspace/weights/vdn-h3-stage-b-2000
+80407015955	/workspace/weights/wan21-t2v-14b
+34201462368	/workspace/weights/wan22-ti2v-5b

@@ -1,0 +1,8 @@
+fastwan21-1.3b@25e7ed7f41fd8ce2fdd108688c65e8caf0ce3aef: 16/16 files equal (sha256 of every part; 29.21 GB, 20s)
+fastwan22-ti2v-5b@3e187042a324f6f5fb68fd22110a78725253de8f: 15/15 files equal (sha256 of every part; 24.20 GB, 17s)
+wan22-ti2v-5b@b8fff7315c768468a5333511427288870b2e9635: 20/20 files equal (sha256 of every part; 34.20 GB, 22s)
+wan21-t2v-14b@38ec498cb3208fb688890f8cc7e94ede2cbd7f68: 29/29 files equal (sha256 of every part; 80.41 GB, 50s)
+longlive-plug/wan21-t2v-14b-few-step@f125af0533b94e2cee0163a7a42bb736d59a1d37: 5/5 files equal (sha256 of every part; 1.23 GB, 1s)
+longlive-plug/wan21-t2v-14b-cfg@32b8aa3d1db3d178a9c82f3731cc917a34fb7693: 8/8 files equal (sha256 of every part; 2.45 GB, 2s)
+sfwan21-1.3b@4b44356635ae5e927ca552a220f768022be76004: 17/17 files equal (sha256 of every part; 28.93 GB, 20s)
+longlive-plug/minimax-h3-cfg@de1f4e8c7310917a7bf0417ff041abb8bb7b0927: 11/11 files equal (sha256 of every part; 2.77 GB, 2s)

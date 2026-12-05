@@ -159,14 +159,14 @@ def test_fastwan_serve_and_generate_lines(catalog):
     j = catalog.validate({"engine": "fastwan", "model": "fastwan-1.3b", "prompt": "P", "options": {"weights": "int8", "attention": "vsa", "vsa_sparsity": 0.9, "tae_chunk": 4}, "upscale": 4})
     argv = flags.fastwan_serve_argv(j, S, catalog.knobs, 7862)
     m = flags.parse_flags(argv[2:], flags.FW_VALUE_FLAGS, flags.FW_BOOL_FLAGS)
-    assert m["--model-dir"] == "/workspace/w/fastwan" and m["--tae"].endswith("auxiliary/tae/taew2_1.safetensors")
+    assert m["--model-dir"] == "/workspace/w/fastwan21-1.3b" and m["--tae"].endswith("auxiliary/tae/taew2_1.safetensors")
     assert m["--weights"] == "int8" and m["--attention"] == "vsa" and m["--vsa-sparsity"] == "0.9" and m["--tae-chunk"] == "4"
     assert m["--upscaler"] == S.esrgan and m["--max-frames"] == "81" and m["--max-pixels"] == str(832 * 480)
     j = catalog.validate({"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "P", "frames": 321, "options": {"cache_frames": 12, "sink_frames": 3}, "upscale": 2})
     argv = flags.fastwan_generate_argv(j, S, catalog.knobs, Path("out.y4m"), 7)
     m = flags.parse_flags(argv[2:], flags.FW_VALUE_FLAGS, flags.FW_BOOL_FLAGS)
     assert m["--causal"] is True and m["--attention"] == "dense" and m["--cache-frames"] == "12" and m["--sink-frames"] == "3"
-    assert m["--transformer"].endswith("self-forcing-1.3b-f16.safetensors") and m["--text-encoder"].endswith("fastwan/text_encoder")
+    assert m["--transformer"].endswith("self-forcing-1.3b-f16.safetensors") and m["--text-encoder"].endswith("fastwan21-1.3b/text_encoder")
     assert m["--tokenizer"].endswith("tokenizer/tokenizer.json") and m["--frames"] == "321"
     assert m["--upscale"] == S.esrgan and m["--upscale-x"] == "2"
     j = catalog.validate({"engine": "fastwan", "model": "history-forcing-1.3b", "task": "long", "prompt": "P"})

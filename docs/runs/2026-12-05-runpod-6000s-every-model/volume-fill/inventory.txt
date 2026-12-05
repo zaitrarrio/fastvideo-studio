@@ -1,0 +1,73 @@
+## ls -la /workspace
+total 9039
+drwxrwxrwx  7 655360 655360 3092657 Dec  3 16:11 .
+drwxr-xr-x  1 root   root        76 Dec  5 16:58 ..
+drwxr-xr-x  2 100000 100000   23500 Oct 28 22:02 fv-libs
+drwxr-xr-x  3 100000 100000   45100 Oct 24 01:06 gpucheck-out
+drwxr-xr-x  6 100000 100000 3000489 Nov 14 23:37 h3-rs
+drwx------  2 100000 100000       1 Dec  3 16:11 ltx-rs
+drwxr-xr-x 25 root   root   3092168 Dec  3 15:31 weights
+## ls -la /workspace/weights
+total 69829
+drwxr-xr-x 25 root   root   3092168 Dec  3 15:31 .
+drwxrwxrwx  7 655360 655360 3092657 Dec  3 16:11 ..
+drwxr-xr-x  4 root   root   3000635 Oct 13 08:40 FastH3-4-step-Preview-v1-LoRA
+drwxr-xr-x  4 root   root   2035808 Oct 13 08:40 auxiliary
+drwxr-xr-x  4 root   root   3005140 Nov 24 11:44 fasth3-4step-vsa-nvfp4
+drwxr-xr-x  5 231072 231072 3006532 Nov 12 17:52 fasth3-omni-8step-v1
+drwxr-xr-x  6 root   root   3004086 Nov 24 11:43 fasth3-trim-8step
+drwxr-xr-x  3 100000 100000 3001110 Dec  3 14:01 fasth3-trim-8step-nvfp4
+drwxr-xr-x  3 231072 231072 3001107 Nov 12 17:52 fasth3-trim-8step-nvfp4.broken-2026-12-03
+drwxr-xr-x  3 100000 100000 3006528 Dec  3 15:31 fasth3-v1-bf16
+drwxr-xr-x  4 root   root   3005140 Nov 24 11:44 fasth3-v2-nvfp4
+drwxr-xr-x  7 231072 231072 3013770 Nov 12 17:52 h3-8step
+drwxr-xr-x  2 231072 231072 3002384 Nov 12 18:01 h3-8step-mxfp8
+drwxr-xr-x 10 root   root   3020555 Oct 13 08:47 h3-base
+drwxr-xr-x  5 root   root   3006431 Oct 13 08:43 h3-ref2va
+drwxr-xr-x  2 root   root   2037149 Oct 13 08:40 h3-to-ltx
+drwxr-xr-x  5 root   root   3000330 Nov 24 11:42 h3-turbo-loras
+drwxr-xr-x 10 root   root   3011652 Oct 13 08:45 ltx25
+drwxr-xr-x  3 root   root   3003536 Oct 13 08:42 ltx25-dev
+drwxr-xr-x  2 root   root   3000121 Oct 13 08:40 ltx25-ic-lora-ingredients
+drwxr-xr-x  5 100000 100000 3001942 Nov 24 11:19 open-h3-regenerate-2k
+drwxr-xr-x  5 100000 100000 3000516 Dec  3 11:08 pika-h3-flex
+drwxr-xr-x  3 root   root   2065860 Oct 13 08:40 upscaler
+drwxr-xr-x  3 root   root   2081206 Nov 24 11:42 vdn-h3-dmd-250-turbo
+drwxr-xr-x  3 root   root   3000429 Nov 24 11:43 vdn-h3-stage-b-2000
+## du -sb /workspace/weights
+1193048963959	/workspace/weights
+## ls -la /workspace/weights /workspace/weights/.r2-partial
+ls: cannot access '/workspace/weights/.r2-partial': No such file or directory
+/workspace/weights:
+total 89199
+drwxr-xr-x 31 root   root   4000108 Dec  5 17:02 .
+drwxrwxrwx  7 655360 655360 4000108 Dec  3 16:11 ..
+drwxr-xr-x  4 root   root   3000635 Oct 13 08:40 FastH3-4-step-Preview-v1-LoRA
+drwxr-xr-x  4 root   root   2035808 Oct 13 08:40 auxiliary
+drwxr-xr-x  4 root   root   3005140 Nov 24 11:44 fasth3-4step-vsa-nvfp4
+drwxr-xr-x  5 231072 231072 3006532 Nov 12 17:52 fasth3-omni-8step-v1
+drwxr-xr-x  6 root   root   3004086 Nov 24 11:43 fasth3-trim-8step
+drwxr-xr-x  3 100000 100000 3001110 Dec  3 14:01 fasth3-trim-8step-nvfp4
+drwxr-xr-x  3 231072 231072 3001107 Nov 12 17:52 fasth3-trim-8step-nvfp4.broken-2026-12-03
+drwxr-xr-x  3 100000 100000 3006528 Dec  3 15:31 fasth3-v1-bf16
+drwxr-xr-x  4 root   root   3005140 Nov 24 11:44 fasth3-v2-nvfp4
+drwxr-xr-x  6 root   root   3002720 Dec  5 17:01 fastwan21-1.3b
+drwxr-xr-x  7 root   root   3002253 Dec  5 17:00 fastwan22-ti2v-5b
+drwxr-xr-x  7 231072 231072 3013770 Nov 12 17:52 h3-8step
+drwxr-xr-x  2 231072 231072 3002384 Nov 12 18:01 h3-8step-mxfp8
+drwxr-xr-x 10 root   root   3020555 Oct 13 08:47 h3-base
+drwxr-xr-x  5 root   root   3006431 Oct 13 08:43 h3-ref2va
+drwxr-xr-x  2 root   root   2037149 Oct 13 08:40 h3-to-ltx
+drwxr-xr-x  5 root   root   3000330 Nov 24 11:42 h3-turbo-loras
+drwxr-xr-x  5 root   root   3000600 Dec  5 16:59 longlive-plug
+drwxr-xr-x 10 root   root   3011652 Oct 13 08:45 ltx25
+drwxr-xr-x  3 root   root   3003536 Oct 13 08:42 ltx25-dev
+drwxr-xr-x  2 root   root   3000121 Oct 13 08:40 ltx25-ic-lora-ingredients
+drwxr-xr-x  5 100000 100000 3001942 Nov 24 11:19 open-h3-regenerate-2k
+drwxr-xr-x  5 100000 100000 3000516 Dec  3 11:08 pika-h3-flex
+drwxr-xr-x  7 root   root   3002694 Dec  5 17:00 sfwan21-1.3b
+drwxr-xr-x  3 root   root   2065860 Oct 13 08:40 upscaler
+drwxr-xr-x  3 root   root   2081206 Nov 24 11:42 vdn-h3-dmd-250-turbo
+drwxr-xr-x  3 root   root   3000429 Nov 24 11:43 vdn-h3-stage-b-2000
+drwxr-xr-x  7 root   root   3007488 Dec  5 17:02 wan21-t2v-14b
+drwxr-xr-x  7 root   root   3003185 Dec  5 17:01 wan22-ti2v-5b

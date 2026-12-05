@@ -534,7 +534,7 @@ describe("segments on the pod", () => {
     const ok = { stream_id: "str_1", segment_index: 0, model: fvModel, prompt: "a harbour", duration_sec: 6 };
     let r = await worker.fetch(req("/api/segments", { method: "POST", body: ok }), e);
     assert.equal(r.status, 409);
-    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, segment_index: -1 }, { ...ok, model: "h3-plug4" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
+    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, stream_id: "a.b" }, { ...ok, segment_index: -1 }, { ...ok, model: "h3-plug4" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
       r = await worker.fetch(req("/api/segments", { method: "POST", body: bad }), e);
       assert.equal(r.status, 400, JSON.stringify(bad));
     }

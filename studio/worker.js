@@ -462,7 +462,7 @@ async function segmentNext(request, env) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
   if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new HttpError(400, "prompt is required");
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
-  if (typeof body.stream_id !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(body.stream_id)) throw new HttpError(400, "stream_id: 1-64 of letters, digits, - _ .");
+  if (typeof body.stream_id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.stream_id)) throw new HttpError(400, "stream_id: 1-64 of letters, digits, - _");
   if (!Number.isInteger(body.segment_index) || body.segment_index < 0) throw new HttpError(400, "segment_index must be a non-negative integer");
   if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   if (body.duration_sec != null && !(body.duration_sec >= 0.5 && body.duration_sec <= 30)) throw new HttpError(400, "duration_sec must be in [0.5, 30]");

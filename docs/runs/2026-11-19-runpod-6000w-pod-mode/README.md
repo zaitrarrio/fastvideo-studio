@@ -91,7 +91,7 @@ volume, `fasth3-4step-vsa-480p-taeh3` (H3 4-step, 480p, TAEH3):
 | the segment | `succeeded`, 107 frames, generation **5.74 s** |
 | its `video_url` | the pod's presigned R2 copy; `fv_video_url` is `http://127.0.0.1:8010/files/…` |
 | the mirrored MP4 | 2.21 MB, h264 832x480 24 fps, 107 frames + AAC (ffprobe) |
-| `POST /segments` #1 (continuing) | `succeeded`, 106 frames, generation 10.05 s, `seam.anchor_diff` 51.2 dB |
+| `POST /segments` #1 (continuing) | `succeeded`, 106 frames, generation 10.05 s, `seam.anchor_diff` 51.2 (**a mean luma difference on 0–255, not dB, and a large one**: the build did not reproduce its anchor; see `docs/runs/2026-12-05-runpod-6000s-every-model`, seams) |
 | `GET /segments/streams/str_val1` | `path: clip`, `clips: 2`, the model, 832x480 |
 | `DELETE` it | `closed: true`, the pod idle again |
 

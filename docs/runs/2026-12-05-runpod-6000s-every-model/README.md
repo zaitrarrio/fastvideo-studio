@@ -188,6 +188,67 @@ add-only and deep-verified by CPU pods (`r2-publish/`): `h3-turbo-fl2v` (2.9 GB)
 `h3-8step-mxfp8` (25.6 GB). Not published: the diffusers-layout `fasth3-trim-8step-nvfp4` that replaced
 the ComfyUI one on the volume and `fasth3-v1-bf16` (70 GB): neither has a recorded source or revision.
 
+## Segment seams and continuity (pod on `sha-48a270a`, 480p, 16:9, 4 s segments)
+
+Method: a session of three or four segments with the same prompt (and one prompt change), the MP4 of
+each downloaded from the pod's presigned URL, then measured with ffmpeg: the mean absolute luma
+difference between the last frame of a segment and the first of the next (0–255, on 224×126 frames),
+set against the median frame-to-frame difference inside the two segments (the clip's own motion), the
+PSNR, the shift of the colour means, and for audio the sample step across the join and the level step of
+the 50 ms either side. A control joins the end of a clip to an independent clip (a true hard cut).
+fv-serve's own `seam.anchor_diff` is the same quantity (mean luma difference between the anchor and the
+build's first frame, 0–255), which matches the pixels.
+
+| model (path) | seam luma jump | × the clip's motion | PSNR across the seam | colour / brightness | audio at the join | generation per 4 s segment |
+|---|---:|---:|---:|---|---|---|
+| `sfwan21-1.3b` (causal rollout) | 1.9 – 5.8 | 0.4 – 1.5 | 26 – 34 dB | ≤ 0.4 | no audio | 1.6 – 4.2 s |
+| `ltx25-distill-sol` (clip, image anchor) | 12.6 – 18.2 (anchor 3.7 – 4.2) | 0.7 – 1.2 | 18 – 21 dB | ≤ 2.7 | step 415 – 546× typical, level 13 – 16 dB | 12 – 17 s |
+| `h3-lightx2v-turbo` (clip) | 38 – 45 (anchor 41 – 45) | 16 – 17 | 13 – 14 dB | up to 25 on a channel | level 7 – 13 dB | 12 – 17 s |
+| `sol-h3` (clip) | 45 – 49 (anchor 50 – 52) | 10 | 12 – 13 dB | up to 39 on a channel | level 8 – 15 dB | 13 – 17 s |
+| `fasth3-4step-vsa-480p-taeh3` (clip) | 64 – 75 (anchor 63 – 76) | 9 – 10 | 8.5 – 10 dB | up to 25, brightness −24 – +14 | level −2 – +28 dB, step 57 – 123× | 10 – 15 s |
+| a hard cut (control) | 78 – 108 | 18 – 35 | 6 – 9 dB | 43 – 111 on every channel | | |
+| `fasth3-v2-nvfp4` | refused: "can neither stream causally nor build image-anchored clips" | | | | | |
+
+- The causal model is **seamless**: consecutive segments are one rollout, as smooth as the motion inside
+  them, and generate faster than playback.
+- **LTX keeps the picture**: the build reproduces its anchor to within 4 grey levels and the seam is as
+  smooth as ordinary motion. Its **audio is not continuous**: the join steps are hundreds of times a
+  normal sample step, with a 13 – 16 dB level jump (a click).
+- **The H3 clip models do not continue the picture**: the build reproduces little of its anchor (an
+  anchor difference of 40 – 76 of 255), so the next segment is nearly a new scene with the same
+  subject (9 – 17 times the motion of the clip, 8 – 14 dB PSNR, against 6 – 9 dB for a hard cut).
+  The first run's "51.2 dB" was this number misread as decibels. The page presents these as segments that
+  "continue the last"; for H3 they are a chain of related clips.
+- All the audio-carrying models join with an audible level step, because the segment MP4s are cut
+  independently (`Continuity::Crossfade` exists for streams only).
+- Frame counts are exact (continuations are one frame shorter: the anchor is dropped, 106 against 107 at 24 fps;
+  4.0 s of 64 frames at 16 fps for the causal model), the frame rate is constant and every MP4 plays
+  back to back without a gap.
+- The Studio offers Live and Segments for every fastvideo model, but fv-serve only takes causal models and clip
+  models that can anchor on an image: `fasth3-v2-nvfp4` is refused with that message.
+- A `stream_id` with a dot passed the Worker's check and failed in fv-serve (`[A-Za-z0-9_-]`); the Worker
+  now refuses it first.
+
+## Live streams: they never publish
+
+Opening a stream works (the Cloudflare live input is created, the WHIP exchange answers `201`, H264
+negotiated in about 2 s) but **the WebRTC connection to Cloudflare Stream never completes**:
+`output_state` stays `connecting`, no frame is sent, and after 30 s fv-serve closes the stream with
+`whip peer closed: NegotiationTimeout`. Meanwhile the pod keeps producing: the causal model's pacer held 15.2 fps
+(of 16) with no underrun and no repeated frame for 30 s. A clip-queue stream (`fasth3-4step-vsa-480p-taeh3`,
+anchored continuity) made its first clip (first frame at 6.3 s) and then repeated that frame 604 times: with no
+connected output, playout never starts and the later clips are never made. So **stream seams cannot be measured:
+no stream has ever reached playback from a pod**. The earlier "WHEP playback answers" in `docs/pod-mode.md`
+was a plan, not a measurement.
+
+What is ruled out: the Studio's request (the live input is created and the answer is accepted), the Stream
+credentials, and outbound UDP (`GET /netcheck`, new: a STUN round trip to Cloudflare and Google answered from the
+pod, which sits behind a NAT with a different mapped port per destination, a symmetric NAT). Open: why ICE to
+Cloudflare's media endpoint does not complete from RunPod EU-RO-1 (a firewall on Cloudflare's media ports, the
+symmetric NAT against the srflx candidate fv-serve offers, or the 172.x host candidate); the next step is fv-serve's
+ICE debug log (`GET /logs/fastvideo`, new, shows what the sidecar printed) with `RUST_LOG=fastvideo_webrtc=debug`, or the same
+stream from a pod in another data centre, or a TURN relay.
+
 ## Not done
 
 - The Cloudflare credential this environment injects for `api.cloudflare.com` stopped working
@@ -196,7 +257,6 @@ the ComfyUI one on the volume and `fasth3-v1-bf16` (70 GB): neither has a record
   creates pods on `sha-ee34cd2` and warms nothing. `studio/wrangler.toml` is ready; `npx wrangler@4 deploy`
   from `studio/` deploys it (`keep_vars` keeps the dashboard variables). The serverless endpoint is on
   `sha-48a270a` already.
-- Segment sessions (`/segments`) were not probed this time; they use the same warm-up.
 - A serverless endpoint cannot ask for a RAM floor: Wan 14B there fails with the worker's refusal
   on a 94 GB host.
 - History Forcing and LongLive 1.3B (hidden, no licence / non-commercial) stay off the volume.

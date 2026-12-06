@@ -241,13 +241,39 @@ connected output, playout never starts and the later clips are never made. So **
 no stream has ever reached playback from a pod**. The earlier "WHEP playback answers" in `docs/pod-mode.md`
 was a plan, not a measurement.
 
-What is ruled out: the Studio's request (the live input is created and the answer is accepted), the Stream
-credentials, and outbound UDP (`GET /netcheck`, new: a STUN round trip to Cloudflare and Google answered from the
-pod, which sits behind a NAT with a different mapped port per destination, a symmetric NAT). Open: why ICE to
-Cloudflare's media endpoint does not complete from RunPod EU-RO-1 (a firewall on Cloudflare's media ports, the
-symmetric NAT against the srflx candidate fv-serve offers, or the 172.x host candidate); the next step is fv-serve's
-ICE debug log (`GET /logs/fastvideo`, new, shows what the sidecar printed) with `RUST_LOG=fastvideo_webrtc=debug`, or the same
-stream from a pod in another data centre, or a TURN relay.
+### Root cause (found 2026-12-06): Cloudflare's candidate lines are dropped by str0m
+
+`GET /netcheck/whip` (new) does a real WHIP exchange with the same Cloudflare live input and then sends one
+authenticated ICE check to the candidate in the answer: Cloudflare answers it (`binding success`, about 200 ms,
+twice), so the network, the NAT, the credentials and the Studio's request are all fine. fv-serve's own peer is
+the one that never sends: `selected_candidate_pair: None`, `peer_bytes_tx: 0`, and no `str0m::ice` line at all.
+
+The answer's candidate is `candidate:513273236 1 udp 2130648831 141.101.90.0 1473 typ host ufrag <64 hex>
+generation 0` (and a component 2 twin). str0m 0.24's SDP grammar takes the extensions in a fixed order
+(`raddr`, `tcptype`, `generation`, `network-id`, `ufrag`, `network-cost`); a line with `ufrag` before `generation`
+is **dropped without an error**, so `accept_answer` succeeds, the agent has no remote candidate and no check is ever
+sent. A local str0m offerer against a str0m ICE-lite answerer, with only the candidate line rewritten
+(`ice-candidate-order/litetest-main.rs`):
+
+| answer's candidate line | checks sent |
+| --- | --- |
+| `typ host` | 2 |
+| `typ host generation 0` | 2 |
+| `typ host ufrag <= a=ice-ufrag>` | 2 |
+| `typ host generation 0 ufrag <= a=ice-ufrag>` | 2 |
+| `typ host ufrag <= a=ice-ufrag> generation 0` (Cloudflare's order) | **0** |
+| `typ host ufrag <not a=ice-ufrag>` (Cloudflare's ufrag is not its `a=ice-ufrag`) | **0** |
+
+The first hypothesis of this round (the candidate does not parse) was refuted with `Candidate::from_sdp_string`,
+which accepts every order: it is the SDP-level parser that drops the line, which that test did not exercise.
+
+The fix is in fastvideo-rs's `fastvideo-webrtc` (`Sdp::normalize_candidates`, called in `accept_answer`: str0m's
+order, `ufrag` dropped, component 2 dropped). `ice-candidate-order/fastvideo-rs-ice-candidate-order.patch` is the
+patch against fastvideo-rs `bdd412e`, with a regression test (`connects_when_the_answer_writes_candidates_like_cloudflare`:
+the mock endpoint answers in Cloudflare's shape and cannot start checks itself, so the publisher must find the
+candidate in the answer; **fails after 10 s without the fix, passes with it**) and a unit test; the whole
+`fastvideo-webrtc` suite (61 tests) passes, `cargo fmt` and clippy `-D warnings` are clean. Streams stay broken
+until fv-serve is rebuilt with it and the pod image is pinned to that build.
 
 ## Not done
 

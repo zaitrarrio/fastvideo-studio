@@ -219,6 +219,12 @@ build's first frame, 0–255), which matches the pixels.
   subject (9 – 17 times the motion of the clip, 8 – 14 dB PSNR, against 6 – 9 dB for a hard cut).
   The first run's "51.2 dB" was this number misread as decibels. The page presents these as segments that
   "continue the last"; for H3 they are a chain of related clips.
+- **Audio fade (pod on `sha-c51470a`, `ltx25-distill-sol`, 3 segments of 4 s):** with the 20 ms fade at each edge
+  of a mirrored segment the join step is 1.1× and 2.0× the typical sample step (it was 545× and 415×); the picture
+  seams are unchanged (luma ratio 1.48 and 0.99, anchor_diff 2.2 / 2.1). The 50 ms level step stays a poor
+  measure there (-34 dB and +19.5 dB): each window now contains the fade and the quiet ends of the clips, so it
+  reports the clip's own dynamics, not a click. The fade removes the click; it does not match levels across
+  segments.
 - All the audio-carrying models join with an audible level step, because the segment MP4s are cut
   independently (`Continuity::Crossfade` exists for streams only).
 - Frame counts are exact (continuations are one frame shorter: the anchor is dropped, 106 against 107 at 24 fps;

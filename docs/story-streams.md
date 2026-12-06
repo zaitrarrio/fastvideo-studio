@@ -78,22 +78,40 @@ Models: an h3-engine model that does text to video and first-frame to video (`h3
 rendered tens of seconds each, slower than playback: `lookahead` and `bufferSegments` hide it
 only once the stream is ahead.
 
-## Not built (what the same design has elsewhere)
+## Also built
 
-- **The page.** There is no Story mode in the Studio page yet; the API is complete and the
-  existing Segments player (two `<video>` elements alternating) is what plays `segment.ready`
-  URLs. Nothing in the page calls `/api/story` yet.
-- **Other renderers.** Only the h3-engine chain. fv-serve models (`native` continuity, causal
-  rollouts), `overlap` (video context), keyframe planning and the drift guard are unreel's and
-  are not here. The renderer is a trait (`story::Renderer`).
-- **The premise digest** (fastvideo-rs condenses a premise over the LLM's context into a series
-  bible): here the premise is cut at a paragraph to 24 000 characters. **Tokenizer limits** (characters here).
-- **Crowd channels** (SMS, WhatsApp, email intake and the `JOIN code` grammar), Llama Guard and the
-  LLM merge of several crowd candidates: `steer.rs` takes `channel` and `sender` and merges
-  deterministically; the blocklist is `STUDIO_STORY_BLOCKLIST` (empty by default).
-- **State is in memory**: a pod restart ends its streams. No streamer container: the page plays the
-  clips back to back (holds, slow-down and WHIP publishing are unreel's streamer).
-- **Not run on a pod with real weights.** The engine, the showrunner and the routes are tested
-  (unit tests with a fake LLM and renderer, an HTTP test through the real pod server with no
-  engine); the llama sidecar's JSON-schema answers and the h3 chain through the engine have
-  each been run on a pod (docs/runs), together they have not.
+- **The premise digest** (`director::digest_premise`, fastvideo-rs's series-bible condensation): a premise over
+  24 000 characters is condensed once at the start by the prompt model, piece by piece (30 000 characters) and once
+  more over the joined pieces; on a failure the premise's head is cut to the budget (`world.digested` says which).
+- **Native continuity** (`generation.continuity: "native"`, the default for a fastvideo-rs model): the story renders
+  on fv-serve's segment session (`PodFvRenderer`): not serial (up to `lookahead` in flight), a direction asks for a
+  `recache`, a cut for a `reset`, the first segment is a reset, a failed segment does not break the stream, and the
+  session closes when the story ends. LTX continues the shot and carries audio; a causal model is one rollout.
+  An h3-engine model takes `last_frame` (or `none`).
+- **Crowd steering over Twilio** (Worker `POST /api/channels/twilio`, off unless `TWILIO_AUTH_TOKEN` is set;
+  `PUBLIC_BASE_URL` is the URL Twilio signs, `STORY_ALLOWED_SENDERS` limits who): `JOIN <code>` binds a sender to
+  the stream with that code (its `steering.code`), any text then steers, `<code>: text` steers once, `LEAVE`
+  unbinds; the signature is checked (HMAC-SHA1), senders are stored and sent to the pod hashed.
+- **Snapshots and resume**: the pod saves `story-snapshots/<id>.json` to the bucket as the stream goes on;
+  `GET /story/snapshots` lists them and `POST /story {"resume": id}` starts a new story from one (the world, the
+  cast as it grew, the ledger numbered on; the first segment renders from text, the old last frame is gone with
+  the pod). The page lists them above the form.
+- **The page**: a Story mode (`studio/web/js/story.js`, tests in `studio/tests/story.test.mjs`; a headless-Chromium
+  flow against a mock pod: `node studio/tests/screenshot.cjs --story`): the world bible form, steering, the player
+  (two `<video>` elements, the next ready segment loads while one plays, `ack` as each ends), the event log, a
+  reload follows the story the pod still runs.
+
+## Not built
+
+- **Overlap, keyframes and the drift guard** (unreel's other continuity levels): `overlap` needs a clip model that
+  takes video context (the h3 engine's `continue` input is the candidate), keyframes an image model and an end-frame
+  renderer, the drift guard a luma check on the last frame. The renderer is a trait (`story::Renderer`): each is a
+  renderer or an option, none is built.
+- **Tokenizer limits** (the prompt limit is in characters), vision for the opening (the first image).
+- **Email and Meta WhatsApp intake**, Llama Guard and the LLM merge of several crowd candidates (`steer.rs` merges
+  deterministically; the blocklist is `STUDIO_STORY_BLOCKLIST`, empty by default).
+- **A streamer container**: the page plays the clips back to back; no holds, slow-down or WHIP publishing of the
+  story as one feed.
+- **Run on a pod** (see docs/runs/2026-12-06-runpod-6000s-story): only the h3 chain with the prompt model, once
+  (4 segments); the fallback after the LLM timeout is fixed and not re-run; native continuity, snapshots, the page
+  and the Twilio route are tested with fakes only.

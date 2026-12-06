@@ -36,8 +36,41 @@ Five seams in two runs, one model, one scene: the last-frame chain keeps the pic
 motion against 9 – 17× through fv-serve), but a seam is still a visible small step, not none (that needs a
 backend that keeps its state: LTX through fv-serve, a causal model). It is not a distribution.
 
-## Not covered by this run
+## Runs 2 – 5 on the finished engine (image `sha-fca0c42`, then `sha-f98e0e3`, which carries fastvideo-rs's `cuda-sha-7bb3555` fv-serve)
 
-A story on a fastvideo-rs model (`native` continuity), snapshots / resume, the page, crowd steering and the
-premise digest are tested (unit and HTTP tests with fakes, a headless-browser flow against a mock pod) and not
-run on a pod.
+Each run found something only a pod shows; each is fixed and has a regression test.
+
+| run | what it found | fix |
+| --- | --- | --- |
+| a live stream to Cloudflare Stream (`stream-cloudflare-fixed.log`) | with the str0m candidate-order fix (fastvideo-rs#279) the stream goes `connecting` -> `publishing` at 1.7 s and holds: 70 s, 1 048 frames, 66 keyframes, NVENC, 15.15 fps, no underruns, no repeats, no stalls (before: `connecting` for 30 s, then `NegotiationTimeout`, every time) | the fix, verified on the real Cloudflare from a RunPod pod. A viewer decoding the feed was **not** checked: Cloudflare's HLS answers 500 for a WHIP input and WHEP needs a UDP-capable WebRTC client |
+| story 2, `h3-plug4` | every render failed: `prompt is over 2000 characters (validate)`: the H3 family's budget is 3 200, a job takes 2 000 | `story_prompt_limit` (h3: at most `PROMPT_MAX_CHARS`) |
+| story 3, `ltx25-distill-sol` | `GET /story/{id}` hung for the minutes a model loads: the loop held the story's lock while the renderer's submit loaded LTX; then every render failed: `the prompt is longer than 800 characters` (fv-serve's segment API: fastvideo-rs's fast-h3 contract) | the loop never holds the lock across a renderer call (`renders_in_flight` / `apply_poll`, `next_submit` / `apply_submit`); fastvideo-rs prompts capped at 800 |
+| story 1 (above) | two hedged 30 s LLM calls timed out under a render | no hedge, 120 s |
+
+**Story 4, `h3-plug4`, last-frame chain** (`story4-h3.json`, `story4-h3-seams.json`): 4 segments, all planned by the
+LLM (no fallback; the first expansion took 64 s for the sidecar's load, the rest 7 – 24 s beside a render), all
+rendered; the direction (`Mara hears the gates and runs for the lighthouse…`) went into segment 2 and
+`direction.accepted` said so. Seams: 2.01 / 1.38 / 2.74 × the clips' own motion, 19.2 / 20.8 / 18.3 dB (a hard cut
+in the same run: 9.2×, 12.7 dB); audio join steps 0.0 – 0.3× typical. A busier scene than story 1, a bigger step:
+the chain keeps the picture, it does not hide the seam.
+
+**Story 5, `ltx25-distill-sol`, native continuity** (`story5-ltx.json`, `story5-ltx-seams.json`): 3 segments of 5 s
+with audio, 854×480, all by the LLM; the model loaded for the first submit (120 s after the start), then segments 1
+and 2 were submitted while 0 was still rendering (fv-serve keeps the state), the direction went into segment 1,
+the whole story took 235 s. Seams **0.53× and 0.42×** the clips' own motion, **30.9 / 31.5 dB**, audio join step
+0.6× typical: seamless, as fastvideo-rs measured for LTX (docs/serve/segments.md).
+
+| model, continuity | seams (× own motion) | PSNR |
+| --- | --- | --- |
+| LTX-2.5, native (fv-serve session) | 0.42 – 0.53 | 31 dB |
+| `h3-plug4`, last-frame chain (h3 engine `fl2v`), 3 stories | 1.2 – 2.7 | 18 – 28 dB |
+| fv-serve's H3 segments (anchor not kept) | 9 – 17 | 8 – 14 dB |
+| a hard cut | 8 – 24 | 8.5 – 12.7 dB |
+
+Eight H3 seams in three stories, three LTX seams in one: enough to see the order, not a distribution.
+
+## Not covered by any run
+
+Snapshots and resume, the page against the real Worker, crowd steering over Twilio and the premise digest are
+tested (unit and HTTP tests with fakes; a headless-browser flow against a mock pod) and not run on a pod, a Worker or
+Twilio. A viewer playing a published stream was not checked.

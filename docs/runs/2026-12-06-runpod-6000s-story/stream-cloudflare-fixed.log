@@ -1,0 +1,8 @@
+[cffix] opened fvstream_fa60d0dbe0f54a6ca93649ae4bb1be9f in 1.6s mode=causal
+[cffix] state changes: [(0.0, 'publishing', 'connecting'), (1.7, 'streaming', 'publishing')]
+[cffix] final sample: (68.7, 'streaming', 'publishing', 1028, 0, 0, 0, None)
+[cffix] stalls (frames_sent flat > 1.5 s while running): []
+[cffix] pacer: {"effective_fps": 15.15, "ended": null, "fresh_frames": 1069, "limit_seconds": 70.302, "pacer_dropped": 0, "repeated_frames": 0, "ticks": 1069, "underruns": 0, "unique_fps": 15.18, "video_seconds": 70.302}
+[cffix] events: []
+[cffix] status: {"audio_packets_sent": 0, "encoder": "Nvenc", "end_reason": null, "error": null, "first_frame_ms": 0, "forced_idrs": 0, "frames_sent": 1048, "height": 480, "keyframe_requests": 1, "keyframe_requests_covered": 1, "keyframes_sent": 66, "output_error": null, "output_state": "publishing", "sink_restarts": 0, "started_ms": 1796571243155, "state": "streaming", "streaming_ms": 2998, "ticks_dropped": 3, "video_codec": "H264", "video_send_errors": 0, "whip_resource": "https://customer-olc07qfwppiri06l.cl
+[cffix] stop -> 200

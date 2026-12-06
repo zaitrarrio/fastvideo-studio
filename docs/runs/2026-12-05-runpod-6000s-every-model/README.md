@@ -219,6 +219,14 @@ build's first frame, 0–255), which matches the pixels.
   subject (9 – 17 times the motion of the clip, 8 – 14 dB PSNR, against 6 – 9 dB for a hard cut).
   The first run's "51.2 dB" was this number misread as decibels. The page presents these as segments that
   "continue the last"; for H3 they are a chain of related clips.
+- **The H3 engine does honour a first frame; fv-serve's H3 build does not** (`h3-plug4`, `fl2v`, 832x480, 124
+  frames, the same anchor image, through the Studio's own `h3` engine on the pod): the first frame differs from
+  the anchor by 4.2 grey levels (fv-serve's H3 segments: 40 - 76; LTX's: <= 4), and by frame 5 the clip has moved
+  (25.0, against a frame-to-frame median of 7.6), so it is a continuation, not a frozen frame. So a picture-
+  continuous H3 chain is possible on the Studio side (last frame of segment i as `first_image` of segment i+1
+  through the h3 engine), at the H3 engine's cost (frames floor 124 = 5.2 s per segment, tens of seconds each,
+  slower than playback) and not through fv-serve's `/fv/v1/segments`. Not built: it changes what the H3 segment
+  route does.
 - **Audio fade (pod on `sha-c51470a`, `ltx25-distill-sol`, 3 segments of 4 s):** with the 20 ms fade at each edge
   of a mirrored segment the join step is 1.1× and 2.0× the typical sample step (it was 545× and 415×); the picture
   seams are unchanged (luma ratio 1.48 and 0.99, anchor_diff 2.2 / 2.1). The 50 ms level step stays a poor

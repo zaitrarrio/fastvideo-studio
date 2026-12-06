@@ -83,6 +83,22 @@ async function handleApi(request, env, url) {
   }
   const seg = path.match(/^\/api\/segments\/([A-Za-z0-9_.-]+)$/);
   if (seg) return method === "GET" ? segmentStatus(seg[1], env) : methodNotAllowed("GET");
+  if (path === "/api/story") {
+    if (method === "POST") return storyOpen(request, env);
+    if (method === "GET") return storyList(env);
+    return methodNotAllowed("GET, POST");
+  }
+  const story = path.match(/^\/api\/story\/([A-Za-z0-9_-]{1,64})(?:\/(events|directions|ack))?$/);
+  if (story) {
+    const [, id, sub] = story;
+    if (!sub) {
+      if (method === "GET") return storyStatus(id, env);
+      if (method === "DELETE") return storyStop(id, env);
+      return methodNotAllowed("GET, DELETE");
+    }
+    if (sub === "events") return method === "GET" ? storyEvents(id, url, env) : methodNotAllowed("GET");
+    return method === "POST" ? storyPost(id, sub, request, env) : methodNotAllowed("POST");
+  }
   if (path === "/api/streams") return method === "POST" ? streamOpen(request, env) : methodNotAllowed("POST");
   const stream = path.match(/^\/api\/streams\/([A-Za-z0-9_-]+)(\/commands)?$/);
   if (stream && stream[2]) return method === "POST" ? streamCommand(stream[1], request, env) : methodNotAllowed("POST");
@@ -495,6 +511,57 @@ async function segmentStreamClose(id, env) {
   const rec = await podRequired(env);
   await pod(env, rec, `/segments/streams/${id}`, { method: "DELETE", timeoutMs: 60_000 });
   return json({ stream_id: id, state: "closed" });
+}
+
+// ---- story streams on the pod (docs/story-streams.md) ---------------------------
+// A world bible (premise, style, cast), a direction queue and a pipeline that plans the next segment
+// while the last renders, chained on the last frame (an h3-engine model). The pod does the work; these
+// routes validate the request, check the model and forward.
+async function storyOpen(request, env) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  const w = body.world;
+  if (!w || typeof w !== "object" || typeof w.premise !== "string" || !w.premise.trim()) throw new HttpError(400, "world.premise is required");
+  if (w.premise.length > 50_000) throw new HttpError(400, "world.premise is over 50,000 characters");
+  const model = catalog.models.find((m) => m.id === body.generation?.model && segmentChains(m));
+  if (!model) throw new HttpError(400, `generation.model ${JSON.stringify(body.generation?.model)}: an h3-engine model that does text to video and first-frame to video`);
+  if (body.title != null && (typeof body.title !== "string" || body.title.length > 200)) throw new HttpError(400, "title must be a string of at most 200 characters");
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
+}
+
+async function storyList(env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/story", { timeoutMs: 30_000 }));
+}
+
+async function storyStatus(id, env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}`, { timeoutMs: 30_000 }));
+}
+
+async function storyEvents(id, url, env) {
+  const since = Number(url.searchParams.get("since"));
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}/events?since=${Number.isInteger(since) && since >= 0 ? since : 0}`, { timeoutMs: 30_000 }));
+}
+
+async function storyPost(id, sub, request, env) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  if (sub === "directions") {
+    if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+    if (body.text.length > 500) throw new HttpError(400, "a direction is at most 500 characters");
+  } else if (!Number.isInteger(body.watched) || body.watched < 0) {
+    throw new HttpError(400, "watched must be a non-negative integer (the segments played)");
+  }
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}/${sub}`, { method: "POST", body, timeoutMs: 30_000 }), sub === "directions" ? 202 : 200);
+}
+
+async function storyStop(id, env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}`, { method: "DELETE", timeoutMs: 60_000 }));
 }
 
 // ---- uploads ---------------------------------------------------------------

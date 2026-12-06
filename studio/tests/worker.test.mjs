@@ -555,6 +555,48 @@ describe("segments on the pod", () => {
     assert.ok(!world.calls.some((c) => /\/warm/.test(c.url || c.path || "")), "an h3 segment is a job: nothing to warm");
   });
 
+  test("a story stream: validated here, then every call goes to the pod with its token", async () => {
+    const e = env(podEnvVars);
+    const world = { premise: "A lighthouse keeper on a stormy island.", style: "35mm film", entities: [] };
+    const open = { world, generation: { model: "h3-plug4", lookahead: 2 } };
+    // No pod: 409. Bad requests never reach it.
+    globalThis.fetch = fakeWorld();
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: open }), e)).status, 409);
+    for (const bad of [{ ...open, world: { premise: " " } }, { ...open, world: { premise: "x".repeat(50_001) } }, { ...open, generation: { model: "fasth3-v2" } }, { ...open, generation: {} }, { ...open, title: 5 }]) {
+      const r = await worker.fetch(req("/api/story", { method: "POST", body: bad }), e);
+      assert.equal(r.status, 400, JSON.stringify(bad).slice(0, 120));
+    }
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const seen = [];
+    const world2 = fakeWorld({
+      pod: {
+        // The fake matches by prefix in order: most specific first.
+        "/story/story_ab12/directions": (c) => { seen.push(`direction ${c.body.text}`); return { id: "d1", state: "queued" }; },
+        "/story/story_ab12/ack": (c) => { seen.push(`ack ${c.body.watched}`); return { watched: c.body.watched, state: "running" }; },
+        "/story/story_ab12/events": () => { seen.push("events"); return { events: [], last: 3 }; },
+        "/story/story_ab12": (c) => { seen.push(`${c.method} /story/story_ab12`); return { id: "story_ab12", state: c.method === "DELETE" ? "stopped" : "running", segments: [] }; },
+        "/story": (c) => { seen.push(`${c.method} /story`); return c.method === "POST" ? new Response(JSON.stringify({ id: "story_ab12", state: "running" }), { status: 201, headers: { "Content-Type": "application/json" } }) : { streams: [] }; },
+      },
+    });
+    globalThis.fetch = world2;
+    let r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 201);
+    assert.equal(world2.calls.at(-1).auth, "Bearer podtok");
+    assert.equal((await (await worker.fetch(req("/api/story"), e)).json()).streams.length, 0);
+    assert.equal((await (await worker.fetch(req("/api/story/story_ab12"), e)).json()).state, "running");
+    await worker.fetch(req("/api/story/story_ab12/events?since=3"), e);
+    await worker.fetch(req("/api/story/story_ab12/events?since=zz"), e);
+    r = await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "the storm breaks" } }), e);
+    assert.equal(r.status, 202);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "" } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "x".repeat(501) } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/ack", { method: "POST", body: { watched: 2 } }), e)).status, 200);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/ack", { method: "POST", body: { watched: -1 } }), e)).status, 400);
+    assert.equal((await (await worker.fetch(req("/api/story/story_ab12", { method: "DELETE" }), e)).json()).state, "stopped");
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/events", { method: "POST", body: {} }), e)).status, 405);
+    assert.deepEqual(seen, ["POST /story", "GET /story", "GET /story/story_ab12", "events", "events", "direction the storm breaks", "ack 2", "DELETE /story/story_ab12"]);
+  });
+
   test("next, status, session and close go to the pod", async () => {
     const e = env(podEnvVars);
     await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));

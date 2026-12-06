@@ -395,6 +395,41 @@ impl Worker {
         err.to_output()
     }
 
+    /// The llama-server sidecar (Qwen3-VL-4B-Instruct, fetched from R2 on first use) running:
+    /// its base URL. Prompt expansion for jobs and the story streams' showrunner share it.
+    pub fn ensure_llama(&self, loading: Option<&dyn Fn(&str, f64)>) -> anyhow::Result<String> {
+        self.weights.ensure_tree(up::TREE)?;
+        let tree_dir = self
+            .roots
+            .link_root
+            .join(up::TREE_NAME)
+            .to_string_lossy()
+            .into_owned();
+        let port = *self.cfg.ports.get("upsampler").unwrap_or(&up::DEFAULT_PORT);
+        let (argv, env) = up::plan_sidecar(
+            &self.cfg.llama_bin,
+            &tree_dir,
+            port,
+            Some(&self.env_for("fastvideo")),
+            up::CTX,
+            true,
+        );
+        let key = up::sidecar_key(&tree_dir, port, up::CTX, true);
+        let base = up::base_url(port);
+        let make = || {
+            Sidecar::new(
+                up::ENGINE,
+                &key,
+                argv.clone(),
+                env.clone(),
+                up::llama_probe(&base, up::ALIAS),
+            )
+        };
+        self.sidecars
+            .ensure(up::ENGINE, &key, &make, up::default_vram_gib(), loading)?;
+        Ok(base)
+    }
+
     /// Prompt expansion (the `expand.prompt` knob) for every engine through
     /// the llama-server sidecar (Qwen3-VL-4B-Instruct, fetched from R2 on
     /// first use). Returns the rewritten prompt, or None when off or when
@@ -411,42 +446,9 @@ impl Worker {
         }
         let r = (|| -> anyhow::Result<Option<String>> {
             report.detail_force("staging", "prompt expansion model");
-            self.weights.ensure_tree(up::TREE)?;
-            let tree_dir = self
-                .roots
-                .link_root
-                .join(up::TREE_NAME)
-                .to_string_lossy()
-                .into_owned();
-            let port = *self.cfg.ports.get("upsampler").unwrap_or(&up::DEFAULT_PORT);
-            let (argv, env) = up::plan_sidecar(
-                &self.cfg.llama_bin,
-                &tree_dir,
-                port,
-                Some(&self.env_for("fastvideo")),
-                up::CTX,
-                true,
-            );
-            let key = up::sidecar_key(&tree_dir, port, up::CTX, true);
-            let base = up::base_url(port);
-            let make = || {
-                Sidecar::new(
-                    up::ENGINE,
-                    &key,
-                    argv.clone(),
-                    env.clone(),
-                    up::llama_probe(&base, up::ALIAS),
-                )
-            };
             let loading =
                 |_: &str, t: f64| report.detail("loading", &format!("prompt expansion {t:.0} s"));
-            self.sidecars.ensure(
-                up::ENGINE,
-                &key,
-                &make,
-                up::default_vram_gib(),
-                Some(&loading),
-            )?;
+            let base = self.ensure_llama(Some(&loading))?;
             let mut image_b64: Option<String> = None;
             let mut image_mime: Option<String> = None;
             if let Some(first) = job

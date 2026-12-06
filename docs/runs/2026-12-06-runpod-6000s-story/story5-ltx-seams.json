@@ -1,0 +1,82 @@
+{
+ "session": "story5",
+ "segments": [
+  {
+   "i": 0,
+   "w": 854,
+   "h": 480,
+   "fps": "24/1",
+   "nb": 121,
+   "duration": 5.06,
+   "audio": true
+  },
+  {
+   "i": 1,
+   "w": 854,
+   "h": 480,
+   "fps": "24/1",
+   "nb": 120,
+   "duration": 5.01,
+   "audio": true
+  },
+  {
+   "i": 2,
+   "w": 854,
+   "h": 480,
+   "fps": "24/1",
+   "nb": 120,
+   "duration": 5.01,
+   "audio": true
+  }
+ ],
+ "seams": [
+  {
+   "luma_diff": 3.86,
+   "floor": 7.26,
+   "ratio": 0.53,
+   "psnr_db": 30.9,
+   "colour_shift_rgb": [
+    -1.11,
+    -1.92,
+    -1.64
+   ],
+   "brightness_shift": -1.65,
+   "audio": {
+    "join_step": 0.00066,
+    "typical_step": 0.0012,
+    "step_ratio": 0.6,
+    "level_step_db": -3.2
+   }
+  },
+  {
+   "luma_diff": 2.76,
+   "floor": 6.51,
+   "ratio": 0.42,
+   "psnr_db": 31.5,
+   "colour_shift_rgb": [
+    -0.51,
+    -1.01,
+    -0.72
+   ],
+   "brightness_shift": -0.83,
+   "audio": {
+    "join_step": 0.00041,
+    "typical_step": 0.0007,
+    "step_ratio": 0.6,
+    "level_step_db": -2.7
+   }
+  }
+ ],
+ "hard_cut_control": {
+  "luma_diff": 49.24,
+  "floor": 6.43,
+  "ratio": 7.66,
+  "psnr_db": 11.9,
+  "colour_shift_rgb": [
+   26.91,
+   0.95,
+   -9.32
+  ],
+  "brightness_shift": 7.54
+ }
+}

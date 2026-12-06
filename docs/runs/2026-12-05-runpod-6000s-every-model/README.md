@@ -301,8 +301,10 @@ order, `ufrag` dropped, component 2 dropped). `ice-candidate-order/fastvideo-rs-
 patch against fastvideo-rs `bdd412e`, with a regression test (`connects_when_the_answer_writes_candidates_like_cloudflare`:
 the mock endpoint answers in Cloudflare's shape and cannot start checks itself, so the publisher must find the
 candidate in the answer; **fails after 10 s without the fix, passes with it**) and a unit test; the whole
-`fastvideo-webrtc` suite (61 tests) passes, `cargo fmt` and clippy `-D warnings` are clean. Streams stay broken
-until fv-serve is rebuilt with it and the pod image is pinned to that build.
+`fastvideo-webrtc` suite (61 tests) passes, `cargo fmt` and clippy `-D warnings` are clean. **Verified on a pod (2026-12-06, docs/runs/2026-12-06-runpod-6000s-story/stream-cloudflare-fixed.log):** on
+`fastvideo-rs-serve:cuda-sha-7bb3555` (the fix) a stream to Cloudflare Stream goes `connecting` -> `publishing` at 1.7 s and
+holds for 70 s (1 048 frames, NVENC, no stalls). The Studio's pod image has to be built on that base to get it
+(`worker-image` with `fv_serve_image`; the Dockerfile no longer needs cuDNN, which fastvideo-rs dropped).
 
 ## Not done
 

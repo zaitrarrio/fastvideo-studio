@@ -698,3 +698,202 @@ fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
     assert_eq!(pod.call("GET", "/segments/streams/h1", None, true).0, 404);
     assert_eq!(pod.call("GET", &format!("/segments/{id}"), None, true).0, 404);
 }
+
+#[test]
+fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_renders() {
+    let dir = fvstudio::tempdir("serve-story");
+    let pod = Pod::start(env_map(&dir));
+    let world = json!({"premise": "A lighthouse keeper on a stormy island.", "style": "35mm film",
+        "entities": [{"id": "mara", "kind": "character", "name": "Mara", "descriptor": "a wiry woman in a yellow coat"}]});
+    let make = |extra: Value| {
+        let mut b = json!({"title": "Harbor", "world": world.clone(),
+            "generation": {"model": "h3-plug4", "lookahead": 2, "bufferSegments": 4, "maxSegments": 6, "segmentSeconds": 5}});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        pod.call("POST", "/story", Some(b), true)
+    };
+
+    // Validation first: the model, the world, the limits.
+    let (code, e) = make(json!({"generation": {"model": "fasth3-v2"}}));
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("first-frame"), "{e}");
+    let (code, _) = make(json!({"world": {"premise": ""}}));
+    assert_eq!(code, 400);
+    let (code, e) = make(json!({"generation": {"model": "h3-plug4", "lookahead": 9}}));
+    assert_eq!(code, 400, "{e}");
+    let (code, e) = make(json!({"generation": {"model": "h3-plug4", "continuity": "native"}}));
+    assert_eq!(code, 400, "{e}");
+
+    let (code, s) = make(json!({}));
+    assert_eq!(code, 201, "{s}");
+    let id = s["id"].as_str().unwrap().to_string();
+    assert_eq!(s["mode"], "director");
+    let code = s["steering"]["code"].as_str().unwrap();
+    assert!(code.len() == 6 && code.chars().all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c)), "{code}");
+    assert_eq!(s["generation"]["continuity"], "last_frame");
+    assert_eq!(s["world"]["entities"].as_array().unwrap().len(), 1);
+
+    // Steering: moderated and queued (an empty one is refused and reported).
+    let (code, d) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "the storm breaks", "channel": "api"})), true);
+    assert_eq!(code, 202, "{d}");
+    assert_eq!(d["id"], "d1");
+    let (code, _) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "  "})), true);
+    assert_eq!(code, 400);
+    let (code, _) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "x", "channel": "fax"})), true);
+    assert_eq!(code, 400);
+
+    // No prompt model and no engine on this machine: the stream still plans (the direction or the
+    // premise becomes the prompt) and each render fails, reported per segment.
+    let t0 = Instant::now();
+    let seg = loop {
+        let (code, v) = pod.call("GET", &format!("/story/{id}"), None, true);
+        assert_eq!(code, 200, "{v}");
+        if let Some(s) = v["segments"].as_array().and_then(|a| a.iter().find(|s| s["status"] == "failed")) {
+            break s.clone();
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "no segment failed: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(seg["expanded_by"], "fallback");
+    assert!(seg["expand_error"].as_str().unwrap().contains("prompt model"), "{seg}");
+    assert!(seg["prompt"].as_str().unwrap().contains("35mm film"));
+    let (_, ev) = pod.call("GET", &format!("/story/{id}/events?since=0"), None, true);
+    let kinds: Vec<&str> = ev["events"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap()).collect();
+    for k in ["stream.started", "direction.queued", "direction.accepted", "segment.expansion_failed", "segment.expanded", "segment.submitted", "segment.failed"] {
+        assert!(kinds.contains(&k), "{k} in {kinds:?}");
+    }
+    let last = ev["last"].as_u64().unwrap();
+    let (_, none) = pod.call("GET", &format!("/story/{id}/events?since={last}"), None, true);
+    assert!(none["events"].as_array().unwrap().is_empty());
+
+    let (code, a) = pod.call("POST", &format!("/story/{id}/ack"), Some(json!({"watched": 1})), true);
+    assert_eq!(code, 200, "{a}");
+    assert_eq!(pod.call("POST", &format!("/story/{id}/ack"), Some(json!({})), true).0, 400);
+    let (code, list) = pod.call("GET", "/story", None, true);
+    assert_eq!((code, list["streams"].as_array().unwrap().len()), (200, 1));
+    assert_eq!(list["streams"][0]["code"].as_str().unwrap().len(), 6);
+
+    // A prompt must pass the job validator (2000 characters): with the prompt model away and no direction,
+    // the premise is the prompt, cut to the limit (the first re-run of a story on a pod failed every render
+    // with "prompt is over 2000 characters" because H3's budget is 3200).
+    let long = "A lighthouse keeper keeps the light on a stormy island. ".repeat(120);
+    let (code, lp) = make(json!({"world": {"premise": long, "style": ""}}));
+    assert_eq!(code, 201, "{lp}");
+    let lid = lp["id"].as_str().unwrap().to_string();
+    let t1 = Instant::now();
+    let planned = loop {
+        let (_, v) = pod.call("GET", &format!("/story/{lid}"), None, true);
+        if let Some(s) = v["segments"].as_array().and_then(|a| a.first()) {
+            break s.clone();
+        }
+        assert!(t1.elapsed() < Duration::from_secs(60), "nothing planned: {v}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let n = planned["prompt"].as_str().unwrap().chars().count();
+    assert!(n > 1500 && n <= 2000, "a prompt of {n} characters");
+    pod.call("DELETE", &format!("/story/{lid}"), None, true);
+
+    // Script mode: the beats are the directions, so steering is refused.
+    let (code, sc) = make(json!({"script": [{"text": "Mara lights the lamp"}, {"text": "RAW", "upsample": false}], "onScriptEnd": "stop"}));
+    assert_eq!(code, 201, "{sc}");
+    assert_eq!(sc["mode"], "script");
+    let sid = sc["id"].as_str().unwrap();
+    let (code, e) = pod.call("POST", &format!("/story/{sid}/directions"), Some(json!({"text": "x"})), true);
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("script"), "{e}");
+
+    // Stopping removes the stream and its segments.
+    let (code, v) = pod.call("DELETE", &format!("/story/{id}"), None, true);
+    assert_eq!(code, 200, "{v}");
+    assert_eq!(v["state"], "stopped");
+    assert_eq!(pod.call("GET", &format!("/story/{id}"), None, true).0, 404);
+    assert_eq!(pod.call("DELETE", &format!("/story/{id}"), None, true).0, 404);
+    pod.call("DELETE", &format!("/story/{sid}"), None, true);
+}
+
+#[test]
+fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_closes_it() {
+    let dir = fvstudio::tempdir("serve-story-fv");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.05, None);
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    let pod = Pod::start(env);
+    // A long premise and no prompt model: the fallback prompt is the premise cut to what fv-serve takes (800).
+    let world = json!({"premise": "A harbour at night, the rain on the stones. ".repeat(60), "style": "35mm film", "entities": []});
+
+    // The continuity follows the engine: native for a fastvideo-rs model.
+    let (code, e) = pod.call("POST", "/story", Some(json!({"world": world, "generation": {"model": "sfwan21-1.3b", "continuity": "last_frame"}})), true);
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("native"), "{e}");
+    let (code, s) = pod.call("POST", "/story", Some(json!({"world": world, "generation": {"model": "sfwan21-1.3b", "bufferSegments": 8, "maxSegments": 3, "lookahead": 3, "resolution": "480p", "aspectRatio": "16:9", "seed": 5}})), true);
+    assert_eq!(code, 201, "{s}");
+    assert_eq!(s["generation"]["continuity"], "native");
+    let id = s["id"].as_str().unwrap().to_string();
+    pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "the storm breaks"})), true);
+
+    // No prompt model on this machine: the direction is the prompt; fv-serve renders each segment and
+    // the pod mirrors the MP4s to the bucket.
+    let t0 = Instant::now();
+    let view = loop {
+        let (_, v) = pod.call("GET", &format!("/story/{id}"), None, true);
+        if v["segments"].as_array().map(|a| a.len() == 3 && a.iter().all(|s| s["status"] == "succeeded")).unwrap_or(false) {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "the story did not finish: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    for seg in view["segments"].as_array().unwrap() {
+        assert!(seg["video_url"].as_str().unwrap().contains(&format!("segments/{id}/")), "{seg}");
+    }
+    assert_eq!(view["state"], "ended");
+    // What fv-serve was asked: one session, the stream id of the story, native flags, the seed once.
+    let sent: Vec<Value> = fake.state.lock().unwrap().requests.clone();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent.iter().all(|r| r["stream_id"] == json!(id)));
+    assert!(sent.iter().all(|r| r["prompt"].as_str().unwrap().chars().count() <= 800), "fv-serve takes 800 characters: {:?}", sent.iter().map(|r| r["prompt"].as_str().unwrap().len()).collect::<Vec<_>>());
+    assert_eq!(sent[0]["reset"], true);
+    assert_eq!(sent[1]["reset"], false);
+    // The direction (it raced the first plan) went into one segment, and only that one asked for a recache.
+    let carriers: Vec<&Value> = sent.iter().filter(|r| r["prompt"].as_str().unwrap_or("").contains("the storm breaks")).collect();
+    assert_eq!(carriers.len(), 1, "{sent:?}");
+    assert_eq!(carriers[0]["recache"], true);
+    assert_eq!(sent.iter().filter(|r| r["recache"] == true).count(), 1);
+    assert_eq!(sent[0]["seed"], 5);
+    assert!(sent[1].get("seed").is_none());
+    // The session closed when the story ended (the lease is released).
+    let t1 = Instant::now();
+    while t1.elapsed() < Duration::from_secs(10) {
+        let (_, h) = pod.call("GET", "/health", None, true);
+        if h["segment_streams"] == json!([]) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["segment_streams"], json!([]), "{h}");
+
+    // The story is in the bucket as a snapshot, and a new one resumes from it: the same world, rendering
+    // from text, its ledger numbered on.
+    let t2 = Instant::now();
+    let snaps = loop {
+        let (code, l) = pod.call("GET", "/story/snapshots", None, true);
+        assert_eq!(code, 200, "{l}");
+        if l["snapshots"].as_array().map(|a| a.iter().any(|s| s["id"] == json!(id) && s["state"] == "ended")).unwrap_or(false) {
+            break l;
+        }
+        assert!(t2.elapsed() < Duration::from_secs(20), "no final snapshot: {l}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(snaps["snapshots"][0]["model"], "sfwan21-1.3b");
+    assert_eq!(snaps["snapshots"][0]["segments"], 3);
+    let (code, e) = pod.call("POST", "/story", Some(json!({"resume": "story_nope"})), true);
+    assert_eq!(code, 404, "{e}");
+    let (code, r) = pod.call("POST", "/story", Some(json!({"resume": id})), true);
+    assert_eq!(code, 201, "{r}");
+    assert_eq!(r["resumedFrom"], json!(id));
+    assert_eq!(r["generation"]["continuity"], "native");
+    assert_eq!(r["world"]["style"], "35mm film");
+    pod.call("DELETE", &format!("/story/{}", r["id"].as_str().unwrap()), None, true);
+}

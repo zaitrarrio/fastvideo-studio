@@ -457,6 +457,13 @@ async function streamStop(id, env) {
 }
 
 // ---- segments on the pod (docs/pod-mode.md phase 3) --------------------------
+// An h3-engine model with text-to-video and first-frame-to-video chains its segments on the last frame
+// (the pod runs each as an fl2v job on the previous segment's last frame: fv-serve's H3 build does not
+// reproduce its anchor). Segments are 5 s or more there (the H3 frame floor is 124).
+export function segmentChains(m) {
+  return m.engine === "h3" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v") && (m.tasks || []).includes("fl2v");
+}
+
 async function segmentNext(request, env) {
   const body = await readJson(request);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
@@ -464,10 +471,12 @@ async function segmentNext(request, env) {
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
   if (typeof body.stream_id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.stream_id)) throw new HttpError(400, "stream_id: 1-64 of letters, digits, - _");
   if (!Number.isInteger(body.segment_index) || body.segment_index < 0) throw new HttpError(400, "segment_index must be a non-negative integer");
-  if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
+  const model = catalog.models.find((m) => m.id === body.model && (m.engine === "fastvideo" || segmentChains(m)));
+  if (!model) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   if (body.duration_sec != null && !(body.duration_sec >= 0.5 && body.duration_sec <= 30)) throw new HttpError(400, "duration_sec must be in [0.5, 30]");
   const rec = await podRequired(env);
-  await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
+  // An h3-engine model renders its segment as a job on the pod's queue (staging included): nothing to warm.
+  if (model.engine === "fastvideo") await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   const r = await pod(env, rec, "/segments", { method: "POST", body, timeoutMs: 600_000 });
   return json(r, 202);
 }

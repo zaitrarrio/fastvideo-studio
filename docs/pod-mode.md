@@ -62,6 +62,7 @@ route (`STUDIO_SERVE_NO_AUTH=1` only for tests).
 | `GET /jobs` | the recent jobs (the last 64) |
 | `POST /streams`, `GET /streams/{id}`, `POST /streams/{id}/commands`, `DELETE /streams/{id}` | phase 2: fv-serve's `/fv/v1/streams` on the model's process group, `output.kind = cloudflare`; the page gets `playback.whep_url` |
 | `POST /segments`, `GET /segments/{id}`, `GET` / `DELETE /segments/streams/{id}` | phase 3: fv-serve's `/v1/segments`; a finished segment's MP4 is uploaded to R2 and answered as a presigned `video_url` |
+| the same routes for an **h3-engine model** (`h3-plug4`, `h3-turbo4/8`, `h3`, `h3-cfg`: text to video and first-frame to video) | the picture-continuous H3 chain (`h3seg.rs`): segment 0 (or one with `reset`) is a `t2v` job, segment *i* + 1 an `fl2v` job whose first image is the last frame of segment *i* (the segment before must have finished: 409 otherwise), one seed per stream. Jobs run on the pod's queue, so no request waits on a render; the frame count is the nearest of the model's choices (124 = 5.2 s at least), the canvas follows `resolution` / `aspect_ratio` on the 32 px grid. The MP4 is mirrored (audio edges faded) like fv-serve's. Why not fv-serve's H3 segments: their first frame misses the anchor by 40 - 76 of 255, the h3 engine's by 4.2 |
 
 fv-serve gets `FV_PUBLIC_BASE_URL=http://127.0.0.1:<its port>`: left to
 itself it discovers the pod's public base and hands back

@@ -225,8 +225,9 @@ build's first frame, 0–255), which matches the pixels.
   (25.0, against a frame-to-frame median of 7.6), so it is a continuation, not a frozen frame. So a picture-
   continuous H3 chain is possible on the Studio side (last frame of segment i as `first_image` of segment i+1
   through the h3 engine), at the H3 engine's cost (frames floor 124 = 5.2 s per segment, tens of seconds each,
-  slower than playback) and not through fv-serve's `/fv/v1/segments`. Not built: it changes what the H3 segment
-  route does.
+  slower than playback) and not through fv-serve's `/fv/v1/segments`. Built (`h3seg.rs`, pod routes `/segments` for h3-engine models, the page's segment picker): a
+  segment is a job on the pod's queue, so the page polls it like any segment. Unit-tested on the synthetic worker;
+  **not yet run on a pod with real weights**.
 - **Audio fade (pod on `sha-c51470a`, `ltx25-distill-sol`, 3 segments of 4 s):** with the 20 ms fade at each edge
   of a mirrored segment the join step is 1.1× and 2.0× the typical sample step (it was 545× and 415×); the picture
   seams are unchanged (luma ratio 1.48 and 0.99, anchor_diff 2.2 / 2.1). The 50 ms level step stays a poor

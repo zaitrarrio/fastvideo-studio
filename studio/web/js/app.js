@@ -125,7 +125,7 @@ function renderSegments() {
   const g = S.seg;
   $("seg-text").textContent = segText();
   $("seg-summary").textContent = g?.items.at(-1)?.load_s ? `fv-serve up in ${fmt(g.items.at(-1).load_s)}` : "";
-  $("seg-next").disabled = S.segBusy || !podReady() || !(g ? true : liveModelOk());
+  $("seg-next").disabled = S.segBusy || !podReady() || !(g ? true : segModelOk());
   $("seg-next").textContent = S.segBusy ? "Asking…" : g ? `Next segment (#${g.index})` : "First segment";
   $("seg-close").disabled = !g || S.segBusy;
   $("seg-list").innerHTML = (g?.items || []).map((it) => `<div class="item${it.id === g.current ? " current" : ""}" data-seg="${esc(it.id)}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.reset ? " · cut" : ""}</span><span class="p">${esc(it.error ? `${it.prompt.slice(0, 40)} — ${it.error}` : it.prompt.slice(0, 80))}</span></div>`).join("");
@@ -143,7 +143,7 @@ async function nextSegment() {
   if (S.segBusy || !podReady()) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) { showSegError("Write the segment's prompt first."); $("prompt").focus(); return; }
-  if (!S.seg && !liveModelOk()) { showSegError("Pick a fastvideo-rs model first."); return; }
+  if (!S.seg && !segModelOk()) { showSegError("Pick a fastvideo-rs model, or an H3 model that takes a first frame, first."); return; }
   showSegError("");
   if (!S.seg) S.seg = { streamId: `str_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`, index: 0, model: S.model.id, items: [], current: null, restarted: false };
   const g = S.seg;
@@ -223,6 +223,12 @@ async function closeSegments() {
   S.seg = null; S.segBusy = false; renderSegments(); updateGo();
 }
 function liveModelOk() { return !!S.model && S.model.engine === "fastvideo"; }
+// A segment stream also takes an h3-engine model that does text to video and first-frame to video: the pod
+// renders each segment from the last frame of the one before (the fastvideo-rs H3 build does not keep it).
+function segModelOk() {
+  const m = S.model;
+  return !!m && (m.engine === "fastvideo" || (m.engine === "h3" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v") && (m.tasks || []).includes("fl2v")));
+}
 function renderLive() {
   const s = S.stream;
   const live = !!s && !isLiveTerminal(s);
@@ -420,9 +426,9 @@ function refreshForm() {
 
 function updateGo() {
   if (segMode()) {
-    const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : liveModelOk());
+    const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk());
     $("go").disabled = !ok;
-    $("go").textContent = S.segBusy ? "Asking…" : !podReady() ? "Start the pod first" : !S.seg && !liveModelOk() ? "Pick a fastvideo-rs model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
+    $("go").textContent = S.segBusy ? "Asking…" : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs or H3 model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
     return;
   }
   if (liveMode()) {

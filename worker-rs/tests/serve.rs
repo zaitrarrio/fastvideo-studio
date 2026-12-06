@@ -529,7 +529,7 @@ fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
             "POST",
             "/segments",
             Some(
-                json!({"stream_id": "s1", "segment_index": 0, "model": "h3-plug4", "prompt": "x"})
+                json!({"stream_id": "s1", "segment_index": 0, "model": "fasth3-v2", "prompt": "x"})
             ),
             true
         )
@@ -632,4 +632,69 @@ fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     }
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["segment_streams"], json!([]), "pruned");
+}
+
+#[test]
+fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
+    let dir = fvstudio::tempdir("serve-h3-segments");
+    let pod = Pod::start(env_map(&dir));
+    let seg = |stream: &str, index: u64, extra: Value| {
+        let mut b = json!({"stream_id": stream, "segment_index": index, "model": "h3-plug4", "prompt": "a fox in the snow", "resolution": "480p", "aspect_ratio": "16:9"});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        pod.call("POST", "/segments", Some(b), true)
+    };
+
+    // A model that cannot do first-frame to video cannot chain; a later segment needs its stream.
+    let (code, e) = pod.call(
+        "POST",
+        "/segments",
+        Some(json!({"stream_id": "h0", "segment_index": 0, "model": "fasth3-v2", "prompt": "x"})),
+        true,
+    );
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("cannot chain"), "{e}");
+    let (code, e) = seg("h1", 1, json!({}));
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("start the stream at segment 0"), "{e}");
+
+    // Segment 0 is a job on the queue (here it fails: no h3 engine on this machine), shaped as a segment.
+    let (code, a) = seg("h1", 0, json!({"duration_sec": 5, "seed": 7}));
+    assert_eq!(code, 202, "{a}");
+    assert_eq!(a["engine"], "h3");
+    assert_eq!(a["continuity"], "none");
+    assert_eq!(a["studio_model"], "h3-plug4");
+    let id = a["id"].as_str().unwrap().to_string();
+    let job = pod.wait(a["job_id"].as_str().unwrap());
+    assert_eq!(job["status"], "FAILED", "{job}");
+    // The job input: 832x480, the nearest of the model's frame choices (5 s = 120 frames -> 124).
+    let (code, g) = pod.call("GET", &format!("/segments/{id}"), None, true);
+    assert_eq!(code, 200, "{g}");
+    assert_eq!(g["status"], "failed");
+    assert!(g["error"].is_string() || g["error"].is_object(), "{g}");
+    assert_eq!(g["planned_duration_sec"].as_f64().unwrap(), 124.0 / 24.0);
+
+    // The next segment continues the last frame of a finished one: this one did not finish.
+    let (code, e) = seg("h1", 1, json!({}));
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("the segment before is failed"), "{e}");
+    // A `reset` starts again from text; another model on the stream is refused.
+    let (code, b) = seg("h1", 1, json!({"reset": true}));
+    assert_eq!(code, 202, "{b}");
+    assert_eq!(b["continuity"], "none");
+    let (code, e) = pod.call(
+        "POST",
+        "/segments",
+        Some(json!({"stream_id": "h1", "segment_index": 2, "model": "h3-turbo4", "prompt": "x"})),
+        true,
+    );
+    assert_eq!(code, 409, "{e}");
+
+    let (code, st) = pod.call("GET", "/segments/streams/h1", None, true);
+    assert_eq!(code, 200, "{st}");
+    assert_eq!(st["segments"], 1, "a reset starts the stream's chain again");
+    assert_eq!(pod.call("DELETE", "/segments/streams/h1", None, true).0, 200);
+    assert_eq!(pod.call("GET", "/segments/streams/h1", None, true).0, 404);
+    assert_eq!(pod.call("GET", &format!("/segments/{id}"), None, true).0, 404);
 }

@@ -135,6 +135,23 @@ impl JobRec {
     }
 }
 
+/// An H3 segment stream: the model and seed it runs, and its segments' ids in order.
+struct H3Stream {
+    model: String,
+    seed: u64,
+    segs: Vec<String>,
+}
+
+/// One H3 segment: the job that renders it.
+struct H3Seg {
+    stream_id: String,
+    index: u64,
+    job_id: String,
+    model: String,
+    planned_s: f64,
+    chained: bool,
+}
+
 struct State {
     worker: Arc<Worker>,
     jobs: Mutex<HashMap<String, JobRec>>,
@@ -148,6 +165,9 @@ struct State {
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
     seg_urls: Mutex<HashMap<String, Value>>,
+    /// H3 segments chained on the h3 engine (`h3seg`): stream_id → its state, segment id → its job.
+    h3_streams: Mutex<HashMap<String, H3Stream>>,
+    h3_segs: Mutex<HashMap<String, H3Seg>>,
     /// `POST /warm`: model id → {state: loading | ready | failed, …}. Staging and loading a
     /// model takes minutes, RunPod's proxy cuts a request at 120 s: the Worker starts the
     /// warm-up here and polls it, then opens the stream or segment on a resident model.
@@ -717,11 +737,14 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
                 &json!({"error": "stream_id: letters, digits, - _ . only"}),
             );
         }
+        if let Some(m) = state.worker.catalog.model("h3", &model_id).cloned() {
+            return h3_segment_next(state, req, &body, &m, &stream_id, &prompt);
+        }
         let Some(model) = state.worker.catalog.model("fastvideo", &model_id).cloned() else {
             return reply(
                 req,
                 400,
-                &json!({"error": format!("unknown fastvideo model {}", crate::py::py_str_repr(&model_id))}),
+                &json!({"error": format!("unknown fastvideo or h3 model {}", crate::py::py_str_repr(&model_id))}),
             );
         };
         let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
@@ -791,6 +814,9 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
         if !seg_id_ok(sid) {
             return reply(req, 404, &json!({"error": "no such stream"}));
         }
+        if state.h3_streams.lock().unwrap().contains_key(sid) {
+            return h3_segment_stream(state, req, &method, sid);
+        }
         let Some(base) = state
             .seg_streams
             .lock()
@@ -837,6 +863,9 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
             if method == Method::Get { 404 } else { 405 },
             &json!({"error": "no such segment"}),
         );
+    }
+    if state.h3_segs.lock().unwrap().contains_key(id) {
+        return h3_segment_status(state, req, id);
     }
     // A segment is looked up on every fv-serve a segment stream runs on (one in practice).
     let bases: HashSet<String> = state
@@ -887,6 +916,225 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
         }
     }
     reply(req, code, &v)
+}
+
+/// `POST /segments` for an h3-engine model: segment `i + 1` is an `fl2v` job on the last frame of
+/// segment `i` (docs/pod-mode.md, `h3seg`); the first segment, or one with `reset`, is `t2v`. The job
+/// runs on the pod's job queue, so a long render never holds this request.
+fn h3_segment_next(
+    state: &Arc<State>,
+    req: Request,
+    body: &Value,
+    model: &crate::catalog::Model,
+    stream_id: &str,
+    prompt: &str,
+) {
+    use crate::h3seg;
+    if !h3seg::chains(model) {
+        return reply(
+            req,
+            400,
+            &json!({"error": format!("{} cannot chain segments: it needs text to video and first-frame to video", model.id)}),
+        );
+    }
+    let index = body["segment_index"].as_u64().unwrap_or(0);
+    let reset = body.get("reset").and_then(|r| r.as_bool()).unwrap_or(false);
+    let chained = index > 0 && !reset;
+    // The anchor: the last frame of the segment before.
+    let mut anchor: Option<Vec<u8>> = None;
+    let seed = {
+        let streams = state.h3_streams.lock().unwrap();
+        match streams.get(stream_id) {
+            Some(st) if st.model != model.id => {
+                return reply(
+                    req,
+                    409,
+                    &json!({"error": format!("stream {stream_id} runs {}, not {}", st.model, model.id)}),
+                )
+            }
+            Some(st) => {
+                if chained {
+                    let Some(prev) = st.segs.get(index as usize - 1).or(st.segs.last()).cloned() else {
+                        return reply(
+                            req,
+                            409,
+                            &json!({"error": format!("segment {index} continues segment {}, which this stream does not have", index - 1)}),
+                        );
+                    };
+                    drop(streams);
+                    match h3_last_frame(state, &prev) {
+                        Ok(png) => anchor = Some(png),
+                        Err((code, e)) => return reply(req, code, &json!({"error": e})),
+                    }
+                    state.h3_streams.lock().unwrap().get(stream_id).map(|s| s.seed).unwrap_or(0)
+                } else {
+                    st.seed
+                }
+            }
+            None => {
+                if chained {
+                    return reply(
+                        req,
+                        409,
+                        &json!({"error": format!("segment {index} continues the last frame of the one before: start the stream at segment 0 (or send reset)")}),
+                    );
+                }
+                body.get("seed")
+                    .and_then(|s| s.as_u64())
+                    .unwrap_or_else(|| (now_s() * 1000.0) as u64 % 2_000_000_000)
+            }
+        }
+    };
+    let want_s = body
+        .get("duration_sec")
+        .and_then(|d| d.as_f64())
+        .filter(|d| *d > 0.0)
+        .unwrap_or(model.frames.default as f64 / model.fps.max(1) as f64);
+    let frames = h3seg::frames_for(
+        &model.frames,
+        (want_s * model.fps.max(1) as f64).round() as i64,
+    );
+    let size = h3seg::canvas(
+        model,
+        body.get("resolution").and_then(|r| r.as_str()),
+        body.get("aspect_ratio").and_then(|r| r.as_str()),
+    );
+    let input = h3seg::job_input(
+        model,
+        prompt,
+        size,
+        frames,
+        seed,
+        if chained { anchor.as_deref() } else { None },
+        body.get("client"),
+    );
+    let job_id = state.submit(input);
+    let seg_id = format!("h3seg-{}", random_hex(6));
+    let planned_s = frames as f64 / model.fps.max(1) as f64;
+    {
+        let mut streams = state.h3_streams.lock().unwrap();
+        let st = streams.entry(stream_id.to_string()).or_insert(H3Stream {
+            model: model.id.clone(),
+            seed,
+            segs: Vec::new(),
+        });
+        if reset {
+            st.segs.clear();
+        }
+        st.segs.push(seg_id.clone());
+    }
+    state.h3_segs.lock().unwrap().insert(
+        seg_id.clone(),
+        H3Seg {
+            stream_id: stream_id.to_string(),
+            index,
+            job_id: job_id.clone(),
+            model: model.id.clone(),
+            planned_s,
+            chained,
+        },
+    );
+    let job = state.job(&job_id).map(|j| j.status_json()).unwrap_or(json!({}));
+    let mut v = h3seg::segment_json(&seg_id, stream_id, index, &model.id, planned_s, chained, &job);
+    v["load_s"] = json!(0.0);
+    v["job_id"] = json!(job_id);
+    reply(req, 202, &v)
+}
+
+/// The last frame of a finished H3 segment (its mirrored MP4 is not needed: the job's own output).
+fn h3_last_frame(state: &Arc<State>, seg_id: &str) -> Result<Vec<u8>, (u16, String)> {
+    let job_id = state
+        .h3_segs
+        .lock()
+        .unwrap()
+        .get(seg_id)
+        .map(|s| s.job_id.clone())
+        .ok_or((409, "the segment before is gone".to_string()))?;
+    let job = state
+        .job(&job_id)
+        .ok_or((409, "the segment before is no longer in the job list".to_string()))?;
+    if job.status != "COMPLETED" {
+        return Err((
+            409,
+            format!(
+                "the segment before is {}: a segment continues the last frame of the one before, so it must have finished",
+                job.status.to_lowercase().replace("in_", "")
+            ),
+        ));
+    }
+    let url = job
+        .output
+        .as_ref()
+        .and_then(|o| o.get("video_url"))
+        .and_then(|u| u.as_str())
+        .map(str::to_string)
+        .ok_or((500, "the segment before has no video_url".to_string()))?;
+    let dir = state.worker.cfg.jobs_dir.join("segments");
+    std::fs::create_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    let local = dir.join(format!("{seg_id}-anchor.mp4"));
+    crate::httpc::download(&url, &local, 300.0, None).map_err(|e| (502, format!("download: {e}")))?;
+    let png = crate::h3seg::last_frame_png(&local, None).map_err(|e| (500, e));
+    let _ = std::fs::remove_file(&local);
+    png
+}
+
+/// `GET /segments/{id}` of an h3 segment: the job's state as a segment; a finished one is mirrored
+/// (audio edges faded) like fv-serve's.
+fn h3_segment_status(state: &Arc<State>, req: Request, id: &str) {
+    let Some((stream_id, index, job_id, model, planned_s, chained)) =
+        state.h3_segs.lock().unwrap().get(id).map(|s| {
+            (s.stream_id.clone(), s.index, s.job_id.clone(), s.model.clone(), s.planned_s, s.chained)
+        })
+    else {
+        return reply(req, 404, &json!({"error": "no such segment on this pod"}));
+    };
+    let Some(job) = state.job(&job_id) else {
+        return reply(req, 404, &json!({"error": "the segment's job is no longer on this pod"}));
+    };
+    let mut v = crate::h3seg::segment_json(id, &stream_id, index, &model, planned_s, chained, &job.status_json());
+    if v["status"] == "succeeded" {
+        let own = v["video_url"].as_str().map(str::to_string);
+        let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
+        match (mirrored, own) {
+            (Some(m), Some(own)) => {
+                v["fv_video_url"] = json!(own);
+                v["video_url"] = m;
+            }
+            (None, Some(own)) => match mirror_segment(state, id, &v, &own) {
+                Ok(presigned) => {
+                    state.seg_urls.lock().unwrap().insert(id.to_string(), presigned.clone());
+                    v["fv_video_url"] = json!(own);
+                    v["video_url"] = presigned;
+                }
+                Err(e) => v["mirror_error"] = json!(e),
+            },
+            _ => {}
+        }
+    }
+    reply(req, 200, &v)
+}
+
+/// `GET` / `DELETE /segments/streams/{id}` of an h3 stream: the session is this pod's bookkeeping.
+fn h3_segment_stream(state: &Arc<State>, req: Request, method: &Method, sid: &str) {
+    match method {
+        Method::Get => {
+            let v = state.h3_streams.lock().unwrap().get(sid).map(|s| {
+                json!({"id": sid, "object": "segment_stream", "model": s.model, "engine": "h3",
+                       "segments": s.segs.len(), "continuity": "last-frame"})
+            });
+            match v {
+                Some(v) => reply(req, 200, &v),
+                None => reply(req, 404, &json!({"error": "no such segment stream on this pod"})),
+            }
+        }
+        Method::Delete => {
+            // Every segment of the stream goes, those before a `reset` too.
+            state.h3_streams.lock().unwrap().remove(sid);
+            state.h3_segs.lock().unwrap().retain(|_, s| s.stream_id != sid);
+            reply(req, 200, &json!({"id": sid, "state": "closed"}))
+        }
+        _ => reply(req, 405, &json!({"error": "method not allowed"})),
+    }
 }
 
 /// Download a finished segment from fv-serve and put it in the bucket under
@@ -1419,6 +1667,8 @@ pub fn serve(
         seg_streams: Mutex::new(HashMap::new()),
         warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),
+        h3_streams: Mutex::new(HashMap::new()),
+        h3_segs: Mutex::new(HashMap::new()),
         stop: AtomicBool::new(false),
         jobs_done: AtomicU64::new(0),
         started: now_s(),

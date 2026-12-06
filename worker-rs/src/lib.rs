@@ -11,6 +11,7 @@ pub mod errors;
 pub mod flags;
 pub mod frames;
 pub mod gpu;
+pub mod h3seg;
 pub mod httpc;
 pub mod media;
 pub mod mux;

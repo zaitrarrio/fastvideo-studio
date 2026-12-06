@@ -451,6 +451,60 @@ fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
 }
 
 #[test]
+fn an_ice_check_is_a_valid_authenticated_stun_request() {
+    // A local "ICE-lite" peer: it checks the request's MESSAGE-INTEGRITY and FINGERPRINT the way a
+    // real one does, and answers with a binding success only for a request that passes.
+    use hmac::{Hmac, Mac};
+    let srv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = srv.local_addr().unwrap();
+    let key = b"uhdMcnfVNnZdQDxrWztShdnOXszJzxnQ".to_vec();
+    let k2 = key.clone();
+    let th = std::thread::spawn(move || {
+        let mut b = [0u8; 512];
+        let (n, from) = srv.recv_from(&mut b).unwrap();
+        let m = &b[..n];
+        assert_eq!(&m[4..8], &[0x21, 0x12, 0xA4, 0x42], "magic cookie");
+        assert_eq!(u16::from_be_bytes([m[2], m[3]]) as usize, n - 20, "length covers every attribute");
+        // walk the attributes
+        let (mut i, mut mi_at, mut fp_at, mut username) = (20, 0, 0, String::new());
+        while i + 4 <= n {
+            let (t, l) = (u16::from_be_bytes([m[i], m[i + 1]]), u16::from_be_bytes([m[i + 2], m[i + 3]]) as usize);
+            match t {
+                0x0006 => username = String::from_utf8_lossy(&m[i + 4..i + 4 + l]).into_owned(),
+                0x0008 => mi_at = i,
+                0x8028 => fp_at = i,
+                _ => {}
+            }
+            i += 4 + l + (4 - l % 4) % 4;
+        }
+        assert_eq!(username, "remoteufrag:localufrag");
+        // MESSAGE-INTEGRITY: HMAC-SHA1 over the message up to it, length rewritten to end after it
+        let mut covered = m[..mi_at].to_vec();
+        let len = (mi_at - 20 + 24) as u16;
+        covered[2..4].copy_from_slice(&len.to_be_bytes());
+        let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(&k2).unwrap();
+        mac.update(&covered);
+        assert_eq!(&m[mi_at + 4..mi_at + 24], &mac.finalize().into_bytes()[..], "message integrity");
+        // FINGERPRINT: CRC-32 of the message up to it, length rewritten to end after it
+        let mut covered = m[..fp_at].to_vec();
+        covered[2..4].copy_from_slice(&((fp_at - 20 + 8) as u16).to_be_bytes());
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in &covered {
+            crc ^= *b as u32;
+            for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }; }
+        }
+        assert_eq!(u32::from_be_bytes([m[fp_at + 4], m[fp_at + 5], m[fp_at + 6], m[fp_at + 7]]), !crc ^ 0x5354_554E, "fingerprint");
+        let mut r = vec![1u8, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+        r.extend_from_slice(&m[8..20]);
+        srv.send_to(&r, from).unwrap();
+    });
+    let v = fvstudio::serve::ice_check(&addr.to_string(), "remoteufrag:localufrag", &key, std::time::Duration::from_secs(2));
+    th.join().unwrap();
+    assert_eq!(v["reply"], true, "{v}");
+    assert_eq!(v["meaning"], "binding success");
+}
+
+#[test]
 fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     let dir = fvstudio::tempdir("serve-segments");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
@@ -475,7 +529,7 @@ fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
             "POST",
             "/segments",
             Some(
-                json!({"stream_id": "s1", "segment_index": 0, "model": "h3-plug4", "prompt": "x"})
+                json!({"stream_id": "s1", "segment_index": 0, "model": "fasth3-v2", "prompt": "x"})
             ),
             true
         )
@@ -578,4 +632,69 @@ fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     }
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["segment_streams"], json!([]), "pruned");
+}
+
+#[test]
+fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
+    let dir = fvstudio::tempdir("serve-h3-segments");
+    let pod = Pod::start(env_map(&dir));
+    let seg = |stream: &str, index: u64, extra: Value| {
+        let mut b = json!({"stream_id": stream, "segment_index": index, "model": "h3-plug4", "prompt": "a fox in the snow", "resolution": "480p", "aspect_ratio": "16:9"});
+        for (k, v) in extra.as_object().unwrap() {
+            b[k] = v.clone();
+        }
+        pod.call("POST", "/segments", Some(b), true)
+    };
+
+    // A model that cannot do first-frame to video cannot chain; a later segment needs its stream.
+    let (code, e) = pod.call(
+        "POST",
+        "/segments",
+        Some(json!({"stream_id": "h0", "segment_index": 0, "model": "fasth3-v2", "prompt": "x"})),
+        true,
+    );
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("cannot chain"), "{e}");
+    let (code, e) = seg("h1", 1, json!({}));
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("start the stream at segment 0"), "{e}");
+
+    // Segment 0 is a job on the queue (here it fails: no h3 engine on this machine), shaped as a segment.
+    let (code, a) = seg("h1", 0, json!({"duration_sec": 5, "seed": 7}));
+    assert_eq!(code, 202, "{a}");
+    assert_eq!(a["engine"], "h3");
+    assert_eq!(a["continuity"], "none");
+    assert_eq!(a["studio_model"], "h3-plug4");
+    let id = a["id"].as_str().unwrap().to_string();
+    let job = pod.wait(a["job_id"].as_str().unwrap());
+    assert_eq!(job["status"], "FAILED", "{job}");
+    // The job input: 832x480, the nearest of the model's frame choices (5 s = 120 frames -> 124).
+    let (code, g) = pod.call("GET", &format!("/segments/{id}"), None, true);
+    assert_eq!(code, 200, "{g}");
+    assert_eq!(g["status"], "failed");
+    assert!(g["error"].is_string() || g["error"].is_object(), "{g}");
+    assert_eq!(g["planned_duration_sec"].as_f64().unwrap(), 124.0 / 24.0);
+
+    // The next segment continues the last frame of a finished one: this one did not finish.
+    let (code, e) = seg("h1", 1, json!({}));
+    assert_eq!(code, 409, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("the segment before is failed"), "{e}");
+    // A `reset` starts again from text; another model on the stream is refused.
+    let (code, b) = seg("h1", 1, json!({"reset": true}));
+    assert_eq!(code, 202, "{b}");
+    assert_eq!(b["continuity"], "none");
+    let (code, e) = pod.call(
+        "POST",
+        "/segments",
+        Some(json!({"stream_id": "h1", "segment_index": 2, "model": "h3-turbo4", "prompt": "x"})),
+        true,
+    );
+    assert_eq!(code, 409, "{e}");
+
+    let (code, st) = pod.call("GET", "/segments/streams/h1", None, true);
+    assert_eq!(code, 200, "{st}");
+    assert_eq!(st["segments"], 1, "a reset starts the stream's chain again");
+    assert_eq!(pod.call("DELETE", "/segments/streams/h1", None, true).0, 200);
+    assert_eq!(pod.call("GET", "/segments/streams/h1", None, true).0, 404);
+    assert_eq!(pod.call("GET", &format!("/segments/{id}"), None, true).0, 404);
 }

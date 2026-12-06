@@ -18,6 +18,20 @@ use std::time::Duration;
 /// (ready, fatal error)
 pub type Probe = Arc<dyn Fn() -> (bool, Option<String>) + Send + Sync>;
 pub const LOG_KEEP: usize = 400;
+
+/// Lines of a sidecar's output kept: `LOG_KEEP`, or `STUDIO_SIDECAR_LOG_KEEP` (a debugging aid:
+/// a trace-level WebRTC log is thousands of lines a second).
+pub fn log_keep() -> usize {
+    static KEEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *KEEP.get_or_init(|| {
+        std::env::var("STUDIO_SIDECAR_LOG_KEEP")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+            .map(|n| n.min(2_000_000))
+            .unwrap_or(LOG_KEEP)
+    })
+}
 pub const TAIL: usize = 50;
 
 /// `h3 serve` / `fastwan serve`: `/api/info` → ready / error.
@@ -118,7 +132,7 @@ impl Sidecar {
             log: crate::null_log(),
             inner: Arc::new(Mutex::new(Inner {
                 proc: None,
-                lines: VecDeque::with_capacity(LOG_KEEP),
+                lines: VecDeque::with_capacity(log_keep().min(4096)),
                 started_at: 0.0,
                 ready_at: None,
             })),
@@ -165,7 +179,7 @@ impl Sidecar {
                         .trim_end_matches('\r')
                         .to_string();
                     let mut g = inner.lock().unwrap();
-                    if g.lines.len() >= LOG_KEEP {
+                    if g.lines.len() >= log_keep() {
                         g.lines.pop_front();
                     }
                     g.lines.push_back(line.clone());

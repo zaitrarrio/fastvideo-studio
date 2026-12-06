@@ -226,8 +226,22 @@ build's first frame, 0–255), which matches the pixels.
   continuous H3 chain is possible on the Studio side (last frame of segment i as `first_image` of segment i+1
   through the h3 engine), at the H3 engine's cost (frames floor 124 = 5.2 s per segment, tens of seconds each,
   slower than playback) and not through fv-serve's `/fv/v1/segments`. Built (`h3seg.rs`, pod routes `/segments` for h3-engine models, the page's segment picker): a
-  segment is a job on the pod's queue, so the page polls it like any segment. Unit-tested on the synthetic worker;
-  **not yet run on a pod with real weights**.
+  segment is a job on the pod's queue, so the page polls it like any segment.
+  **Run on a pod** (`sha-0732b23`, RTX PRO 6000 Server Edition, `h3-plug4`, 832x480, 124 frames = 5.2 s a segment,
+  3 segments, one seed): segment 0 188.7 s (weights staged and loaded), segment 1 20.7 s, segment 2 about 16 s.
+  Picture seams (last frame of segment i against the first of i + 1; the clip's own frame-to-frame median is the floor):
+
+  | seam | luma diff | x floor | PSNR |
+  | --- | --- | --- | --- |
+  | 0 -> 1 | 22.2 | 2.3 | 16.2 dB |
+  | 1 -> 2 | 4.2 | 0.5 | 32.6 dB |
+  | fv-serve H3 segments (earlier rounds) | 38 - 49 | 9 - 17 | 8 - 14 dB |
+  | a hard cut (control) | 75.9 | 8.1 | 8.5 dB |
+
+  So the chain keeps the picture far better than fv-serve's H3 segments (one seam as smooth as ordinary motion, the
+  other a visible but small jump), but **one chain, two seams: not a distribution**, and seam 0 -> 1 is not seamless.
+  Audio: the join step is 1.2x the typical sample step where the mirrored (faded) MP4 is used; seam 1 -> 2 reads 12.8x
+  only because segment 2 was read from its job's output (unfaded) after my driver lost a poll to a proxy reset.
 - **Audio fade (pod on `sha-c51470a`, `ltx25-distill-sol`, 3 segments of 4 s):** with the 20 ms fade at each edge
   of a mirrored segment the join step is 1.1× and 2.0× the typical sample step (it was 545× and 415×); the picture
   seams are unchanged (luma ratio 1.48 and 0.99, anchor_diff 2.2 / 2.1). The 50 ms level step stays a poor

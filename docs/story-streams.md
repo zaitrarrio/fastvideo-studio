@@ -112,6 +112,6 @@ only once the stream is ahead.
   deterministically; the blocklist is `STUDIO_STORY_BLOCKLIST`, empty by default).
 - **A streamer container**: the page plays the clips back to back; no holds, slow-down or WHIP publishing of the
   story as one feed.
-- **Run on a pod** (see docs/runs/2026-12-06-runpod-6000s-story): only the h3 chain with the prompt model, once
-  (4 segments); the fallback after the LLM timeout is fixed and not re-run; native continuity, snapshots, the page
-  and the Twilio route are tested with fakes only.
+- **Run on a pod** (docs/runs/2026-12-06-runpod-6000s-story): the h3 chain with the prompt model (three stories, eleven
+  segments) and LTX on native continuity (one story, three segments, seamless) have run; snapshots / resume, the page
+  against the real Worker, the Twilio route and the premise digest have not (tests with fakes only).

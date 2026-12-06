@@ -1386,17 +1386,34 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
             break;
         }
         let now = story_ms();
-        let expand = {
+        // The renderer and the LLM are called without the story's lock (a submit may load a model for
+        // minutes): the lock is taken to read what to do and again to record what happened.
+        let polls = {
             let mut g = story.lock().unwrap();
-            if matches!(g.state, S::Stopped | S::Ended) && g.segments.iter().all(|s| !matches!(s.status, crate::story::SegStatus::Submitted | crate::story::SegStatus::Running)) {
+            if matches!(g.state, S::Stopped | S::Ended)
+                && g.segments.iter().all(|s| !matches!(s.status, crate::story::SegStatus::Submitted | crate::story::SegStatus::Running))
+            {
                 break;
             }
             if now.saturating_sub(g.touched_ms) > story_idle_ms() {
                 g.stop(now);
                 continue;
             }
-            g.poll_and_submit(renderer.as_mut(), now);
-            g.begin_expand(now).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
+            g.renders_in_flight()
+        };
+        for (pos, rid) in polls {
+            let st = renderer.poll(&rid);
+            story.lock().unwrap().apply_poll(pos, st, story_ms());
+        }
+        let job = story.lock().unwrap().next_submit(story_ms());
+        if let Some(job) = job {
+            let req = crate::story::RenderRequest { index: job.index, prompt: &job.prompt, reset: job.reset, recache: job.recache, seconds: job.seconds };
+            let res = renderer.submit(&req);
+            story.lock().unwrap().apply_submit(&job, res, story_ms());
+        }
+        let expand = {
+            let mut g = story.lock().unwrap();
+            g.begin_expand(story_ms()).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
         };
         let snap = {
             let mut g = story.lock().unwrap();

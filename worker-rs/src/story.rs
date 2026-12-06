@@ -234,6 +234,18 @@ pub struct Story {
     pub saved_seq: u64,
 }
 
+/// A segment to submit (the renderer is called without the story's lock).
+#[derive(Clone, Debug)]
+pub struct SubmitJob {
+    pub pos: usize,
+    pub index: usize,
+    pub prompt: String,
+    pub reset: bool,
+    pub recache: bool,
+    pub reanchor: bool,
+    pub seconds: f64,
+}
+
 /// Everything the engine needs to ask the LLM without holding its lock.
 pub struct Expand {
     pub ticket: Ticket,
@@ -420,65 +432,82 @@ impl Story {
             .count()
     }
 
-    /// Phases 1 and 2: poll what renders, submit what is next.
-    pub fn poll_and_submit(&mut self, r: &mut dyn Renderer, now_ms: u64) {
-        for i in 0..self.segments.len() {
-            let (status, id) = (self.segments[i].status, self.segments[i].render_id.clone());
-            if !matches!(status, SegStatus::Submitted | SegStatus::Running) {
-                continue;
-            }
-            let Some(id) = id else { continue };
-            match r.poll(&id) {
-                RenderState::Queued => {}
-                RenderState::Running => self.segments[i].status = SegStatus::Running,
-                RenderState::Done {
-                    video_url,
-                    duration_sec,
-                } => {
-                    let s = &mut self.segments[i];
-                    s.status = SegStatus::Succeeded;
-                    s.video_url = Some(video_url.clone());
-                    s.duration_sec = duration_sec;
-                    s.done_at_ms = Some(now_ms);
-                    let (index, direction) = (s.index, s.direction_id.clone());
-                    self.emit(now_ms, "segment.ready", json!({"segmentIndex": index, "directionId": direction, "videoUrl": video_url}));
-                }
-                RenderState::Failed(why) => {
-                    let s = &mut self.segments[i];
-                    s.status = SegStatus::Failed;
-                    s.error = Some(why.clone());
-                    s.done_at_ms = Some(now_ms);
-                    let index = s.index;
-                    self.emit(
-                        now_ms,
-                        "segment.failed",
-                        json!({"segmentIndex": index, "error": why}),
-                    );
-                }
-            }
-        }
-        if matches!(self.state, State::Stopped) {
+    /// The renders to poll: (position, render id). The pod polls them without holding the story's lock.
+    pub fn renders_in_flight(&self) -> Vec<(usize, String)> {
+        self.segments
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.status, SegStatus::Submitted | SegStatus::Running))
+            .filter_map(|(i, s)| s.render_id.clone().map(|id| (i, id)))
+            .collect()
+    }
+
+    /// What a poll found.
+    pub fn apply_poll(&mut self, pos: usize, state: RenderState, now_ms: u64) {
+        let Some(seg) = self.segments.get(pos) else {
+            return;
+        };
+        if !matches!(seg.status, SegStatus::Submitted | SegStatus::Running) {
             return;
         }
-        // Submit the first planned segment when its conditioning exists.
+        match state {
+            RenderState::Queued => {}
+            RenderState::Running => self.segments[pos].status = SegStatus::Running,
+            RenderState::Done {
+                video_url,
+                duration_sec,
+            } => {
+                let s = &mut self.segments[pos];
+                s.status = SegStatus::Succeeded;
+                s.video_url = Some(video_url.clone());
+                s.duration_sec = duration_sec;
+                s.done_at_ms = Some(now_ms);
+                let (index, direction) = (s.index, s.direction_id.clone());
+                self.emit(
+                    now_ms,
+                    "segment.ready",
+                    json!({"segmentIndex": index, "directionId": direction, "videoUrl": video_url}),
+                );
+            }
+            RenderState::Failed(why) => {
+                let s = &mut self.segments[pos];
+                s.status = SegStatus::Failed;
+                s.error = Some(why.clone());
+                s.done_at_ms = Some(now_ms);
+                let index = s.index;
+                self.emit(
+                    now_ms,
+                    "segment.failed",
+                    json!({"segmentIndex": index, "error": why}),
+                );
+            }
+        }
+    }
+
+    /// The next segment to submit, if its conditioning exists and a render may start. The renderer is
+    /// called without the story's lock (a submit may load a model for minutes), then [`Story::apply_submit`].
+    pub fn next_submit(&mut self, now_ms: u64) -> Option<SubmitJob> {
+        if matches!(self.state, State::Stopped) {
+            return None;
+        }
         let Some(pos) = self
             .segments
             .iter()
             .position(|s| s.status == SegStatus::Planned)
         else {
             self.finish_if_done(now_ms);
-            return;
+            return None;
         };
         let serial = self.cfg.continuity == Continuity::LastFrame;
         let native = self.cfg.continuity == Continuity::Native;
         let limit = if serial { 1 } else { self.cfg.lookahead };
         if self.in_flight() >= limit {
-            return;
+            return None;
         }
         let prev_ok = pos == 0 || self.segments[pos - 1].status == SegStatus::Succeeded;
         let prev_failed = pos > 0 && self.segments[pos - 1].status == SegStatus::Failed;
         if serial && pos > 0 && !prev_ok && !prev_failed && !self.segments[pos].cut {
-            return; // the last frame of the segment before does not exist yet
+            return None; // the last frame of the segment before does not exist yet
         }
         // A native backend keeps its state through a failed segment; it starts afresh on a cut.
         let reset = if native {
@@ -486,45 +515,72 @@ impl Story {
         } else {
             !serial || pos == 0 || self.segments[pos].cut || prev_failed
         };
-        let recache = native && self.segments[pos].direction_id.is_some();
-        let (index, prompt) = (self.segments[pos].index, self.segments[pos].prompt.clone());
-        let req = RenderRequest {
-            index,
-            prompt: &prompt,
+        let seg = &mut self.segments[pos];
+        // Claimed now: no other turn of the loop takes it while the renderer works.
+        seg.status = SegStatus::Submitted;
+        Some(SubmitJob {
+            pos,
+            index: seg.index,
+            prompt: seg.prompt.clone(),
             reset,
-            recache,
+            recache: native && seg.direction_id.is_some(),
+            reanchor: serial && prev_failed && !seg.cut,
             seconds: self.cfg.segment_seconds,
+        })
+    }
+
+    /// The renderer's answer to a [`SubmitJob`].
+    pub fn apply_submit(&mut self, job: &SubmitJob, result: Result<String, String>, now_ms: u64) {
+        let Some(s) = self.segments.get_mut(job.pos) else {
+            return;
         };
-        match r.submit(&req) {
+        match result {
             Ok(id) => {
-                let s = &mut self.segments[pos];
                 s.status = SegStatus::Submitted;
                 s.render_id = Some(id.clone());
                 s.submitted_at_ms = Some(now_ms);
-                if serial && prev_failed && !s.cut {
+                if job.reanchor {
                     self.emit(
                         now_ms,
                         "continuity.reanchor",
-                        json!({"segmentIndex": index, "why": "the segment before failed"}),
+                        json!({"segmentIndex": job.index, "why": "the segment before failed"}),
                     );
                 }
                 self.emit(
                     now_ms,
                     "segment.submitted",
-                    json!({"segmentIndex": index, "renderId": id, "fromText": reset}),
+                    json!({"segmentIndex": job.index, "renderId": id, "fromText": job.reset}),
                 );
             }
             Err(why) => {
-                let s = &mut self.segments[pos];
                 s.status = SegStatus::Failed;
                 s.error = Some(why.clone());
                 s.done_at_ms = Some(now_ms);
                 self.emit(
                     now_ms,
                     "segment.failed",
-                    json!({"segmentIndex": index, "error": why}),
+                    json!({"segmentIndex": job.index, "error": why}),
                 );
             }
+        }
+    }
+
+    /// Phases 1 and 2 in one go (tests and callers that do not share the story across threads).
+    pub fn poll_and_submit(&mut self, r: &mut dyn Renderer, now_ms: u64) {
+        for (pos, id) in self.renders_in_flight() {
+            let st = r.poll(&id);
+            self.apply_poll(pos, st, now_ms);
+        }
+        if let Some(job) = self.next_submit(now_ms) {
+            let req = RenderRequest {
+                index: job.index,
+                prompt: &job.prompt,
+                reset: job.reset,
+                recache: job.recache,
+                seconds: job.seconds,
+            };
+            let res = r.submit(&req);
+            self.apply_submit(&job, res, now_ms);
         }
     }
 
@@ -1220,6 +1276,45 @@ mod tests {
             .find(|(i, ..)| *i == 3)
             .map(|x| !x.1)
             .unwrap_or(false));
+    }
+
+    #[test]
+    fn a_submit_in_progress_is_claimed_so_the_story_can_be_read_while_the_renderer_works() {
+        let (_, chat) = echo();
+        let mut cfg = StoryConfig::new("sfwan21-1.3b");
+        cfg.continuity = Continuity::Native;
+        cfg.lookahead = 3;
+        let mut s = story(cfg);
+        let mut r = Fake::default();
+        for t in 1..=3 {
+            s.tick(&mut r, &chat, t * 1000); // plans, does not need the renderer to finish
+        }
+        let planned = s
+            .segments
+            .iter()
+            .filter(|x| x.status == SegStatus::Planned)
+            .count();
+        assert!(planned >= 1);
+        // The phases: claim, (the renderer works elsewhere, the lock is free), apply.
+        let job = s.next_submit(5000).expect("a segment to submit");
+        assert_eq!(
+            s.segments[job.pos].status,
+            SegStatus::Submitted,
+            "claimed: no other turn takes it"
+        );
+        let view = s.view();
+        assert_eq!(
+            view["segments"][job.pos]["status"], "submitted",
+            "readable meanwhile"
+        );
+        let again = s.next_submit(5001);
+        assert!(
+            again.map(|j| j.pos != job.pos).unwrap_or(true),
+            "never the same segment twice"
+        );
+        s.apply_submit(&job, Err("no capacity".into()), 6000);
+        assert_eq!(s.segments[job.pos].status, SegStatus::Failed);
+        assert_eq!(s.segments[job.pos].error.as_deref(), Some("no capacity"));
     }
 
     #[test]

@@ -954,7 +954,7 @@ fn handle(state: &Arc<State>, mut req: Request) {
             .and_then(|(_, v)| v.split('&').next())
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(200)
-            .min(2000);
+            .min(200_000);
         return match state.worker.sidecars.get(rest) {
             Some(sc) => reply(req, 200, &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)})),
             None => reply(req, 404, &json!({"error": format!("no {rest} sidecar is running")})),

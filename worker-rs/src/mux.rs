@@ -135,6 +135,36 @@ pub fn extract_wav(mp4: &Path, out: &Path, ffmpeg: Option<&str>) -> Option<PathB
     Some(out.to_path_buf())
 }
 
+/// Fade the first and the last `fade_s` seconds of an MP4's audio, the video stream copied.
+/// A segment is cut independently of its neighbours, so it starts and ends on an arbitrary
+/// sample value and every join clicks (measured 2026-12-05: the step across a join was 57 to
+/// 545 times a normal sample step). `Ok(false)`: no audio track, nothing written.
+pub fn fade_audio_edges(
+    src: &Path,
+    out: &Path,
+    fade_s: f64,
+    ffmpeg: Option<&str>,
+) -> Result<bool, String> {
+    if !probe(src, None).map(|p| p.audio).unwrap_or(false) {
+        return Ok(false);
+    }
+    let bin = ff(ffmpeg)?;
+    // The end is faded by reversing the audio around a fade-in: no duration needed.
+    let af = format!("afade=t=in:d={fade_s},areverse,afade=t=in:d={fade_s},areverse");
+    let r = Command::new(bin)
+        .args(["-y", "-v", "error", "-i"])
+        .arg(src)
+        .args(["-map", "0:v", "-map", "0:a", "-c:v", "copy", "-af", &af])
+        .args(["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"])
+        .arg(out)
+        .output()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+    if !r.status.success() || !out.is_file() {
+        return Err(format!("ffmpeg audio fade failed: {}", stderr_tail(&r, 300)));
+    }
+    Ok(true)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
     pub width: i64,
@@ -292,5 +322,54 @@ mod tests {
         let info = read_y4m_info(&back).unwrap();
         assert_eq!((info.width, info.height), (32, 32));
         assert!(info.frames <= 3);
+    }
+
+    #[test]
+    fn audio_edges_fade_to_silence_and_the_middle_is_untouched() {
+        if ffmpeg_path().is_none() || ffprobe_path().is_none() {
+            eprintln!("ffmpeg / ffprobe not installed: skipped");
+            return;
+        }
+        let dir = crate::tempdir("mux-fade");
+        let src = dir.join("seg.mp4");
+        // 1 s of video and a loud 440 Hz tone: it is cut off at both ends, as a segment is
+        let r = Command::new(ffmpeg_path().unwrap())
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24:duration=1"])
+            .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=48000", "-af", "volume=0.8"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let out = dir.join("faded.mp4");
+        assert!(fade_audio_edges(&src, &out, 0.02, None).unwrap());
+        // the video is copied, the audio is still there
+        assert_eq!(probe(&out, None).unwrap().frames, probe(&src, None).unwrap().frames);
+        assert!(probe(&out, None).unwrap().audio);
+        let rms = |mp4: &Path, from: f64, len: f64| -> f64 {
+            let o = Command::new(ffmpeg_path().unwrap())
+                .args(["-v", "error", "-ss", &from.to_string(), "-t", &len.to_string(), "-i"])
+                .arg(mp4)
+                .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+                .output()
+                .unwrap();
+            let v: Vec<f32> = o.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            (v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let (head0, mid0, tail0) = (rms(&src, 0.0, 0.005), rms(&src, 0.4, 0.2), rms(&src, 0.99, 0.01));
+        let (head1, mid1, tail1) = (rms(&out, 0.0, 0.005), rms(&out, 0.4, 0.2), rms(&out, 0.99, 0.01));
+        assert!(head0 > 0.03 && tail0 > 0.03, "the source starts and ends loud: {head0} {tail0}");
+        assert!(head1 < head0 * 0.3, "the head fades in: {head1} against {head0}");
+        assert!(tail1 < tail0 * 0.6, "the tail fades out: {tail1} against {tail0}");
+        assert!((mid1 / mid0 - 1.0).abs() < 0.1, "the middle is as loud as it was: {mid1} against {mid0}");
+        // a video without audio is left alone
+        let silent = dir.join("silent.mp4");
+        let r = Command::new(ffmpeg_path().unwrap())
+            .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&silent)
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        assert!(!fade_audio_edges(&silent, &dir.join("nope.mp4"), 0.02, None).unwrap());
     }
 }

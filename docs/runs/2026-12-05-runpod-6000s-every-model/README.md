@@ -219,6 +219,35 @@ build's first frame, 0–255), which matches the pixels.
   subject (9 – 17 times the motion of the clip, 8 – 14 dB PSNR, against 6 – 9 dB for a hard cut).
   The first run's "51.2 dB" was this number misread as decibels. The page presents these as segments that
   "continue the last"; for H3 they are a chain of related clips.
+- **The H3 engine does honour a first frame; fv-serve's H3 build does not** (`h3-plug4`, `fl2v`, 832x480, 124
+  frames, the same anchor image, through the Studio's own `h3` engine on the pod): the first frame differs from
+  the anchor by 4.2 grey levels (fv-serve's H3 segments: 40 - 76; LTX's: <= 4), and by frame 5 the clip has moved
+  (25.0, against a frame-to-frame median of 7.6), so it is a continuation, not a frozen frame. So a picture-
+  continuous H3 chain is possible on the Studio side (last frame of segment i as `first_image` of segment i+1
+  through the h3 engine), at the H3 engine's cost (frames floor 124 = 5.2 s per segment, tens of seconds each,
+  slower than playback) and not through fv-serve's `/fv/v1/segments`. Built (`h3seg.rs`, pod routes `/segments` for h3-engine models, the page's segment picker): a
+  segment is a job on the pod's queue, so the page polls it like any segment.
+  **Run on a pod** (`sha-0732b23`, RTX PRO 6000 Server Edition, `h3-plug4`, 832x480, 124 frames = 5.2 s a segment,
+  3 segments, one seed): segment 0 188.7 s (weights staged and loaded), segment 1 20.7 s, segment 2 about 16 s.
+  Picture seams (last frame of segment i against the first of i + 1; the clip's own frame-to-frame median is the floor):
+
+  | seam | luma diff | x floor | PSNR |
+  | --- | --- | --- | --- |
+  | 0 -> 1 | 22.2 | 2.3 | 16.2 dB |
+  | 1 -> 2 | 4.2 | 0.5 | 32.6 dB |
+  | fv-serve H3 segments (earlier rounds) | 38 - 49 | 9 - 17 | 8 - 14 dB |
+  | a hard cut (control) | 75.9 | 8.1 | 8.5 dB |
+
+  So the chain keeps the picture far better than fv-serve's H3 segments (one seam as smooth as ordinary motion, the
+  other a visible but small jump), but **one chain, two seams: not a distribution**, and seam 0 -> 1 is not seamless.
+  Audio: the join step is 1.2x the typical sample step where the mirrored (faded) MP4 is used; seam 1 -> 2 reads 12.8x
+  only because segment 2 was read from its job's output (unfaded) after my driver lost a poll to a proxy reset.
+- **Audio fade (pod on `sha-c51470a`, `ltx25-distill-sol`, 3 segments of 4 s):** with the 20 ms fade at each edge
+  of a mirrored segment the join step is 1.1× and 2.0× the typical sample step (it was 545× and 415×); the picture
+  seams are unchanged (luma ratio 1.48 and 0.99, anchor_diff 2.2 / 2.1). The 50 ms level step stays a poor
+  measure there (-34 dB and +19.5 dB): each window now contains the fade and the quiet ends of the clips, so it
+  reports the clip's own dynamics, not a click. The fade removes the click; it does not match levels across
+  segments.
 - All the audio-carrying models join with an audible level step, because the segment MP4s are cut
   independently (`Continuity::Crossfade` exists for streams only).
 - Frame counts are exact (continuations are one frame shorter: the anchor is dropped, 106 against 107 at 24 fps;
@@ -241,13 +270,39 @@ connected output, playout never starts and the later clips are never made. So **
 no stream has ever reached playback from a pod**. The earlier "WHEP playback answers" in `docs/pod-mode.md`
 was a plan, not a measurement.
 
-What is ruled out: the Studio's request (the live input is created and the answer is accepted), the Stream
-credentials, and outbound UDP (`GET /netcheck`, new: a STUN round trip to Cloudflare and Google answered from the
-pod, which sits behind a NAT with a different mapped port per destination, a symmetric NAT). Open: why ICE to
-Cloudflare's media endpoint does not complete from RunPod EU-RO-1 (a firewall on Cloudflare's media ports, the
-symmetric NAT against the srflx candidate fv-serve offers, or the 172.x host candidate); the next step is fv-serve's
-ICE debug log (`GET /logs/fastvideo`, new, shows what the sidecar printed) with `RUST_LOG=fastvideo_webrtc=debug`, or the same
-stream from a pod in another data centre, or a TURN relay.
+### Root cause (found 2026-12-06): Cloudflare's candidate lines are dropped by str0m
+
+`GET /netcheck/whip` (new) does a real WHIP exchange with the same Cloudflare live input and then sends one
+authenticated ICE check to the candidate in the answer: Cloudflare answers it (`binding success`, about 200 ms,
+twice), so the network, the NAT, the credentials and the Studio's request are all fine. fv-serve's own peer is
+the one that never sends: `selected_candidate_pair: None`, `peer_bytes_tx: 0`, and no `str0m::ice` line at all.
+
+The answer's candidate is `candidate:513273236 1 udp 2130648831 141.101.90.0 1473 typ host ufrag <64 hex>
+generation 0` (and a component 2 twin). str0m 0.24's SDP grammar takes the extensions in a fixed order
+(`raddr`, `tcptype`, `generation`, `network-id`, `ufrag`, `network-cost`); a line with `ufrag` before `generation`
+is **dropped without an error**, so `accept_answer` succeeds, the agent has no remote candidate and no check is ever
+sent. A local str0m offerer against a str0m ICE-lite answerer, with only the candidate line rewritten
+(`ice-candidate-order/litetest-main.rs`):
+
+| answer's candidate line | checks sent |
+| --- | --- |
+| `typ host` | 2 |
+| `typ host generation 0` | 2 |
+| `typ host ufrag <= a=ice-ufrag>` | 2 |
+| `typ host generation 0 ufrag <= a=ice-ufrag>` | 2 |
+| `typ host ufrag <= a=ice-ufrag> generation 0` (Cloudflare's order) | **0** |
+| `typ host ufrag <not a=ice-ufrag>` (Cloudflare's ufrag is not its `a=ice-ufrag`) | **0** |
+
+The first hypothesis of this round (the candidate does not parse) was refuted with `Candidate::from_sdp_string`,
+which accepts every order: it is the SDP-level parser that drops the line, which that test did not exercise.
+
+The fix is in fastvideo-rs's `fastvideo-webrtc` (`Sdp::normalize_candidates`, called in `accept_answer`: str0m's
+order, `ufrag` dropped, component 2 dropped). `ice-candidate-order/fastvideo-rs-ice-candidate-order.patch` is the
+patch against fastvideo-rs `bdd412e`, with a regression test (`connects_when_the_answer_writes_candidates_like_cloudflare`:
+the mock endpoint answers in Cloudflare's shape and cannot start checks itself, so the publisher must find the
+candidate in the answer; **fails after 10 s without the fix, passes with it**) and a unit test; the whole
+`fastvideo-webrtc` suite (61 tests) passes, `cargo fmt` and clippy `-D warnings` are clean. Streams stay broken
+until fv-serve is rebuilt with it and the pod image is pinned to that build.
 
 ## Not done
 

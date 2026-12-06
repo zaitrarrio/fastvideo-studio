@@ -534,10 +534,25 @@ describe("segments on the pod", () => {
     const ok = { stream_id: "str_1", segment_index: 0, model: fvModel, prompt: "a harbour", duration_sec: 6 };
     let r = await worker.fetch(req("/api/segments", { method: "POST", body: ok }), e);
     assert.equal(r.status, 409);
-    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, stream_id: "a.b" }, { ...ok, segment_index: -1 }, { ...ok, model: "h3-plug4" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
+    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, stream_id: "a.b" }, { ...ok, segment_index: -1 }, { ...ok, model: "fasth3-v2" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
       r = await worker.fetch(req("/api/segments", { method: "POST", body: bad }), e);
       assert.equal(r.status, 400, JSON.stringify(bad));
     }
+  });
+
+  test("an h3 model that takes a first frame chains its segments on the pod, without a warm-up", async () => {
+    const e = env(podEnvVars);
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const world = fakeWorld({
+      pod: {
+        "/segments": (c) => { assert.equal(c.body.model, "h3-plug4"); return new Response(JSON.stringify({ id: "h3seg-1", status: "queued", engine: "h3", continuity: "none" }), { status: 202, headers: { "Content-Type": "application/json" } }); },
+      },
+    });
+    globalThis.fetch = world;
+    const r = await worker.fetch(req("/api/segments", { method: "POST", body: { stream_id: "h1", segment_index: 0, model: "h3-plug4", prompt: "a fox", duration_sec: 5 } }), e);
+    assert.equal(r.status, 202, JSON.stringify(await r.clone().json()));
+    assert.equal((await r.json()).continuity, "none");
+    assert.ok(!world.calls.some((c) => /\/warm/.test(c.url || c.path || "")), "an h3 segment is a job: nothing to warm");
   });
 
   test("next, status, session and close go to the pod", async () => {

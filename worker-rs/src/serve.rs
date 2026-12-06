@@ -135,6 +135,23 @@ impl JobRec {
     }
 }
 
+/// An H3 segment stream: the model and seed it runs, and its segments' ids in order.
+struct H3Stream {
+    model: String,
+    seed: u64,
+    segs: Vec<String>,
+}
+
+/// One H3 segment: the job that renders it.
+struct H3Seg {
+    stream_id: String,
+    index: u64,
+    job_id: String,
+    model: String,
+    planned_s: f64,
+    chained: bool,
+}
+
 struct State {
     worker: Arc<Worker>,
     jobs: Mutex<HashMap<String, JobRec>>,
@@ -148,6 +165,9 @@ struct State {
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
     seg_urls: Mutex<HashMap<String, Value>>,
+    /// H3 segments chained on the h3 engine (`h3seg`): stream_id → its state, segment id → its job.
+    h3_streams: Mutex<HashMap<String, H3Stream>>,
+    h3_segs: Mutex<HashMap<String, H3Seg>>,
     /// `POST /warm`: model id → {state: loading | ready | failed, …}. Staging and loading a
     /// model takes minutes, RunPod's proxy cuts a request at 120 s: the Worker starts the
     /// warm-up here and polls it, then opens the stream or segment on a resident model.
@@ -717,11 +737,14 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
                 &json!({"error": "stream_id: letters, digits, - _ . only"}),
             );
         }
+        if let Some(m) = state.worker.catalog.model("h3", &model_id).cloned() {
+            return h3_segment_next(state, req, &body, &m, &stream_id, &prompt);
+        }
         let Some(model) = state.worker.catalog.model("fastvideo", &model_id).cloned() else {
             return reply(
                 req,
                 400,
-                &json!({"error": format!("unknown fastvideo model {}", crate::py::py_str_repr(&model_id))}),
+                &json!({"error": format!("unknown fastvideo or h3 model {}", crate::py::py_str_repr(&model_id))}),
             );
         };
         let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
@@ -791,6 +814,9 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
         if !seg_id_ok(sid) {
             return reply(req, 404, &json!({"error": "no such stream"}));
         }
+        if state.h3_streams.lock().unwrap().contains_key(sid) {
+            return h3_segment_stream(state, req, &method, sid);
+        }
         let Some(base) = state
             .seg_streams
             .lock()
@@ -837,6 +863,9 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
             if method == Method::Get { 404 } else { 405 },
             &json!({"error": "no such segment"}),
         );
+    }
+    if state.h3_segs.lock().unwrap().contains_key(id) {
+        return h3_segment_status(state, req, id);
     }
     // A segment is looked up on every fv-serve a segment stream runs on (one in practice).
     let bases: HashSet<String> = state
@@ -889,6 +918,225 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
     reply(req, code, &v)
 }
 
+/// `POST /segments` for an h3-engine model: segment `i + 1` is an `fl2v` job on the last frame of
+/// segment `i` (docs/pod-mode.md, `h3seg`); the first segment, or one with `reset`, is `t2v`. The job
+/// runs on the pod's job queue, so a long render never holds this request.
+fn h3_segment_next(
+    state: &Arc<State>,
+    req: Request,
+    body: &Value,
+    model: &crate::catalog::Model,
+    stream_id: &str,
+    prompt: &str,
+) {
+    use crate::h3seg;
+    if !h3seg::chains(model) {
+        return reply(
+            req,
+            400,
+            &json!({"error": format!("{} cannot chain segments: it needs text to video and first-frame to video", model.id)}),
+        );
+    }
+    let index = body["segment_index"].as_u64().unwrap_or(0);
+    let reset = body.get("reset").and_then(|r| r.as_bool()).unwrap_or(false);
+    let chained = index > 0 && !reset;
+    // The anchor: the last frame of the segment before.
+    let mut anchor: Option<Vec<u8>> = None;
+    let seed = {
+        let streams = state.h3_streams.lock().unwrap();
+        match streams.get(stream_id) {
+            Some(st) if st.model != model.id => {
+                return reply(
+                    req,
+                    409,
+                    &json!({"error": format!("stream {stream_id} runs {}, not {}", st.model, model.id)}),
+                )
+            }
+            Some(st) => {
+                if chained {
+                    let Some(prev) = st.segs.get(index as usize - 1).or(st.segs.last()).cloned() else {
+                        return reply(
+                            req,
+                            409,
+                            &json!({"error": format!("segment {index} continues segment {}, which this stream does not have", index - 1)}),
+                        );
+                    };
+                    drop(streams);
+                    match h3_last_frame(state, &prev) {
+                        Ok(png) => anchor = Some(png),
+                        Err((code, e)) => return reply(req, code, &json!({"error": e})),
+                    }
+                    state.h3_streams.lock().unwrap().get(stream_id).map(|s| s.seed).unwrap_or(0)
+                } else {
+                    st.seed
+                }
+            }
+            None => {
+                if chained {
+                    return reply(
+                        req,
+                        409,
+                        &json!({"error": format!("segment {index} continues the last frame of the one before: start the stream at segment 0 (or send reset)")}),
+                    );
+                }
+                body.get("seed")
+                    .and_then(|s| s.as_u64())
+                    .unwrap_or_else(|| (now_s() * 1000.0) as u64 % 2_000_000_000)
+            }
+        }
+    };
+    let want_s = body
+        .get("duration_sec")
+        .and_then(|d| d.as_f64())
+        .filter(|d| *d > 0.0)
+        .unwrap_or(model.frames.default as f64 / model.fps.max(1) as f64);
+    let frames = h3seg::frames_for(
+        &model.frames,
+        (want_s * model.fps.max(1) as f64).round() as i64,
+    );
+    let size = h3seg::canvas(
+        model,
+        body.get("resolution").and_then(|r| r.as_str()),
+        body.get("aspect_ratio").and_then(|r| r.as_str()),
+    );
+    let input = h3seg::job_input(
+        model,
+        prompt,
+        size,
+        frames,
+        seed,
+        if chained { anchor.as_deref() } else { None },
+        body.get("client"),
+    );
+    let job_id = state.submit(input);
+    let seg_id = format!("h3seg-{}", random_hex(6));
+    let planned_s = frames as f64 / model.fps.max(1) as f64;
+    {
+        let mut streams = state.h3_streams.lock().unwrap();
+        let st = streams.entry(stream_id.to_string()).or_insert(H3Stream {
+            model: model.id.clone(),
+            seed,
+            segs: Vec::new(),
+        });
+        if reset {
+            st.segs.clear();
+        }
+        st.segs.push(seg_id.clone());
+    }
+    state.h3_segs.lock().unwrap().insert(
+        seg_id.clone(),
+        H3Seg {
+            stream_id: stream_id.to_string(),
+            index,
+            job_id: job_id.clone(),
+            model: model.id.clone(),
+            planned_s,
+            chained,
+        },
+    );
+    let job = state.job(&job_id).map(|j| j.status_json()).unwrap_or(json!({}));
+    let mut v = h3seg::segment_json(&seg_id, stream_id, index, &model.id, planned_s, chained, &job);
+    v["load_s"] = json!(0.0);
+    v["job_id"] = json!(job_id);
+    reply(req, 202, &v)
+}
+
+/// The last frame of a finished H3 segment (its mirrored MP4 is not needed: the job's own output).
+fn h3_last_frame(state: &Arc<State>, seg_id: &str) -> Result<Vec<u8>, (u16, String)> {
+    let job_id = state
+        .h3_segs
+        .lock()
+        .unwrap()
+        .get(seg_id)
+        .map(|s| s.job_id.clone())
+        .ok_or((409, "the segment before is gone".to_string()))?;
+    let job = state
+        .job(&job_id)
+        .ok_or((409, "the segment before is no longer in the job list".to_string()))?;
+    if job.status != "COMPLETED" {
+        return Err((
+            409,
+            format!(
+                "the segment before is {}: a segment continues the last frame of the one before, so it must have finished",
+                job.status.to_lowercase().replace("in_", "")
+            ),
+        ));
+    }
+    let url = job
+        .output
+        .as_ref()
+        .and_then(|o| o.get("video_url"))
+        .and_then(|u| u.as_str())
+        .map(str::to_string)
+        .ok_or((500, "the segment before has no video_url".to_string()))?;
+    let dir = state.worker.cfg.jobs_dir.join("segments");
+    std::fs::create_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
+    let local = dir.join(format!("{seg_id}-anchor.mp4"));
+    crate::httpc::download(&url, &local, 300.0, None).map_err(|e| (502, format!("download: {e}")))?;
+    let png = crate::h3seg::last_frame_png(&local, None).map_err(|e| (500, e));
+    let _ = std::fs::remove_file(&local);
+    png
+}
+
+/// `GET /segments/{id}` of an h3 segment: the job's state as a segment; a finished one is mirrored
+/// (audio edges faded) like fv-serve's.
+fn h3_segment_status(state: &Arc<State>, req: Request, id: &str) {
+    let Some((stream_id, index, job_id, model, planned_s, chained)) =
+        state.h3_segs.lock().unwrap().get(id).map(|s| {
+            (s.stream_id.clone(), s.index, s.job_id.clone(), s.model.clone(), s.planned_s, s.chained)
+        })
+    else {
+        return reply(req, 404, &json!({"error": "no such segment on this pod"}));
+    };
+    let Some(job) = state.job(&job_id) else {
+        return reply(req, 404, &json!({"error": "the segment's job is no longer on this pod"}));
+    };
+    let mut v = crate::h3seg::segment_json(id, &stream_id, index, &model, planned_s, chained, &job.status_json());
+    if v["status"] == "succeeded" {
+        let own = v["video_url"].as_str().map(str::to_string);
+        let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
+        match (mirrored, own) {
+            (Some(m), Some(own)) => {
+                v["fv_video_url"] = json!(own);
+                v["video_url"] = m;
+            }
+            (None, Some(own)) => match mirror_segment(state, id, &v, &own) {
+                Ok(presigned) => {
+                    state.seg_urls.lock().unwrap().insert(id.to_string(), presigned.clone());
+                    v["fv_video_url"] = json!(own);
+                    v["video_url"] = presigned;
+                }
+                Err(e) => v["mirror_error"] = json!(e),
+            },
+            _ => {}
+        }
+    }
+    reply(req, 200, &v)
+}
+
+/// `GET` / `DELETE /segments/streams/{id}` of an h3 stream: the session is this pod's bookkeeping.
+fn h3_segment_stream(state: &Arc<State>, req: Request, method: &Method, sid: &str) {
+    match method {
+        Method::Get => {
+            let v = state.h3_streams.lock().unwrap().get(sid).map(|s| {
+                json!({"id": sid, "object": "segment_stream", "model": s.model, "engine": "h3",
+                       "segments": s.segs.len(), "continuity": "last-frame"})
+            });
+            match v {
+                Some(v) => reply(req, 200, &v),
+                None => reply(req, 404, &json!({"error": "no such segment stream on this pod"})),
+            }
+        }
+        Method::Delete => {
+            // Every segment of the stream goes, those before a `reset` too.
+            state.h3_streams.lock().unwrap().remove(sid);
+            state.h3_segs.lock().unwrap().retain(|_, s| s.stream_id != sid);
+            reply(req, 200, &json!({"id": sid, "state": "closed"}))
+        }
+        _ => reply(req, 405, &json!({"error": "method not allowed"})),
+    }
+}
+
 /// Download a finished segment from fv-serve and put it in the bucket under
 /// `segments/<stream>/<index>-<id>.mp4`; the presigned URL back.
 fn mirror_segment(state: &Arc<State>, id: &str, seg: &Value, url: &str) -> Result<Value, String> {
@@ -909,10 +1157,25 @@ fn mirror_segment(state: &Arc<State>, id: &str, seg: &Value, url: &str) -> Resul
         .and_then(|i| i.as_u64())
         .unwrap_or(0);
     let key = format!("segments/{stream}/{index:04}-{id}.mp4");
+    // Segments join on arbitrary audio samples (a click at every join): fade each one's edges.
+    let fade_ms: f64 = std::env::var("STUDIO_SEGMENT_FADE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(20.0);
+    let mut upload = local.clone();
+    let faded = dir.join(format!("{id}-faded.mp4"));
+    if fade_ms > 0.0 {
+        match crate::mux::fade_audio_edges(&local, &faded, fade_ms / 1000.0, None) {
+            Ok(true) => upload = faded.clone(),
+            Ok(false) => {}
+            Err(e) => (state.log)(&format!("serve: segment {id}: {e}: uploading it as it is")),
+        }
+    }
     store
-        .put_file(bucket, &key, &local, Some("video/mp4"))
+        .put_file(bucket, &key, &upload, Some("video/mp4"))
         .map_err(|e| format!("upload: {e}"))?;
     let _ = std::fs::remove_file(&local);
+    let _ = std::fs::remove_file(&faded);
     Ok(json!(store.presign_get(
         bucket,
         &key,
@@ -946,6 +1209,9 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/netcheck" && method == Method::Get {
         return reply(req, 200, &netcheck());
     }
+    if path == "/netcheck/whip" && method == Method::Get {
+        return reply(req, 200, &whip_probe());
+    }
     // The last lines a sidecar printed (`?n=` lines, default 200): the only way to see what an
     // fv-serve did around a stream that failed without an error of its own.
     if let (Method::Get, Some(rest)) = (&method, path.strip_prefix("/logs/")) {
@@ -954,7 +1220,7 @@ fn handle(state: &Arc<State>, mut req: Request) {
             .and_then(|(_, v)| v.split('&').next())
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(200)
-            .min(2000);
+            .min(200_000);
         return match state.worker.sidecars.get(rest) {
             Some(sc) => reply(req, 200, &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)})),
             None => reply(req, 404, &json!({"error": format!("no {rest} sidecar is running")})),
@@ -1067,6 +1333,168 @@ pub fn netcheck() -> Value {
         .collect();
     let ok = results.iter().any(|r| r["ok"] == true);
     json!({"udp_out": ok, "stun": results})
+}
+
+/// The WHIP exchange a stream makes, without the media: create a Cloudflare Stream live input
+/// (the Studio's `FV_CF_*` credentials), POST a minimal send-only H264 offer to its WHIP URL,
+/// report the answer's status and its ICE candidates, then delete both. Diagnoses why a pod's
+/// WebRTC peer never sends an ICE check (peer_bytes_tx 0 for the whole 30 s negotiation).
+pub fn whip_probe() -> Value {
+    let (Ok(acct), Ok(tok)) = (std::env::var("FV_CF_ACCOUNT_ID"), std::env::var("FV_CF_STREAM_API_TOKEN")) else {
+        return json!({"ok": false, "error": "FV_CF_ACCOUNT_ID / FV_CF_STREAM_API_TOKEN are not set on this pod"});
+    };
+    let agent = crate::httpc::agent(Duration::from_secs(20));
+    let api = format!("https://api.cloudflare.com/client/v4/accounts/{acct}/stream/live_inputs");
+    let created = agent
+        .post(&api)
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Content-Type", "application/json")
+        .send_string(&json!({"meta": {"name": "studio-whip-probe"}, "recording": {"mode": "off"}}).to_string());
+    let live: Value = match created {
+        Ok(r) => serde_json::from_str(&r.into_string().unwrap_or_default()).unwrap_or(Value::Null),
+        Err(e) => return json!({"ok": false, "step": "create live input", "error": e.to_string()}),
+    };
+    let uid = live["result"]["uid"].as_str().unwrap_or("").to_string();
+    let url = live["result"]["webRTC"]["url"].as_str().unwrap_or("").to_string();
+    let mut out = json!({"ok": false, "live_input": uid, "whip_url_host": url.split('/').nth(2)});
+    if !url.is_empty() {
+        let fp: Vec<String> = (0..32).map(|i| format!("{:02X}", (i * 7 + 3) % 251)).collect();
+        let (local_ufrag, local_pwd) = (random_hex(4), random_hex(12));
+        let offer = format!(
+            "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
+             a=msid-semantic: WMS\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n\
+             a=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:{}\r\na=ice-pwd:{}\r\na=ice-options:trickle\r\n\
+             a=fingerprint:sha-256 {}\r\na=setup:actpass\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\n\
+             a=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n\
+             a=ssrc:1234567 cname:probe\r\n",
+            local_ufrag,
+            local_pwd,
+            fp.join(":")
+        );
+        match agent.post(&url).set("Content-Type", "application/sdp").send_string(&offer) {
+            Ok(r) => {
+                let status = r.status();
+                let location = r.header("Location").map(str::to_string);
+                let answer = r.into_string().unwrap_or_default();
+                let cands: Vec<&str> = answer.lines().map(str::trim).filter(|l| l.starts_with("a=candidate:")).collect();
+                let lite = answer.lines().any(|l| l.trim() == "a=ice-lite");
+                out["whip_status"] = json!(status);
+                out["ice_lite"] = json!(lite);
+                out["candidates"] = json!(cands);
+                out["answer_lines"] = json!(answer.lines().map(str::trim).filter(|l| l.starts_with("a=ice") || l.starts_with("a=setup") || l.starts_with("a=candidate") || l.starts_with("c=") || l.starts_with("m=")).collect::<Vec<_>>());
+                out["ok"] = json!(true);
+                // The check a peer would send: an authenticated ICE binding request to each
+                // candidate. A reply means UDP reaches Cloudflare and back; silence means it does not.
+                let attr = |name: &str| answer.lines().map(str::trim).find_map(|l| l.strip_prefix(name)).map(str::to_string);
+                if let (Some(ru), Some(rp)) = (attr("a=ice-ufrag:"), attr("a=ice-pwd:")) {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut checks = Vec::new();
+                    for c in &cands {
+                        let t: Vec<&str> = c.split_whitespace().collect();
+                        if t.len() < 6 || t[2] != "udp" || !seen.insert(format!("{}:{}", t[4], t[5])) {
+                            continue;
+                        }
+                        let addr = format!("{}:{}", t[4], t[5]);
+                        let mut r = ice_check(&addr, &format!("{ru}:{local_ufrag}"), rp.as_bytes(), Duration::from_secs(4));
+                        r["candidate"] = json!(addr);
+                        checks.push(r);
+                    }
+                    out["ice_checks"] = json!(checks);
+                }
+                if let Some(loc) = location {
+                    let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
+                    let del = if loc.starts_with("http") { loc } else { format!("{base}{loc}") };
+                    let _ = agent.delete(&del).call();
+                }
+            }
+            Err(e) => out["error"] = json!(format!("whip offer: {e}")),
+        }
+    }
+    if !uid.is_empty() {
+        let del = agent.delete(&format!("{api}/{uid}")).set("Authorization", &format!("Bearer {tok}")).call();
+        out["live_input_deleted"] = json!(del.is_ok());
+    }
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in data {
+        crc ^= *b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// An ICE connectivity check (RFC 8445): a STUN binding request with USERNAME, PRIORITY,
+/// ICE-CONTROLLING, MESSAGE-INTEGRITY (HMAC-SHA1 keyed with the remote password) and FINGERPRINT.
+pub fn ice_check_request(username: &str, key: &[u8], tid: &[u8; 12]) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut attrs: Vec<u8> = Vec::new();
+    let mut push = |attrs: &mut Vec<u8>, ty: u16, val: &[u8]| {
+        attrs.extend_from_slice(&ty.to_be_bytes());
+        attrs.extend_from_slice(&(val.len() as u16).to_be_bytes());
+        attrs.extend_from_slice(val);
+        attrs.extend(std::iter::repeat(0u8).take((4 - val.len() % 4) % 4));
+    };
+    push(&mut attrs, 0x0006, username.as_bytes());
+    push(&mut attrs, 0x0024, &1_845_501_695u32.to_be_bytes());
+    push(&mut attrs, 0x802A, &0x0102_0304_0506_0708u64.to_be_bytes());
+    let header = |len: usize| {
+        let mut h = vec![0u8, 1];
+        h.extend_from_slice(&(len as u16).to_be_bytes());
+        h.extend_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+        h.extend_from_slice(tid);
+        h
+    };
+    // MESSAGE-INTEGRITY covers the message up to itself with the length counting it (+24).
+    let mut msg = header(attrs.len() + 24);
+    msg.extend_from_slice(&attrs);
+    let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+    mac.update(&msg);
+    let mi = mac.finalize().into_bytes();
+    push(&mut attrs, 0x0008, &mi);
+    // FINGERPRINT covers the message up to itself with the length counting it (+8).
+    let mut msg = header(attrs.len() + 8);
+    msg.extend_from_slice(&attrs);
+    let fp = crc32(&msg) ^ 0x5354_554E;
+    push(&mut attrs, 0x8028, &fp.to_be_bytes());
+    let mut out = header(attrs.len());
+    out.extend_from_slice(&attrs);
+    out
+}
+
+/// Send an ICE check to `addr` (retransmitting) and report the reply, if any.
+pub fn ice_check(addr: &str, username: &str, key: &[u8], wait: Duration) -> Value {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    let Some(to) = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return json!({"reply": false, "error": "bad address"});
+    };
+    let sock = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => return json!({"reply": false, "error": format!("bind: {e}")}),
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+    let t0 = std::time::Instant::now();
+    let mut sent = 0;
+    let mut buf = [0u8; 1500];
+    while t0.elapsed() < wait {
+        let mut tid = [0u8; 12];
+        tid.copy_from_slice(&random_hex(6).as_bytes()[..12]);
+        if sock.send_to(&ice_check_request(username, key, &tid), to).is_err() {
+            break;
+        }
+        sent += 1;
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let ty = u16::from_be_bytes([buf[0], buf[1]]);
+            return json!({"reply": true, "from": from.to_string(), "stun_type": format!("0x{ty:04x}"),
+                          "meaning": match ty { 0x0101 => "binding success", 0x0111 => "binding error", _ => "other" },
+                          "bytes": n, "after_ms": t0.elapsed().as_millis() as u64, "sent": sent});
+        }
+    }
+    json!({"reply": false, "sent": sent, "waited_ms": t0.elapsed().as_millis() as u64})
 }
 
 /// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.
@@ -1239,6 +1667,8 @@ pub fn serve(
         seg_streams: Mutex::new(HashMap::new()),
         warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),
+        h3_streams: Mutex::new(HashMap::new()),
+        h3_segs: Mutex::new(HashMap::new()),
         stop: AtomicBool::new(false),
         jobs_done: AtomicU64::new(0),
         started: now_s(),

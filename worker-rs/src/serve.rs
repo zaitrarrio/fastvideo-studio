@@ -909,10 +909,25 @@ fn mirror_segment(state: &Arc<State>, id: &str, seg: &Value, url: &str) -> Resul
         .and_then(|i| i.as_u64())
         .unwrap_or(0);
     let key = format!("segments/{stream}/{index:04}-{id}.mp4");
+    // Segments join on arbitrary audio samples (a click at every join): fade each one's edges.
+    let fade_ms: f64 = std::env::var("STUDIO_SEGMENT_FADE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(20.0);
+    let mut upload = local.clone();
+    let faded = dir.join(format!("{id}-faded.mp4"));
+    if fade_ms > 0.0 {
+        match crate::mux::fade_audio_edges(&local, &faded, fade_ms / 1000.0, None) {
+            Ok(true) => upload = faded.clone(),
+            Ok(false) => {}
+            Err(e) => (state.log)(&format!("serve: segment {id}: {e}: uploading it as it is")),
+        }
+    }
     store
-        .put_file(bucket, &key, &local, Some("video/mp4"))
+        .put_file(bucket, &key, &upload, Some("video/mp4"))
         .map_err(|e| format!("upload: {e}"))?;
     let _ = std::fs::remove_file(&local);
+    let _ = std::fs::remove_file(&faded);
     Ok(json!(store.presign_get(
         bucket,
         &key,

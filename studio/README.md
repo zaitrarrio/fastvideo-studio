@@ -80,6 +80,36 @@ npx wrangler@4 secret put CF_STREAM_API_TOKEN
 npx wrangler@4 deploy
 ```
 
+### Deploying from GitHub (the normal way)
+
+`.github/workflows/studio-deploy.yml` deploys the Worker on every merge to `main` that touches the
+Studio, the catalog or the worker image, and on **Actions > studio-deploy > Run workflow**. A pull
+request runs the Worker's tests and a `wrangler deploy --dry-run`. A deploy points `POD_IMAGE` at the
+worker image of the same commit (it waits for that commit's `worker-image` run when the commit changes
+what the image contains, else it takes the newest image built from `main`), then smoke-tests the live
+catalog, then, when `RUNPOD_API_KEY` is set, rolls the serverless endpoint to the same image
+(`scripts/runpod/endpoint.py image`). The `POD_IMAGE` in `wrangler.toml` is only the fallback for a
+local `wrangler deploy`.
+
+Set up once, in the repository's Settings > Secrets and variables > Actions:
+
+| | name | what |
+|---|---|---|
+| secret | `CLOUDFLARE_API_TOKEN` | an API token that can edit Workers scripts on the account |
+| secret | `CLOUDFLARE_ACCOUNT_ID` | the account id |
+| secret | `RUNPOD_API_KEY` | optional: to roll the endpoint's image |
+| variable | `RUNPOD_ENDPOINT_ID` | optional: that endpoint |
+| variable | `STUDIO_URL` | optional: the Worker's URL for the smoke test |
+
+The jobs run in the `production` environment (Settings > Environments): put the secrets there instead,
+and a required reviewer, to hold a merge until someone approves the deploy. A manual run takes an
+`image_tag` (`sha-abc1234` or a whole reference) to deploy an older or a branch-built image, and can
+deploy only the Worker or only the endpoint.
+
+```sh
+gh workflow run studio-deploy.yml -f image_tag=sha-abc1234 -f deploy_endpoint=false
+```
+
 Secrets survive every deploy. Plain-text variables added in the dashboard
 survive only because `wrangler.toml` sets `keep_vars = true`; without it a
 deploy replaces them with the file's `[vars]`. Put tokens in secrets.

@@ -301,3 +301,33 @@ def test_status_and_health_take_id_or_ledger(ep, monkeypatch, capsys):
     ep.save({"id": "led"})
     ep.main(["endpoint.py", "health"])
     assert [k for k, _ in sent] == [f"GET {ep.REST}/serverless/abc", f"GET {ep.QUEUE}/led/health"]
+
+
+def test_image_rolls_the_endpoint_and_keeps_its_env(ep, monkeypatch, capsys):
+    ep.save({"id": "ep123", "name": "studio"})
+    old, new = "ghcr.io/x/studio:sha-aaa1111", "ghcr.io/x/studio:sha-bbb2222"
+    state = {"image": old, "version": 11, "env": {"STUDIO_IMAGE": old, "FV_R2_BUCKET": "{{ RUNPOD_SECRET_fv_r2_bucket }}", "STUDIO_R2_BUCKET": "fastvideo-studio"}}
+    sent = []
+
+    def urlopen(req, timeout=None):
+        key = f"{req.get_method()} {req.full_url}"
+        body = json.loads(req.data) if req.data else None
+        sent.append((key, body))
+        if req.get_method() == "PATCH":
+            state.update(body)
+            state["version"] += 1
+        return io.BytesIO(json.dumps(state).encode())
+
+    monkeypatch.setattr(ep.urllib.request, "urlopen", urlopen)
+    ep.main(["endpoint.py", "image", new])
+    patch = [b for k, b in sent if k.startswith("PATCH")]
+    assert len(patch) == 1
+    assert patch[0]["image"] == new
+    assert patch[0]["env"] == {"STUDIO_IMAGE": new, "FV_R2_BUCKET": "{{ RUNPOD_SECRET_fv_r2_bucket }}", "STUDIO_R2_BUCKET": "fastvideo-studio"}
+    assert set(patch[0]) == {"image", "env"}, "nothing but the image and the env is sent"
+    assert "now runs" in capsys.readouterr().out
+    # the second call has nothing to do
+    sent.clear()
+    ep.main(["endpoint.py", "image", new])
+    assert not [k for k, _ in sent if k.startswith("PATCH")]
+    assert "already runs" in capsys.readouterr().out

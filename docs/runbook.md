@@ -110,3 +110,10 @@ python3 scripts/runpod/endpoint.py down --yes
 ```
 
 Outputs in R2 expire by URL only; prune `jobs/` with a lifecycle rule.
+
+
+## Deploys
+
+The Worker and the endpoint's image are deployed by `.github/workflows/studio-deploy.yml` on a merge
+to `main` and on a manual run; `studio/README.md` has the secrets and the manual command. Nothing
+here is deployed from a laptop any more.

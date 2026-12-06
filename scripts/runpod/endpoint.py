@@ -19,6 +19,7 @@ is sent.
     python3 scripts/runpod/endpoint.py cancel <job id>
     python3 scripts/runpod/endpoint.py smoke                      # op info + one 480p draft per engine, timed
     python3 scripts/runpod/endpoint.py backstop 90                # `down --yes` after 90 minutes (detached)
+    python3 scripts/runpod/endpoint.py image ghcr.io/…/fastvideo-studio-worker:sha-…   # roll the endpoint to an image
     python3 scripts/runpod/endpoint.py down --yes
 
 `up` flags (and their env defaults): --name (studio) --image (STUDIO_IMAGE)
@@ -359,6 +360,26 @@ def cmd_down(a: argparse.Namespace) -> None:
     print("down")
 
 
+def cmd_image(a: argparse.Namespace) -> None:
+    """Point the endpoint at another worker image: `image` and `STUDIO_IMAGE` change, every other
+    variable (the `{{ RUNPOD_SECRET_* }}` references included) is sent back as it is, because a PATCH
+    replaces the env map."""
+    eid = endpoint_id(a.id)
+    cur = call("GET", f"{REST}/serverless/{eid}")
+    assert isinstance(cur, dict)
+    env = dict(cur.get("env") or {})
+    env["STUDIO_IMAGE"] = a.image
+    if cur.get("image") == a.image and cur.get("env", {}).get("STUDIO_IMAGE") == a.image:
+        print(f"{eid} already runs {a.image}")
+        return
+    call("PATCH", f"{REST}/serverless/{eid}", {"image": a.image, "env": env})
+    new = call("GET", f"{REST}/serverless/{eid}")
+    assert isinstance(new, dict)
+    if new.get("image") != a.image:
+        sys.exit(f"{eid} reports image {new.get('image')!r} after the PATCH")
+    print(f"{eid} now runs {a.image} (version {new.get('version')})")
+
+
 def cmd_status(a: argparse.Namespace) -> None:
     print(json.dumps(call("GET", f"{REST}/serverless/{endpoint_id(a.id)}"), indent=1))
 
@@ -514,6 +535,10 @@ def parser() -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=h)
         p.add_argument("--id", default=None, help="endpoint id (default STUDIO_ENDPOINT_ID or the ledger)")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("image", help="roll the endpoint to a worker image, keeping its env")
+    p.add_argument("image")
+    p.add_argument("--id", default=None)
+    p.set_defaults(fn=cmd_image)
     p = sub.add_parser("down", help="delete the endpoint")
     p.add_argument("--id", default=None)
     p.add_argument("--yes", action="store_true", help="confirm the delete")

@@ -21,7 +21,12 @@
 #
 #   docker build -f worker/Dockerfile --build-arg H3_REF=<sha> --build-arg FASTWAN_REF=<sha> -t fastvideo-studio-worker .
 
-ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve@sha256:aa2a46574879f51544bad5da6d34cf643835d25e1cc6b09417907581ac3fc699
+# fastvideo-rs's CUDA serve image, pinned to the build of main that has the WHIP candidate-order fix
+# (fastvideo-rs#279, 31a13da): with the older base (fv-serve 0.1.87, 2026-10-29) a live stream to Cloudflare Stream
+# never leaves `connecting`. A tag, not a digest: the package is private and the digest could not be read when this
+# was pinned; replace it with `@sha256:...` of this tag's manifest when you have one (`docker buildx imagetools
+# inspect`). A tag only moves if somebody re-pushes it, and `cuda-sha-<sha>` is per commit.
+ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve:cuda-sha-31a13da
 ARG BUILDER_IMAGE=ubuntu:22.04
 ARG RUST_VERSION=1.97.0
 

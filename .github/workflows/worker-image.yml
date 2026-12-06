@@ -1,7 +1,7 @@
 # Builds and pushes ghcr.io/zaitrarrio/fastvideo-studio-worker (worker/Dockerfile):
 # `h3` (h3-rs) and `fastwan` (fastwan-rs) built at pinned commits on top of
-# ghcr.io/zaitrarrio/fastvideo-rs-serve (the Dockerfile pins :cuda-latest's
-# amd64 digest; :cuda-stable does not exist until fastvideo-rs promotes a
+# ghcr.io/zaitrarrio/fastvideo-rs-serve (the Dockerfile pins a per-commit tag,
+# cuda-sha-<sha>; :cuda-stable does not exist until fastvideo-rs promotes a
 # release). Tags: sha-<sha> and
 # latest on main. Secrets: GITHUB_TOKEN pushes to ghcr; REPO_READ_TOKEN (a
 # read token for the three repositories when they are private) is passed to
@@ -27,7 +27,7 @@ on:
         required: false
         default: ""
       fv_serve_image:
-        description: "base image (default: the Dockerfile's digest pin of fastvideo-rs-serve:cuda-latest)"
+        description: "base image (default: the Dockerfile's pin, fastvideo-rs-serve:cuda-sha-31a13da)"
         required: false
         default: ""
       push:

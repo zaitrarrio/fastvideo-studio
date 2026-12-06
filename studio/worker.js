@@ -90,6 +90,7 @@ async function handleApi(request, env, url) {
     if (method === "GET") return storyList(env);
     return methodNotAllowed("GET, POST");
   }
+  if (path === "/api/story/snapshots") return method === "GET" ? storySnapshots(env) : methodNotAllowed("GET");
   const story = path.match(/^\/api\/story\/([A-Za-z0-9_-]{1,64})(?:\/(events|directions|ack))?$/);
   if (story) {
     const [, id, sub] = story;
@@ -522,6 +523,12 @@ async function segmentStreamClose(id, env) {
 async function storyOpen(request, env) {
   const body = await readJson(request);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  // A saved story goes on: the same world, cast and ledger, rendered from text (the pod keeps the snapshot in the bucket).
+  if (body.resume !== undefined) {
+    if (typeof body.resume !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.resume)) throw new HttpError(400, "resume: a story id");
+    const rec = await podRequired(env);
+    return json(await pod(env, rec, "/story", { method: "POST", body: { resume: body.resume }, timeoutMs: 60_000 }), 201);
+  }
   const w = body.world;
   if (!w || typeof w !== "object" || typeof w.premise !== "string" || !w.premise.trim()) throw new HttpError(400, "world.premise is required");
   if (w.premise.length > 50_000) throw new HttpError(400, "world.premise is over 50,000 characters");
@@ -533,6 +540,11 @@ async function storyOpen(request, env) {
   // The story's thread loads the model itself (no request waits on it), but a cold fastvideo-rs model is staged first like a segment session.
   if (model.engine === "fastvideo") await podWarm(env, rec, model.id, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
+}
+
+async function storySnapshots(env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/story/snapshots", { timeoutMs: 60_000 }));
 }
 
 async function storyList(env) {

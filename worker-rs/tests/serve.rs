@@ -851,4 +851,27 @@ fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_cl
     }
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["segment_streams"], json!([]), "{h}");
+
+    // The story is in the bucket as a snapshot, and a new one resumes from it: the same world, rendering
+    // from text, its ledger numbered on.
+    let t2 = Instant::now();
+    let snaps = loop {
+        let (code, l) = pod.call("GET", "/story/snapshots", None, true);
+        assert_eq!(code, 200, "{l}");
+        if l["snapshots"].as_array().map(|a| a.iter().any(|s| s["id"] == json!(id) && s["state"] == "ended")).unwrap_or(false) {
+            break l;
+        }
+        assert!(t2.elapsed() < Duration::from_secs(20), "no final snapshot: {l}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(snaps["snapshots"][0]["model"], "sfwan21-1.3b");
+    assert_eq!(snaps["snapshots"][0]["segments"], 3);
+    let (code, e) = pod.call("POST", "/story", Some(json!({"resume": "story_nope"})), true);
+    assert_eq!(code, 404, "{e}");
+    let (code, r) = pod.call("POST", "/story", Some(json!({"resume": id})), true);
+    assert_eq!(code, 201, "{r}");
+    assert_eq!(r["resumedFrom"], json!(id));
+    assert_eq!(r["generation"]["continuity"], "native");
+    assert_eq!(r["world"]["style"], "35mm film");
+    pod.call("DELETE", &format!("/story/{}", r["id"].as_str().unwrap()), None, true);
 }

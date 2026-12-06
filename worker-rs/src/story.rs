@@ -59,7 +59,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StoryConfig {
     pub model: String,
     pub continuity: Continuity,
@@ -123,7 +123,7 @@ impl StoryConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SegStatus {
     Planned,
@@ -133,7 +133,7 @@ pub enum SegStatus {
     Failed,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StorySegment {
     pub index: usize,
     pub direction_id: Option<String>,
@@ -227,6 +227,11 @@ pub struct Story {
     script_pos: usize,
     blocklist: Vec<String>,
     paused_noted: bool,
+    /// Segments planned by the story this one resumes: the ledger's numbering goes on from here.
+    pub index_offset: usize,
+    pub resumed_from: Option<String>,
+    /// The last event sequence a snapshot was written for.
+    pub saved_seq: u64,
 }
 
 /// Everything the engine needs to ask the LLM without holding its lock.
@@ -265,6 +270,9 @@ impl Story {
             script_pos: 0,
             blocklist,
             paused_noted: false,
+            index_offset: 0,
+            resumed_from: None,
+            saved_seq: 0,
         };
         s.emit(now_ms, "stream.started", json!({"model": s.cfg.model, "continuity": s.cfg.continuity,
             "lookahead": s.cfg.lookahead, "mode": if s.cfg.script.is_some() {"script"} else {"director"}}));
@@ -617,7 +625,7 @@ impl Story {
                 .or(Some(self.runner.world.premise.clone())),
             _ => None,
         };
-        let ticket = self.runner.begin(index, direction);
+        let ticket = self.runner.begin(self.index_offset + index, direction);
         Some(Expand {
             ticket,
             merged,
@@ -662,7 +670,7 @@ impl Story {
                 Some("no answer".into()),
             ),
         };
-        let index = e.ticket.index;
+        let index = e.ticket.index - self.index_offset;
         if let Some(m) = &e.merged {
             if self.cfg.script.is_none() {
                 self.emit(now_ms, "direction.accepted", json!({"directionId": m.id, "segmentIndex": index, "votes": m.votes, "folded": m.source_ids}));
@@ -721,6 +729,56 @@ impl Story {
         }
     }
 
+    /// What a resumed story needs (and a history to read): saved to R2 as the stream goes on.
+    pub fn snapshot(&self, now_ms: u64) -> Value {
+        json!({
+            "version": 1, "id": self.id, "title": self.title, "saved_ms": now_ms,
+            "cfg": self.cfg, "world": self.runner.world, "entities": self.runner.registry.values(),
+            "ledger": self.runner.ledger, "digest": self.runner.digest, "segments": self.segments,
+            "state": self.state, "next_direction": self.next_direction, "script_pos": self.script_pos,
+            "planned": self.index_offset + self.segments.len(),
+        })
+    }
+
+    /// A story that goes on from a snapshot: the same world, the cast as it had grown and the ledger.
+    /// The segments start afresh (from text: the last frame of the old ones is gone with the pod), so a
+    /// resumed story is numbered from 0 again and its ledger from where the old one stopped.
+    pub fn restore(
+        snap: &Value,
+        id: &str,
+        sr: ShowrunnerConfig,
+        blocklist: Vec<String>,
+        now_ms: u64,
+    ) -> Result<Story, String> {
+        let bad = |what: &str| format!("the snapshot has no usable {what}");
+        let world: World =
+            serde_json::from_value(snap["world"].clone()).map_err(|_| bad("world"))?;
+        let cfg: StoryConfig =
+            serde_json::from_value(snap["cfg"].clone()).map_err(|_| bad("generation settings"))?;
+        let mut s = Story::new(
+            id,
+            snap["title"].as_str().map(str::to_string),
+            cfg,
+            world,
+            sr,
+            blocklist,
+            now_ms,
+        );
+        let entities: Vec<crate::director::Entity> =
+            serde_json::from_value(snap["entities"].clone()).unwrap_or_default();
+        for e in entities {
+            s.runner.registry.set(e);
+        }
+        s.runner.ledger = serde_json::from_value(snap["ledger"].clone()).unwrap_or_default();
+        s.runner.digest = snap["digest"].as_str().map(str::to_string);
+        s.index_offset = snap["planned"].as_u64().unwrap_or(0) as usize;
+        s.script_pos = snap["script_pos"].as_u64().unwrap_or(0) as usize;
+        s.next_direction = snap["next_direction"].as_u64().unwrap_or(0);
+        s.resumed_from = snap["id"].as_str().map(str::to_string);
+        s.emit(now_ms, "stream.resumed_from", json!({"story": s.resumed_from, "ledger": s.runner.ledger.len(), "cast": s.runner.registry.len()}));
+        Ok(s)
+    }
+
     /// The stream as the API shows it.
     pub fn view(&self) -> Value {
         json!({
@@ -734,6 +792,7 @@ impl Story {
             "world": {"style": self.runner.world.style, "entities": self.runner.registry.values()},
             "segments": self.segments, "queued": self.queue.len(), "watched": self.watched,
             "ready": self.ready(), "lastEvent": self.seq, "startedMs": self.started_ms,
+            "resumedFrom": self.resumed_from,
         })
     }
 }
@@ -1111,8 +1170,13 @@ mod tests {
     }
 
     #[test]
-    fn a_native_backend_takes_segments_ahead_asks_for_a_recache_on_a_direction_and_resets_on_a_cut() {
-        let e = Arc::new(Echo { calls: Mutex::new(vec![]), fail: false, cut_on: Some(2) });
+    fn a_native_backend_takes_segments_ahead_asks_for_a_recache_on_a_direction_and_resets_on_a_cut()
+    {
+        let e = Arc::new(Echo {
+            calls: Mutex::new(vec![]),
+            fail: false,
+            cut_on: Some(2),
+        });
         let chat: Arc<dyn Chat> = e;
         let mut cfg = StoryConfig::new("sfwan21-1.3b");
         cfg.continuity = Continuity::Native;
@@ -1120,17 +1184,29 @@ mod tests {
         cfg.buffer_segments = 8;
         let mut s = story(cfg);
         s.steer("the storm breaks", Channel::Api, None, 0).unwrap();
-        let mut r = Fake { takes: 5, fail: vec![1], ..Default::default() };
+        let mut r = Fake {
+            takes: 5,
+            fail: vec![1],
+            ..Default::default()
+        };
         for t in 1..=5 {
             s.tick(&mut r, &chat, t * 1000);
         }
         // Not serial: three are in flight before the first has finished.
-        assert!(r.submitted.len() >= 3 && s.ready() == 0, "{:?}", r.submitted);
+        assert!(
+            r.submitted.len() >= 3 && s.ready() == 0,
+            "{:?}",
+            r.submitted
+        );
         for t in 6..=8 {
             s.tick(&mut r, &chat, t * 1000);
         }
         let resets: Vec<(usize, bool)> = r.submitted.iter().map(|(i, rs, _)| (*i, *rs)).collect();
-        assert_eq!(resets[..3], [(0, true), (1, false), (2, true)], "first and the cut reset: {resets:?}");
+        assert_eq!(
+            resets[..3],
+            [(0, true), (1, false), (2, true)],
+            "first and the cut reset: {resets:?}"
+        );
         assert_eq!(r.recached, vec![0], "the direction went into segment 0");
         // A failed segment does not break a native stream: the next is not re-anchored.
         for t in 9..=30 {
@@ -1138,7 +1214,12 @@ mod tests {
         }
         assert_eq!(s.segments[1].status, SegStatus::Failed);
         assert!(!kinds(&s).contains(&"continuity.reanchor".to_string()));
-        assert!(r.submitted.iter().find(|(i, ..)| *i == 3).map(|x| !x.1).unwrap_or(false));
+        assert!(r
+            .submitted
+            .iter()
+            .find(|(i, ..)| *i == 3)
+            .map(|x| !x.1)
+            .unwrap_or(false));
     }
 
     #[test]
@@ -1185,6 +1266,67 @@ mod tests {
         assert!(e.calls.lock().unwrap()[0]
             .starts_with("WORLD BIBLE:\nSERIES BIBLE: Mara keeps the light."));
         assert!(kinds(&s).contains(&"world.digested".to_string()));
+    }
+
+    #[test]
+    fn a_snapshot_resumes_the_world_the_grown_cast_and_the_ledger_but_renders_from_text() {
+        let (_, chat) = echo();
+        let mut s = story(StoryConfig::new("h3-plug4"));
+        s.steer("a ship appears", Channel::Api, None, 0).unwrap();
+        let mut r = Fake::default();
+        for t in 1..=6 {
+            s.tick(&mut r, &chat, t * 1000);
+        }
+        s.runner.registry.set(crate::director::Entity {
+            id: "ship".into(),
+            kind: crate::director::EntityKind::Prop,
+            name: "The ship".into(),
+            descriptor: "a rusted trawler".into(),
+        });
+        let planned = s.segments.len();
+        assert!(planned >= 2 && !s.runner.ledger.is_empty());
+        let snap = s.snapshot(9000);
+        // It survives JSON (R2) and a new story picks up from it.
+        let snap: Value = serde_json::from_str(&snap.to_string()).unwrap();
+        let sr = ShowrunnerConfig {
+            hedge: false,
+            ..Default::default()
+        };
+        let mut n = Story::restore(&snap, "s2", sr, vec![], 20_000).unwrap();
+        assert_eq!(n.resumed_from.as_deref(), Some("s1"));
+        assert!(
+            n.segments.is_empty() && n.runner.registry.has("ship") && n.runner.registry.len() == 3
+        );
+        assert_eq!(n.runner.ledger.len(), s.runner.ledger.len());
+        assert_eq!(n.cfg.model, "h3-plug4");
+        // New segments are local 0, 1, ... and the ledger's numbering goes on; the first renders from text.
+        let (e, chat2) = echo();
+        let mut r2 = Fake::default();
+        for t in 1..=3 {
+            n.tick(&mut r2, &chat2, 20_000 + t * 1000);
+        }
+        assert_eq!(n.segments[0].index, 0);
+        assert_eq!((r2.submitted[0].0, r2.submitted[0].1), (0, true));
+        let msg = e.calls.lock().unwrap()[0].clone();
+        assert!(
+            msg.contains("- ship (prop, \"The ship\")")
+                && msg.contains(&format!("[{}]", planned - 1)),
+            "{msg}"
+        );
+        assert_eq!(
+            n.runner.ledger[s.runner.ledger.len()].index,
+            planned,
+            "numbered on from the old story"
+        );
+        assert_eq!(n.view()["resumedFrom"], "s1");
+        assert!(Story::restore(
+            &json!({"world": 5}),
+            "x",
+            ShowrunnerConfig::default(),
+            vec![],
+            0
+        )
+        .is_err());
     }
 
     #[test]

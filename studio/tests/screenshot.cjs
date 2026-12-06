@@ -105,6 +105,7 @@ function storyRoute(req, res, url, body, origin, send) {
     stories.set(st.id, st); st.events.push({ seq: 1, at_ms: 0, type: "stream.started", data: {} });
     return send(res, 201, storyView(st, Date.now()));
   }
+  if (parts[0] === "snapshots" && req.method === "GET") return send(res, 200, { snapshots: [{ id: "story_old1", title: "Harbor Lights", model: "h3-plug4", segments: 7, saved_ms: Date.now() - 3600_000, state: "ended" }] });
   const st = stories.get(parts[0]);
   if (!st) return send(res, 404, { error: "the pod answered 404 on /story: no such story stream on this pod" });
   if (parts.length === 1 && req.method === "GET") return send(res, 200, storyView(st, Date.now()));
@@ -299,6 +300,10 @@ async function storyFlow(browser, base) {
   console.log(`  story panel: start button "${start}"`);
   // Bad input is refused on the page, before the Worker.
   await page.click("#story-start");
+  await page.waitForFunction(() => !document.getElementById("story-resume-row").hidden, null, { timeout: 5000 });
+  const opts = await page.$$eval("#story-resume option", (o) => o.map((x) => x.textContent));
+  if (opts.length !== 2 || !/Harbor Lights · h3-plug4 · 7 segments/.test(opts[1])) throw new Error(`resume list: ${opts}`);
+  console.log(`  resume list: ${opts[1].slice(0, 60)}`);
   const e1 = await page.$eval("#story-err", (e) => e.textContent);
   if (!/premise/i.test(e1)) throw new Error(`no premise error: ${e1}`);
   await page.fill("#story-premise", "Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port.");

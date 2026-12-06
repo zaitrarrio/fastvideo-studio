@@ -52,6 +52,7 @@ export const getSegment = (id) => call(`/api/segments/${encodeURIComponent(id)}`
 export const closeSegmentStream = (id) => call(`/api/segments/streams/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
 
 export const openStory = (body) => call("/api/story", { method: "POST", body, signal: AbortSignal.timeout(70_000) });
+export const getStorySnapshots = () => call("/api/story/snapshots", { signal: AbortSignal.timeout(70_000) });
 export const getStory = (id) => call(`/api/story/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(40_000) });
 export const getStoryEvents = (id, since) => call(`/api/story/${encodeURIComponent(id)}/events?since=${since | 0}`, { signal: AbortSignal.timeout(40_000) });
 export const steerStory = (id, text) => call(`/api/story/${encodeURIComponent(id)}/directions`, { method: "POST", body: { text, channel: "api" }, signal: AbortSignal.timeout(40_000) });

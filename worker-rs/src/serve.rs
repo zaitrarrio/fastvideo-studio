@@ -1222,6 +1222,41 @@ impl crate::story::Renderer for PodH3Renderer {
     }
 }
 
+/// Snapshots of the stories go to the bucket (`story-snapshots/<id>.json`) as they change, so a story can
+/// be resumed on another pod: the world, the cast as it grew, the ledger, the segments planned.
+const SNAPSHOT_PREFIX: &str = "story-snapshots/";
+
+fn save_snapshot(state: &Arc<State>, id: &str, snap: &Value) {
+    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+        return;
+    };
+    let dir = state.worker.cfg.jobs_dir.join("stories");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join(format!("{id}.json"));
+    if std::fs::write(&path, snap.to_string()).is_err() {
+        return;
+    }
+    if let Err(e) = store.put_file(bucket, &format!("{SNAPSHOT_PREFIX}{id}.json"), &path, Some("application/json")) {
+        (state.log)(&format!("serve: story {id}: snapshot not saved: {e}"));
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+fn load_snapshot(state: &Arc<State>, id: &str) -> Result<Value, String> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || id.is_empty() {
+        return Err("resume: a story id".into());
+    }
+    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+        return Err("no object store on this pod: snapshots are not kept".into());
+    };
+    let bytes = store
+        .get_bytes(bucket, &format!("{SNAPSHOT_PREFIX}{id}.json"))
+        .map_err(|_| format!("no snapshot of story {id}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("the snapshot of {id} is unreadable: {e}"))
+}
+
 /// Six characters a person can type from a phone: no 0, 1, I, O.
 fn story_code() -> String {
     const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -1363,6 +1398,18 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
             g.poll_and_submit(renderer.as_mut(), now);
             g.begin_expand(now).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
         };
+        let snap = {
+            let mut g = story.lock().unwrap();
+            if g.last_seq() != g.saved_seq {
+                g.saved_seq = g.last_seq();
+                Some(g.snapshot(now))
+            } else {
+                None
+            }
+        };
+        if let Some(snap) = snap {
+            save_snapshot(&state, &id, &snap);
+        }
         if let Some((e, hedge, timeout)) = expand {
             let t0 = story_ms();
             let answer = if e.raw.is_some() {
@@ -1386,6 +1433,12 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         }
         std::thread::sleep(Duration::from_millis(800));
     }
+    let last = {
+        let mut g = story.lock().unwrap();
+        g.saved_seq = g.last_seq();
+        g.snapshot(story_ms())
+    };
+    save_snapshot(&state, &id, &last);
     story_close_session(&state, &id);
     (state.log)(&format!("serve: story {id} ended"));
 }
@@ -1430,6 +1483,56 @@ fn story_generation(g: &Value, model: &str, engine: &str) -> Result<crate::story
     Ok(c)
 }
 
+/// `POST /story {resume: id}`: a new story from a snapshot, its world, cast and ledger, rendering from text.
+fn story_resume(state: &Arc<State>, req: Request, from: &str) {
+    use crate::director::{Layout, ShowrunnerConfig};
+    let snap = match load_snapshot(state, from) {
+        Ok(s) => s,
+        Err(e) => return reply(req, 404, &json!({"error": e})),
+    };
+    let model_id = snap["cfg"]["model"].as_str().unwrap_or("").to_string();
+    let model = state
+        .worker
+        .catalog
+        .model("h3", &model_id)
+        .cloned()
+        .filter(crate::h3seg::chains)
+        .or_else(|| state.worker.catalog.model("fastvideo", &model_id).cloned());
+    let Some(model) = model else {
+        return reply(req, 400, &json!({"error": format!("the snapshot's model {model_id:?} is not in this catalog")}));
+    };
+    if state.stories.lock().unwrap().len() >= 4 {
+        return reply(req, 409, &json!({"error": "this pod runs four story streams already"}));
+    }
+    let id = format!("story_{}", random_hex(6));
+    let sr = ShowrunnerConfig {
+        memory: 12,
+        max_prompt_chars: crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family))),
+        layout: Layout::for_family(&model.family),
+        hedge: false,
+        timeout: story_llm_timeout(),
+        ..ShowrunnerConfig::default()
+    };
+    let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
+    let mut st = match crate::story::Story::restore(&snap, &id, sr, block, story_ms()) {
+        Ok(s) => s,
+        Err(e) => return reply(req, 400, &json!({"error": e})),
+    };
+    st.code = story_code();
+    let story = Arc::new(Mutex::new(st));
+    state.stories.lock().unwrap().insert(id.clone(), story.clone());
+    let v = story.lock().unwrap().view();
+    let st = state.clone();
+    std::thread::spawn(move || story_loop(st, story, model));
+    reply(req, 201, &v)
+}
+
+fn story_llm_timeout() -> Duration {
+    Duration::from_secs(
+        std::env::var("STUDIO_STORY_LLM_TIMEOUT_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(120).clamp(10, 600),
+    )
+}
+
 /// `POST /story`, `GET /story[/{id}[/events]]`, `POST /story/{id}/directions | ack`, `DELETE /story/{id}`.
 fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str, url: &str) {
     use crate::director::{Layout, ShowrunnerConfig, World};
@@ -1444,6 +1547,9 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
+            if let Some(from) = body.get("resume").and_then(|r| r.as_str()) {
+                return story_resume(state, req, from);
+            }
             let world: World = match serde_json::from_value(body.get("world").cloned().unwrap_or(Value::Null)) {
                 Ok(w) => w,
                 Err(e) => return reply(req, 400, &json!({"error": format!("world: {e}")})),
@@ -1495,9 +1601,7 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 // load and 30 s timed out under a render (2026-12-06, RTX PRO 6000: segments 2 and 3 of
                 // the first story fell back). fastvideo-rs's local-sidecar defaults: no hedge, a long timeout.
                 hedge: false,
-                timeout: Duration::from_secs(
-                    std::env::var("STUDIO_STORY_LLM_TIMEOUT_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(120).clamp(10, 600),
-                ),
+                timeout: story_llm_timeout(),
                 ..ShowrunnerConfig::default()
             };
             let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
@@ -1523,6 +1627,22 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 })
                 .collect();
             reply(req, 200, &json!({"streams": list}))
+        }
+        (Method::Get, ["snapshots"]) => {
+            // The stories this pod (or an earlier one) saved: ids, titles, how far they got.
+            let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+                return reply(req, 200, &json!({"snapshots": []}));
+            };
+            let mut out = Vec::new();
+            for (key, _) in store.list_keys(bucket, SNAPSHOT_PREFIX).unwrap_or_default().into_iter().take(40) {
+                let Some(id) = key.strip_prefix(SNAPSHOT_PREFIX).and_then(|k| k.strip_suffix(".json")) else { continue };
+                if let Ok(v) = load_snapshot(state, id) {
+                    out.push(json!({"id": id, "title": v["title"], "model": v["cfg"]["model"], "segments": v["planned"],
+                                    "saved_ms": v["saved_ms"], "state": v["state"]}));
+                }
+            }
+            out.sort_by_key(|v| std::cmp::Reverse(v["saved_ms"].as_u64().unwrap_or(0)));
+            reply(req, 200, &json!({"snapshots": out}))
         }
         (Method::Get, [id]) => match story_of(id) {
             Some(s) => {

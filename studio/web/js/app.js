@@ -241,6 +241,7 @@ function renderStory() {
   $("story-summary").textContent = v ? `${v.model} · ${v.generation?.continuity}` : "";
   $("story-form").hidden = !!g;
   $("story-live").hidden = !g;
+  if (!g && podReady() && !S.locked) loadSnapshots();
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
   $("story-start").textContent = S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
@@ -257,9 +258,22 @@ function storyFormState() {
     resolution: $("story-res").value, aspect: $("story-aspect").value, seed: $("seed").value,
   };
 }
+// The stories the pod's bucket holds: a saved one can be resumed.
+async function loadSnapshots() {
+  if (S.snapsAt && Date.now() - S.snapsAt < 30_000) return;
+  S.snapsAt = Date.now();
+  try {
+    const { snapshots } = await api.getStorySnapshots();
+    const sel = $("story-resume"), keep = sel.value;
+    sel.innerHTML = `<option value="">A new story</option>` + snapshots.map((x) => `<option value="${esc(x.id)}">${esc(x.title || x.id)} · ${esc(x.model)} · ${x.segments} segments · ${esc(new Date(x.saved_ms).toLocaleString())}</option>`).join("");
+    sel.value = [...sel.options].some((o) => o.value === keep) ? keep : "";
+    $("story-resume-row").hidden = !snapshots.length;
+  } catch { /* the list is optional */ }
+}
 async function startStory() {
   if (S.storyBusy || !podReady() || !storyModelOk()) return;
-  const body = storyBody(storyFormState());
+  const resume = $("story-resume").value;
+  const body = resume ? { resume } : storyBody(storyFormState());
   if (body.error) { showStoryError(body.error); return; }
   showStoryError("");
   S.storyBusy = true; renderStory(); updateGo();

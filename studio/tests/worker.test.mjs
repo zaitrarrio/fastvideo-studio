@@ -631,12 +631,19 @@ describe("segments on the pod", () => {
         "/story/story_ab12/ack": (c) => { seen.push(`ack ${c.body.watched}`); return { watched: c.body.watched, state: "running" }; },
         "/story/story_ab12/events": () => { seen.push("events"); return { events: [], last: 3 }; },
         "/story/story_ab12": (c) => { seen.push(`${c.method} /story/story_ab12`); return { id: "story_ab12", state: c.method === "DELETE" ? "stopped" : "running", segments: [] }; },
+        "/story/snapshots": () => { seen.push("GET /story/snapshots"); return { snapshots: [] }; },
         "/story": (c) => { seen.push(`${c.method} /story`); return c.method === "POST" ? new Response(JSON.stringify({ id: "story_ab12", state: "running" }), { status: 201, headers: { "Content-Type": "application/json" } }) : { streams: [] }; },
       },
     });
     globalThis.fetch = world2;
     let r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
     assert.equal(r.status, 201);
+    // A saved story: listed, resumed by id (no world needed), a bad id refused.
+    assert.equal((await worker.fetch(req("/api/story/snapshots"), e)).status, 200);
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: { resume: "story_ab12" } }), e)).status, 201);
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: { resume: "../x" } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/snapshots", { method: "DELETE" }), e)).status, 405);
+    assert.deepEqual(seen.splice(1), ["GET /story/snapshots", "POST /story"]);
     assert.equal(world2.calls.at(-1).auth, "Bearer podtok");
     assert.equal((await (await worker.fetch(req("/api/story"), e)).json()).streams.length, 0);
     assert.equal((await (await worker.fetch(req("/api/story/story_ab12"), e)).json()).state, "running");

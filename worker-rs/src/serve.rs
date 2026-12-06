@@ -1544,13 +1544,18 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
     reply(req, 201, &v)
 }
 
-/// The longest segment prompt: the family's budget, and never over what a job accepts (`PROMPT_MAX_CHARS`):
+/// The longest segment prompt: the family's budget, and never over what the renderer accepts:
 /// H3's budget is 3 200 characters and the first re-run of a story on a pod failed every render with
 /// "prompt is over 2000 characters (validate)".
+/// fv-serve's `/v1/segments` takes a prompt of at most this many characters.
+const FV_SEGMENT_PROMPT_MAX_CHARS: usize = 800;
+
 fn story_prompt_limit(model: &crate::catalog::Model) -> usize {
     let family = crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family)));
-    // fv-serve's own validation takes the family's budget; a job (the h3 engine) stops at PROMPT_MAX_CHARS.
-    if model.engine == "h3" { family.min(crate::catalog::PROMPT_MAX_CHARS) } else { family }
+    // A job (the h3 engine) stops at PROMPT_MAX_CHARS; fv-serve's segment API at 800 (fastvideo-rs's fast-h3
+    // contract: `rules::fast_h3::PROMPT_MAX_CHARS`; the first story on LTX failed every render with
+    // "the prompt is longer than 800 characters").
+    if model.engine == "h3" { family.min(crate::catalog::PROMPT_MAX_CHARS) } else { family.min(FV_SEGMENT_PROMPT_MAX_CHARS) }
 }
 
 fn story_llm_timeout() -> Duration {

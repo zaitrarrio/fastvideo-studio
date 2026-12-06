@@ -820,7 +820,8 @@ fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_cl
     env.insert("STUDIO_FV_FAKE".into(), "1".into());
     env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
     let pod = Pod::start(env);
-    let world = json!({"premise": "A harbour at night.", "style": "35mm film", "entities": []});
+    // A long premise and no prompt model: the fallback prompt is the premise cut to what fv-serve takes (800).
+    let world = json!({"premise": "A harbour at night, the rain on the stones. ".repeat(60), "style": "35mm film", "entities": []});
 
     // The continuity follows the engine: native for a fastvideo-rs model.
     let (code, e) = pod.call("POST", "/story", Some(json!({"world": world, "generation": {"model": "sfwan21-1.3b", "continuity": "last_frame"}})), true);
@@ -851,6 +852,7 @@ fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_cl
     let sent: Vec<Value> = fake.state.lock().unwrap().requests.clone();
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert!(sent.iter().all(|r| r["stream_id"] == json!(id)));
+    assert!(sent.iter().all(|r| r["prompt"].as_str().unwrap().chars().count() <= 800), "fv-serve takes 800 characters: {:?}", sent.iter().map(|r| r["prompt"].as_str().unwrap().len()).collect::<Vec<_>>());
     assert_eq!(sent[0]["reset"], true);
     assert_eq!(sent[1]["reset"], false);
     // The direction (it raced the first plan) went into one segment, and only that one asked for a recache.

@@ -58,6 +58,8 @@ async function handleApi(request, env, url) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: noStore() });
   if (path === "/api/catalog") return method === "GET" ? json(catalog) : methodNotAllowed("GET");
+  // A crowd channel is authenticated by its provider's signature, not the studio token.
+  if (path === "/api/channels/twilio") return method === "POST" ? twilioWebhook(request, env, url) : methodNotAllowed("POST");
   requireToken(request, env);
   if (method === "POST") requireSameOrigin(request, url);
 
@@ -562,6 +564,81 @@ async function storyPost(id, sub, request, env) {
 async function storyStop(id, env) {
   const rec = await podRequired(env);
   return json(await pod(env, rec, `/story/${id}`, { method: "DELETE", timeoutMs: 60_000 }));
+}
+
+// ---- crowd steering: Twilio SMS and WhatsApp (docs/story-streams.md) ---------------------------
+// Point a Twilio number's (or WhatsApp sender's) messaging webhook at POST /api/channels/twilio and set
+// TWILIO_AUTH_TOKEN; the route does not exist without it. Grammar (unreel-cloudflare's): `JOIN K7QX2M`
+// binds the sender to the story with that code, after which any text steers it; `K7QX2M: the storm
+// breaks` steers once; `LEAVE` unbinds. STORY_ALLOWED_SENDERS (comma separated, Twilio's From) limits who may.
+// A sender is stored hashed (R2 studio/story-bindings/<hash>.json) and goes to the pod as that hash.
+const TWILIO_JOIN = /^\s*JOIN\s+([A-Z0-9]{6})\s*$/i;
+const TWILIO_ONCE = /^\s*([A-Z0-9]{6})\s*:\s*([\s\S]+)$/i;
+
+export async function twilioSignatureOk(token, url, params, signature) {
+  const keys = Object.keys(params).sort();
+  const data = url + keys.map((k) => k + params[k]).join("");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)));
+  const want = btoa(String.fromCharCode(...mac));
+  if (want.length !== signature.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ signature.charCodeAt(i);
+  return diff === 0;
+}
+
+async function hashSender(from) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`story-sender:${from}`)));
+  return [...d].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const twiml = (msg) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response><Message>${String(msg).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</Message></Response>`, { status: 200, headers: { "Content-Type": "text/xml; charset=utf-8", "Cache-Control": "no-store" } });
+
+async function twilioWebhook(request, env, url) {
+  if (!env.TWILIO_AUTH_TOKEN) throw new HttpError(404, "not found");
+  const params = Object.fromEntries((await request.formData()).entries());
+  const base = `${(env.PUBLIC_BASE_URL || url.origin).replace(/\/+$/, "")}${url.pathname}`;
+  if (!(await twilioSignatureOk(env.TWILIO_AUTH_TOKEN, base, params, request.headers.get("x-twilio-signature") || ""))) throw new HttpError(403, "forbidden");
+  const from = String(params.From || "");
+  const allowed = String(env.STORY_ALLOWED_SENDERS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (allowed.length && !allowed.includes(from)) return twiml("This number is not allowed to steer the stream.");
+  const body = String(params.Body || "").trim();
+  const channel = from.startsWith("whatsapp:") ? "whatsapp" : "sms";
+  const who = await hashSender(from);
+  const bindKey = `studio/story-bindings/${who}.json`;
+  if (!env.UPLOADS) throw new HttpError(503, "no UPLOADS bucket is bound to this Worker");
+  const rec = await podRecord(env);
+  const podCall = async (path, init) => pod(env, rec, path, init);
+  if (!rec) return twiml("No stream is running right now.");
+  if (/^\s*LEAVE\s*$/i.test(body)) { await env.UPLOADS.delete(bindKey); return twiml("You left the stream."); }
+  const findByCode = async (code) => (await podCall("/story", { timeoutMs: 30_000 })).streams?.find((s) => String(s.code).toUpperCase() === code.toUpperCase() && !["stopped", "ended"].includes(s.state));
+  const join = body.match(TWILIO_JOIN);
+  if (join) {
+    const st = await findByCode(join[1]);
+    if (!st) return twiml("That code is not a running stream.");
+    await env.UPLOADS.put(bindKey, JSON.stringify({ storyId: st.id, joinedAt: Date.now() }), { httpMetadata: { contentType: "application/json" } });
+    return twiml(`You joined ${st.title || "the stream"}. Text what should happen next; LEAVE to stop.`);
+  }
+  let storyId, text = body;
+  const once = body.match(TWILIO_ONCE);
+  if (once) {
+    const st = await findByCode(once[1]);
+    if (!st) return twiml("That code is not a running stream.");
+    storyId = st.id; text = once[2].trim();
+  } else {
+    const obj = await env.UPLOADS.get(bindKey);
+    if (!obj) return twiml("Text JOIN and the stream's code first.");
+    try { storyId = JSON.parse(await obj.text()).storyId; } catch { storyId = null; }
+    if (!storyId) { await env.UPLOADS.delete(bindKey); return twiml("Text JOIN and the stream's code first."); }
+  }
+  try {
+    await podCall(`/story/${storyId}/directions`, { method: "POST", body: { text, channel, sender: who }, timeoutMs: 30_000 });
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    if (/404/.test(e.message)) { await env.UPLOADS.delete(bindKey); return twiml("That stream has ended."); }
+    return twiml(`Not accepted: ${String(e.message).replace(/^the pod answered \d+ on [^:]+: /, "").slice(0, 160)}`);
+  }
+  return twiml("Got it: the story will turn toward that.");
 }
 
 // ---- uploads ---------------------------------------------------------------

@@ -524,6 +524,62 @@ describe("live streams on the pod", () => {
   });
 });
 
+describe("crowd steering over Twilio", () => {
+  const sign = async (token, url, params) => {
+    const keys = Object.keys(params).sort();
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(url + keys.map((k) => k + params[k]).join(""))))));
+  };
+  const send = async (e, params, { token = "tok", url = "https://studio.example/api/channels/twilio" } = {}) => {
+    const form = new URLSearchParams(params);
+    return worker.fetch(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await sign(token, url, params) }, body: form }), e);
+  };
+  const text = async (r) => (await r.text()).replace(/<[^>]+>/g, "");
+
+  test("the route does not exist without a token, and a wrong signature is refused", async () => {
+    globalThis.fetch = fakeWorld();
+    assert.equal((await send(env({}), { From: "+1555", Body: "hi" })).status, 404);
+    const e = env({ TWILIO_AUTH_TOKEN: "tok" });
+    assert.equal((await send(e, { From: "+1555", Body: "hi" }, { token: "other" })).status, 403);
+    assert.equal((await worker.fetch(new Request("https://studio.example/api/channels/twilio", { method: "GET" }), e)).status, 405);
+  });
+
+  test("JOIN binds a sender, text steers, a code steers once, LEAVE unbinds; the sender reaches the pod hashed", async () => {
+    const e = env({ TWILIO_AUTH_TOKEN: "tok", PUBLIC_BASE_URL: "https://studio.example" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const posts = [];
+    globalThis.fetch = fakeWorld({ pod: {
+      "/story/story_a/directions": (c) => { posts.push(c.body); return { id: "d1", state: "queued" }; },
+      "/story/story_gone/directions": () => new Response(JSON.stringify({ error: "no such story stream on this pod" }), { status: 404 }),
+      "/story": () => ({ streams: [{ id: "story_a", code: "K7QX2M", title: "Harbor", state: "running" }, { id: "story_old", code: "ZZZZZZ", state: "ended" }] }),
+    } });
+    const from = "whatsapp:+15550001";
+    assert.match(await text(await send(e, { From: from, Body: "the storm breaks" })), /JOIN/, "not bound yet");
+    assert.match(await text(await send(e, { From: from, Body: "JOIN NOPE99" })), /not a running stream/);
+    assert.match(await text(await send(e, { From: from, Body: "join k7qx2m" })), /joined Harbor/);
+    assert.match(await text(await send(e, { From: from, Body: "the storm breaks" })), /Got it/);
+    assert.deepEqual([posts[0].text, posts[0].channel, posts[0].sender.length], ["the storm breaks", "whatsapp", 16]);
+    assert.ok(!JSON.stringify(posts).includes("5550001"), "the number never reaches the pod");
+    assert.match(await text(await send(e, { From: "+15559999", Body: "K7QX2M: a ship appears" })), /Got it/);
+    assert.deepEqual([posts[1].text, posts[1].channel], ["a ship appears", "sms"]);
+    assert.match(await text(await send(e, { From: "+15559999", Body: "ZZZZZZ: late" })), /not a running stream/, "an ended stream cannot be joined");
+    assert.match(await text(await send(e, { From: from, Body: "LEAVE" })), /left/);
+    assert.match(await text(await send(e, { From: from, Body: "again" })), /JOIN/);
+    // A binding to a stream the pod no longer has is dropped.
+    await e.UPLOADS.put(`studio/story-bindings/${(await (async () => { const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`story-sender:${from}`))); return [...d].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join(""); })())}.json`, JSON.stringify({ storyId: "story_gone" }));
+    assert.match(await text(await send(e, { From: from, Body: "hello" })), /has ended/);
+    assert.match(await text(await send(e, { From: from, Body: "hello" })), /JOIN/);
+  });
+
+  test("STORY_ALLOWED_SENDERS limits who may steer", async () => {
+    const e = env({ TWILIO_AUTH_TOKEN: "tok", STORY_ALLOWED_SENDERS: "+15550001" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    globalThis.fetch = fakeWorld({ pod: { "/story": () => ({ streams: [] }) } });
+    assert.match(await text(await send(e, { From: "+15559999", Body: "JOIN K7QX2M" })), /not allowed/);
+    assert.match(await text(await send(e, { From: "+15550001", Body: "JOIN K7QX2M" })), /not a running stream/);
+  });
+});
+
 describe("segments on the pod", () => {
   const podEnvVars = { POD_IMAGE: "ghcr.io/x/studio:sha-1" };
   const fvModel = catalog.models.find((m) => m.engine === "fastvideo").id;

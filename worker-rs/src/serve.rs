@@ -1203,6 +1203,13 @@ impl crate::story::Renderer for PodH3Renderer {
     }
 }
 
+/// Six characters a person can type from a phone: no 0, 1, I, O.
+fn story_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let h = random_hex(6);
+    h.as_bytes().chunks(2).map(|c| A[(u8::from_str_radix(std::str::from_utf8(c).unwrap_or("0"), 16).unwrap_or(0) as usize) % A.len()] as char).collect::<String>()
+}
+
 fn story_ms() -> u64 {
     (now_s() * 1000.0) as u64
 }
@@ -1228,6 +1235,26 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
     // After a failure to start the prompt model, the stream goes on with raw prompts for a while.
     let mut llm_down_until: u64 = 0;
     (state.log)(&format!("serve: story {id} started"));
+    // A premise over the LLM's budget is condensed into a series bible once, before the first segment.
+    let needs = story.lock().unwrap().runner.needs_digest();
+    if needs {
+        let (premise, budget) = {
+            let g = story.lock().unwrap();
+            (g.runner.world.premise.clone(), g.runner.cfg.premise_budget_chars)
+        };
+        match state.worker.ensure_llama(None) {
+            Ok(base) => {
+                let chat: Arc<dyn Chat> = Arc::new(LlamaChat { base, model: crate::upsampler::ALIAS.into() });
+                let (text, rep) = crate::director::digest_premise(&chat, &premise, budget, Duration::from_secs(120));
+                story.lock().unwrap().set_digest(text, &rep, story_ms());
+            }
+            Err(err) => {
+                let rep = crate::director::DigestReport { chars_in: premise.chars().count(), fallback: true, error: Some(format!("{err:#}")), ..Default::default() };
+                let text = crate::director::fit_premise(&premise, budget);
+                story.lock().unwrap().set_digest(text, &rep, story_ms());
+            }
+        }
+    }
     loop {
         if state.stop.load(Ordering::SeqCst) {
             break;
@@ -1360,7 +1387,9 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
             };
             let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
             let title = body.get("title").and_then(|t| t.as_str()).map(str::to_string);
-            let story = Arc::new(Mutex::new(crate::story::Story::new(&id, title, cfg, world, sr, block, story_ms())));
+            let mut st = crate::story::Story::new(&id, title, cfg, world, sr, block, story_ms());
+            st.code = story_code();
+            let story = Arc::new(Mutex::new(st));
             state.stories.lock().unwrap().insert(id.clone(), story.clone());
             let (st, m) = (state.clone(), model);
             std::thread::spawn(move || story_loop(st, story, m));
@@ -1375,7 +1404,7 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 .values()
                 .map(|s| {
                     let g = s.lock().unwrap();
-                    json!({"id": g.id, "title": g.title, "state": g.state, "model": g.cfg.model, "segments": g.segments.len()})
+                    json!({"id": g.id, "title": g.title, "code": g.code, "state": g.state, "model": g.cfg.model, "segments": g.segments.len()})
                 })
                 .collect();
             reply(req, 200, &json!({"streams": list}))

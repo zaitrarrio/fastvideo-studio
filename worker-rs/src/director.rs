@@ -438,6 +438,8 @@ pub struct Showrunner {
     pub registry: Registry,
     pub ledger: Vec<SegmentRecord>,
     pub cfg: ShowrunnerConfig,
+    /// The series bible that replaces a premise over the LLM's budget ([`digest_premise`]).
+    pub digest: Option<String>,
 }
 
 /// What the LLM was asked and what it needs back, for `Showrunner::finish`.
@@ -458,7 +460,13 @@ impl Showrunner {
             registry,
             ledger: Vec::new(),
             cfg,
+            digest: None,
         }
+    }
+
+    /// The premise is over what the LLM takes verbatim and has no digest yet.
+    pub fn needs_digest(&self) -> bool {
+        self.digest.is_none() && self.world.premise.chars().count() > self.cfg.premise_budget_chars
     }
 
     /// The user message: the four sections of the spec.
@@ -486,7 +494,10 @@ impl Showrunner {
         [
             format!(
                 "WORLD BIBLE:\n{}",
-                fit_premise(&self.world.premise, self.cfg.premise_budget_chars)
+                self.digest.clone().unwrap_or_else(|| fit_premise(
+                    &self.world.premise,
+                    self.cfg.premise_budget_chars
+                ))
             ),
             format!(
                 "ESTABLISHED ENTITIES:\n{}",
@@ -625,6 +636,108 @@ pub fn cut_to(s: &str, max: usize) -> String {
         .filter(|i| *i * 5 > max * 4 / 2)
         .unwrap_or(cut.len());
     cut[..at].trim_end().to_string()
+}
+
+// ---- the premise digest ----------------------------------------------------------------
+
+/// The premise digest's system prompt (fastvideo-rs `DIGEST_SYSTEM_PROMPT`).
+pub const DIGEST_SYSTEM_PROMPT: &str = "You condense a long series premise into a series bible for a showrunner who writes one short video segment at a time.
+Keep: the world and its rules; every named character, place and recurring prop with its visual description copied verbatim; relationships; the story so far and the planned arcs in order; tone and visual style.
+Drop: repetition, flourishes and meta commentary.
+Plain text in short labelled paragraphs, no markdown. Reply with the series bible only.";
+
+/// One digest piece at most this long goes in a call (the sidecar's 16k-token context less the
+/// instruction and the answer).
+pub const DIGEST_PIECE_CHARS: usize = 30_000;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DigestReport {
+    pub chars_in: usize,
+    pub chars_out: usize,
+    /// LLM calls (one per piece, and one more over the joined pieces when they are still over the budget).
+    pub calls: usize,
+    pub latency_ms: u64,
+    /// The calls failed: the premise's head, cut to the budget, is used.
+    pub fallback: bool,
+    pub error: Option<String>,
+}
+
+/// `text` in pieces of at most `max` characters, cut at a blank line (else a line, else a space).
+pub fn split_pieces(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text.trim();
+    while rest.chars().count() > max {
+        let head: String = rest.chars().take(max).collect();
+        let at = head
+            .rfind("\n\n")
+            .or_else(|| head.rfind('\n'))
+            .or_else(|| head.rfind(' '))
+            .filter(|i| *i > max / 2)
+            .unwrap_or(head.len());
+        out.push(rest[..at].trim().to_string());
+        rest = rest[at..].trim_start();
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
+}
+
+fn digest_call(chat: &Arc<dyn Chat>, piece: &str, timeout: Duration) -> Result<String, String> {
+    let req = ChatReq {
+        system: DIGEST_SYSTEM_PROMPT.into(),
+        user: piece.into(),
+        temperature: 0.3,
+        max_tokens: 3000,
+        json_schema: None,
+    };
+    let a = chat.complete(&req, timeout)?;
+    let a = up::strip_think(&a).trim().to_string();
+    if a.is_empty() {
+        Err("an empty digest".into())
+    } else {
+        Ok(a)
+    }
+}
+
+/// A premise over `budget_chars` condensed into a series bible: one call per piece, and one more over
+/// the joined pieces when they are still over the budget. Never fails: when a call does, the
+/// premise's head cut to the budget is used and the report says so.
+pub fn digest_premise(
+    chat: &Arc<dyn Chat>,
+    premise: &str,
+    budget_chars: usize,
+    timeout: Duration,
+) -> (String, DigestReport) {
+    let t0 = Instant::now();
+    let mut rep = DigestReport {
+        chars_in: premise.chars().count(),
+        ..Default::default()
+    };
+    let run = |rep: &mut DigestReport| -> Result<String, String> {
+        let mut parts = Vec::new();
+        for piece in split_pieces(premise, DIGEST_PIECE_CHARS) {
+            rep.calls += 1;
+            parts.push(digest_call(chat, &piece, timeout)?);
+        }
+        let mut joined = parts.join("\n\n");
+        if joined.chars().count() > budget_chars && joined.chars().count() <= DIGEST_PIECE_CHARS {
+            rep.calls += 1;
+            joined = digest_call(chat, &joined, timeout)?;
+        }
+        Ok(joined)
+    };
+    let text = match run(&mut rep) {
+        Ok(d) => fit_premise(&d, budget_chars),
+        Err(e) => {
+            rep.fallback = true;
+            rep.error = Some(e);
+            fit_premise(premise, budget_chars)
+        }
+    };
+    rep.chars_out = text.chars().count();
+    rep.latency_ms = t0.elapsed().as_millis() as u64;
+    (text, rep)
 }
 
 // ---- prompt assembly -------------------------------------------------------------
@@ -1140,6 +1253,89 @@ mod tests {
             hedged(&chat, 2, Duration::from_secs(5), t.req).unwrap_err(),
             "HTTP 503"
         );
+    }
+
+    struct Log(Mutex<Vec<String>>, Mutex<Vec<Result<String, String>>>);
+    impl Chat for Log {
+        fn complete(&self, req: &ChatReq, _: Duration) -> Result<String, String> {
+            self.0.lock().unwrap().push(req.user.clone());
+            let mut q = self.1.lock().unwrap();
+            if q.is_empty() {
+                Err("empty".into())
+            } else {
+                q.remove(0)
+            }
+        }
+    }
+
+    #[test]
+    fn a_premise_over_the_budget_is_digested_piece_by_piece_and_once_more_when_still_over() {
+        let long = format!(
+            "{}\n\n{}\n\n{}",
+            "a".repeat(20_000),
+            "b".repeat(20_000),
+            "c".repeat(100)
+        );
+        let pieces = split_pieces(&long, DIGEST_PIECE_CHARS);
+        assert_eq!(
+            pieces.len(),
+            2,
+            "cut at a blank line: {:?}",
+            pieces.iter().map(|p| p.len()).collect::<Vec<_>>()
+        );
+        assert!(pieces[0].chars().all(|c| c == 'a') && pieces[1].starts_with('b'));
+        assert_eq!(split_pieces("short", 100), vec!["short"]);
+        // Two pieces, each digested to 400 characters; the join fits a 1000-character budget: two calls.
+        let chat: Arc<dyn Chat> = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new(vec![
+                Ok("<think>x</think>".to_string() + &"x".repeat(400)),
+                Ok("y".repeat(400)),
+            ]),
+        ));
+        let (d, rep) = digest_premise(&chat, &long, 1000, Duration::from_secs(5));
+        assert_eq!((rep.calls, rep.fallback, rep.chars_in), (2, false, 40_104));
+        assert_eq!(d.len(), 802);
+        // Still over the budget: one more call over the joined pieces.
+        let chat: Arc<dyn Chat> = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new(vec![
+                Ok("x".repeat(400)),
+                Ok("y".repeat(400)),
+                Ok("z".repeat(300)),
+            ]),
+        ));
+        let (d, rep) = digest_premise(&chat, &long, 500, Duration::from_secs(5));
+        assert_eq!((rep.calls, d.as_str()), (3, "z".repeat(300).as_str()));
+    }
+
+    #[test]
+    fn a_failed_digest_falls_back_to_the_premise_head_and_the_digest_reaches_the_message() {
+        let long = "word ".repeat(10_000);
+        let chat: Arc<dyn Chat> = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new(vec![Err("HTTP 503".into())]),
+        ));
+        let (d, rep) = digest_premise(&chat, &long, 2000, Duration::from_secs(5));
+        assert!(
+            rep.fallback && rep.error.as_deref() == Some("HTTP 503") && d.chars().count() <= 2100,
+            "{rep:?}"
+        );
+        let mut w = world();
+        w.premise = long.clone();
+        let mut sr = Showrunner::new(
+            w,
+            ShowrunnerConfig {
+                premise_budget_chars: 2000,
+                ..Default::default()
+            },
+        );
+        assert!(sr.needs_digest());
+        sr.digest = Some("SERIES BIBLE: Mara keeps the light.".into());
+        assert!(!sr.needs_digest());
+        assert!(sr
+            .user_message(None)
+            .starts_with("WORLD BIBLE:\nSERIES BIBLE: Mara keeps the light."));
     }
 
     #[test]

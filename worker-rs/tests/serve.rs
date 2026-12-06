@@ -729,6 +729,8 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert_eq!(code, 201, "{s}");
     let id = s["id"].as_str().unwrap().to_string();
     assert_eq!(s["mode"], "director");
+    let code = s["steering"]["code"].as_str().unwrap();
+    assert!(code.len() == 6 && code.chars().all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c)), "{code}");
     assert_eq!(s["generation"]["continuity"], "last_frame");
     assert_eq!(s["world"]["entities"].as_array().unwrap().len(), 1);
 
@@ -770,6 +772,7 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert_eq!(pod.call("POST", &format!("/story/{id}/ack"), Some(json!({})), true).0, 400);
     let (code, list) = pod.call("GET", "/story", None, true);
     assert_eq!((code, list["streams"].as_array().unwrap().len()), (200, 1));
+    assert_eq!(list["streams"][0]["code"].as_str().unwrap().len(), 6);
 
     // Script mode: the beats are the directions, so steering is refused.
     let (code, sc) = make(json!({"script": [{"text": "Mara lights the lamp"}, {"text": "RAW", "upsample": false}], "onScriptEnd": "stop"}));

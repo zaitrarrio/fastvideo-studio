@@ -205,6 +205,8 @@ pub trait Renderer {
 pub struct Story {
     pub id: String,
     pub title: Option<String>,
+    /// The code a crowd channel joins with (`JOIN K7QX2M`); set by the pod.
+    pub code: String,
     pub cfg: StoryConfig,
     pub runner: Showrunner,
     pub queue: Vec<Queued>,
@@ -242,6 +244,7 @@ impl Story {
         let mut s = Story {
             id: id.into(),
             title,
+            code: String::new(),
             cfg,
             runner: Showrunner::new(world, sr),
             queue: Vec::new(),
@@ -285,6 +288,22 @@ impl Story {
 
     pub fn last_seq(&self) -> u64 {
         self.seq
+    }
+
+    /// The premise was over the LLM's budget: the series bible replaces it from now on.
+    pub fn set_digest(
+        &mut self,
+        text: String,
+        report: &crate::director::DigestReport,
+        now_ms: u64,
+    ) {
+        self.runner.digest = Some(text);
+        self.emit(
+            now_ms,
+            "world.digested",
+            json!({"charsIn": report.chars_in, "charsOut": report.chars_out, "calls": report.calls,
+            "latencyMs": report.latency_ms, "fallback": report.fallback, "error": report.error}),
+        );
     }
 
     pub fn touch(&mut self, now_ms: u64) {
@@ -692,6 +711,7 @@ impl Story {
     pub fn view(&self) -> Value {
         json!({
             "id": self.id, "title": self.title, "state": self.state, "model": self.cfg.model,
+            "steering": {"code": self.code, "channels": ["api", "web", "sms", "whatsapp"]},
             "mode": if self.cfg.script.is_some() {"script"} else {"director"},
             "generation": {"continuity": self.cfg.continuity, "segmentSeconds": self.cfg.segment_seconds,
                            "lookahead": self.cfg.lookahead, "bufferSegments": self.cfg.buffer_segments,
@@ -1087,6 +1107,35 @@ mod tests {
         assert_eq!(s.segments[1].error.as_deref(), Some("no capacity"));
         let two = r.submitted.iter().find(|(i, ..)| *i == 2).unwrap();
         assert!(two.1, "segment 2 has no last frame to continue: from text");
+    }
+
+    #[test]
+    fn a_digest_replaces_a_long_premise_in_every_later_message_and_is_reported() {
+        let (e, chat) = echo();
+        let mut w = world();
+        w.premise = "word ".repeat(10_000);
+        let sr = ShowrunnerConfig {
+            hedge: false,
+            premise_budget_chars: 2000,
+            ..Default::default()
+        };
+        let mut s = Story::new("s", None, StoryConfig::new("h3-plug4"), w, sr, vec![], 0);
+        assert!(s.runner.needs_digest());
+        let rep = crate::director::DigestReport {
+            chars_in: 50_000,
+            chars_out: 33,
+            calls: 2,
+            latency_ms: 5,
+            fallback: false,
+            error: None,
+        };
+        s.set_digest("SERIES BIBLE: Mara keeps the light.".into(), &rep, 1);
+        assert!(!s.runner.needs_digest());
+        let mut r = Fake::default();
+        s.tick(&mut r, &chat, 2000);
+        assert!(e.calls.lock().unwrap()[0]
+            .starts_with("WORLD BIBLE:\nSERIES BIBLE: Mara keeps the light."));
+        assert!(kinds(&s).contains(&"world.digested".to_string()));
     }
 
     #[test]

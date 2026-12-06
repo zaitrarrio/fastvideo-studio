@@ -525,10 +525,13 @@ async function storyOpen(request, env) {
   const w = body.world;
   if (!w || typeof w !== "object" || typeof w.premise !== "string" || !w.premise.trim()) throw new HttpError(400, "world.premise is required");
   if (w.premise.length > 50_000) throw new HttpError(400, "world.premise is over 50,000 characters");
-  const model = catalog.models.find((m) => m.id === body.generation?.model && segmentChains(m));
-  if (!model) throw new HttpError(400, `generation.model ${JSON.stringify(body.generation?.model)}: an h3-engine model that does text to video and first-frame to video`);
+  // An h3-engine model chains on the last frame; a fastvideo-rs model keeps its own state in fv-serve's segment session.
+  const model = catalog.models.find((m) => m.id === body.generation?.model && (segmentChains(m) || (m.engine === "fastvideo" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v"))));
+  if (!model) throw new HttpError(400, `generation.model ${JSON.stringify(body.generation?.model)}: an h3-engine model that does text to video and first-frame to video, or a fastvideo-rs model that does text to video`);
   if (body.title != null && (typeof body.title !== "string" || body.title.length > 200)) throw new HttpError(400, "title must be a string of at most 200 characters");
   const rec = await podRequired(env);
+  // The story's thread loads the model itself (no request waits on it), but a cold fastvideo-rs model is staged first like a segment session.
+  if (model.engine === "fastvideo") await podWarm(env, rec, model.id, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
 }
 

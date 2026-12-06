@@ -618,7 +618,7 @@ describe("segments on the pod", () => {
     // No pod: 409. Bad requests never reach it.
     globalThis.fetch = fakeWorld();
     assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: open }), e)).status, 409);
-    for (const bad of [{ ...open, world: { premise: " " } }, { ...open, world: { premise: "x".repeat(50_001) } }, { ...open, generation: { model: "fasth3-v2" } }, { ...open, generation: {} }, { ...open, title: 5 }]) {
+    for (const bad of [{ ...open, world: { premise: " " } }, { ...open, world: { premise: "x".repeat(50_001) } }, { ...open, generation: { model: "fasth3-v2" } }, { ...open, generation: { model: "nope" } }, { ...open, generation: {} }, { ...open, title: 5 }]) {
       const r = await worker.fetch(req("/api/story", { method: "POST", body: bad }), e);
       assert.equal(r.status, 400, JSON.stringify(bad).slice(0, 120));
     }

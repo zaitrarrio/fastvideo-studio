@@ -32,6 +32,10 @@ pub enum Continuity {
     None,
     /// First-frame to video on the last frame of the segment before.
     LastFrame,
+    /// The render backend keeps its own state per stream (fv-serve's segment session: a causal
+    /// rollout's KV cache, or a clip model's anchor): segments need not wait for each other, a
+    /// direction asks for a `recache` and a cut for a `reset`.
+    Native,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,8 +182,10 @@ const MAX_QUEUE: usize = 100;
 pub struct RenderRequest<'a> {
     pub index: usize,
     pub prompt: &'a str,
-    /// Render from text: the first segment, a cut, or one whose predecessor failed.
+    /// Render from text: the first segment, a cut, or (last-frame chaining) one whose predecessor failed.
     pub reset: bool,
+    /// A direction landed in this segment: a native backend recomputes its cache under the new text.
+    pub recache: bool,
     pub seconds: f64,
 }
 
@@ -456,6 +462,7 @@ impl Story {
             return;
         };
         let serial = self.cfg.continuity == Continuity::LastFrame;
+        let native = self.cfg.continuity == Continuity::Native;
         let limit = if serial { 1 } else { self.cfg.lookahead };
         if self.in_flight() >= limit {
             return;
@@ -465,12 +472,19 @@ impl Story {
         if serial && pos > 0 && !prev_ok && !prev_failed && !self.segments[pos].cut {
             return; // the last frame of the segment before does not exist yet
         }
-        let reset = !serial || pos == 0 || self.segments[pos].cut || prev_failed;
+        // A native backend keeps its state through a failed segment; it starts afresh on a cut.
+        let reset = if native {
+            pos == 0 || self.segments[pos].cut
+        } else {
+            !serial || pos == 0 || self.segments[pos].cut || prev_failed
+        };
+        let recache = native && self.segments[pos].direction_id.is_some();
         let (index, prompt) = (self.segments[pos].index, self.segments[pos].prompt.clone());
         let req = RenderRequest {
             index,
             prompt: &prompt,
             reset,
+            recache,
             seconds: self.cfg.segment_seconds,
         };
         match r.submit(&req) {
@@ -765,6 +779,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         submitted: Vec<(usize, bool, String)>,
+        recached: Vec<usize>,
         polls: HashMap<String, usize>,
         takes: usize,
         fail: Vec<usize>,
@@ -777,6 +792,9 @@ mod tests {
             }
             self.submitted
                 .push((r.index, r.reset, r.prompt.to_string()));
+            if r.recache {
+                self.recached.push(r.index);
+            }
             Ok(format!("r{}", r.index))
         }
         fn poll(&mut self, id: &str) -> RenderState {
@@ -1090,6 +1108,37 @@ mod tests {
         s.stop(3);
         assert_eq!(s.state, State::Stopped);
         assert!(s.steer("late", Channel::Api, None, 4).is_err());
+    }
+
+    #[test]
+    fn a_native_backend_takes_segments_ahead_asks_for_a_recache_on_a_direction_and_resets_on_a_cut() {
+        let e = Arc::new(Echo { calls: Mutex::new(vec![]), fail: false, cut_on: Some(2) });
+        let chat: Arc<dyn Chat> = e;
+        let mut cfg = StoryConfig::new("sfwan21-1.3b");
+        cfg.continuity = Continuity::Native;
+        cfg.lookahead = 3;
+        cfg.buffer_segments = 8;
+        let mut s = story(cfg);
+        s.steer("the storm breaks", Channel::Api, None, 0).unwrap();
+        let mut r = Fake { takes: 5, fail: vec![1], ..Default::default() };
+        for t in 1..=5 {
+            s.tick(&mut r, &chat, t * 1000);
+        }
+        // Not serial: three are in flight before the first has finished.
+        assert!(r.submitted.len() >= 3 && s.ready() == 0, "{:?}", r.submitted);
+        for t in 6..=8 {
+            s.tick(&mut r, &chat, t * 1000);
+        }
+        let resets: Vec<(usize, bool)> = r.submitted.iter().map(|(i, rs, _)| (*i, *rs)).collect();
+        assert_eq!(resets[..3], [(0, true), (1, false), (2, true)], "first and the cut reset: {resets:?}");
+        assert_eq!(r.recached, vec![0], "the direction went into segment 0");
+        // A failed segment does not break a native stream: the next is not re-anchored.
+        for t in 9..=30 {
+            s.tick(&mut r, &chat, t * 1000);
+        }
+        assert_eq!(s.segments[1].status, SegStatus::Failed);
+        assert!(!kinds(&s).contains(&"continuity.reanchor".to_string()));
+        assert!(r.submitted.iter().find(|(i, ..)| *i == 3).map(|x| !x.1).unwrap_or(false));
     }
 
     #[test]

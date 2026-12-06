@@ -230,7 +230,9 @@ async function closeSegments() {
   S.seg = null; S.segBusy = false; renderSegments(); updateGo();
 }
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
-function storyModelOk() { return segModelOk() && S.model?.engine === "h3"; }
+// A story takes an h3-engine model that chains on the last frame, or a fastvideo-rs model that does text to video
+// (fv-serve keeps its state: LTX continues the shot, a causal model is one rollout).
+function storyModelOk() { const m = S.model; return !!m && !m.hidden && !m.cli_only && (segModelOk() && m.engine === "h3" || (m.engine === "fastvideo" && (m.tasks || []).includes("t2v"))); }
 function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
 function storyVideos() { const a = $("story-video-a"), b = $("story-video-b"); return a.hidden ? [b, a] : [a, b]; }
 function renderStory() {
@@ -241,7 +243,7 @@ function renderStory() {
   $("story-live").hidden = !g;
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
-  $("story-start").textContent = S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 model that takes a first frame" : "Start story";
+  $("story-start").textContent = S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
   $("story-list").innerHTML = (v?.segments || []).map((it) => `<div class="item${it.index === g.current ? " current" : ""}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.cut ? " · cut" : ""}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.expanded_by === "fallback" ? " · as written" : ""}</span><span class="p">${esc(it.error ? `${it.error}` : (it.summary || it.prompt || "").slice(0, 90))}</span></div>`).join("");
@@ -250,7 +252,7 @@ function renderStory() {
 function storyFormState() {
   return {
     title: $("story-title").value, premise: $("story-premise").value, style: $("story-style").value, cast: $("story-cast").value,
-    model: S.model?.id, seconds: $("story-seconds").value, lookahead: $("story-lookahead").value, buffer: $("story-buffer").value,
+    model: S.model?.id, engine: S.model?.engine, seconds: $("story-seconds").value, lookahead: $("story-lookahead").value, buffer: $("story-buffer").value,
     upsample: !!$("story-upsample").value, script: $("story-script").value, onEnd: $("story-onend").value,
     resolution: $("story-res").value, aspect: $("story-aspect").value, seed: $("seed").value,
   };
@@ -545,7 +547,7 @@ function updateGo() {
     renderStory();
     const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk();
     $("go").disabled = !ok;
-    $("go").textContent = S.story ? "Story running" : S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 model that takes a first frame" : "Start story";
+    $("go").textContent = S.story ? "Story running" : S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
     return;
   }
   if (segMode()) {

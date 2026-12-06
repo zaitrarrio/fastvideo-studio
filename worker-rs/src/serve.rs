@@ -695,6 +695,131 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
     }
 }
 
+/// `POST /segments` for a fastvideo-rs model, without the HTTP: fv-serve's answer (status, body).
+/// The story engine renders through it too.
+fn fv_segment_create(
+    state: &Arc<State>,
+    body: &Value,
+    model: &crate::catalog::Model,
+    stream_id: &str,
+) -> (u16, Value) {
+    let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
+    // A stream keeps the fv-serve it opened on.
+    let known = state
+        .seg_streams
+        .lock()
+        .unwrap()
+        .get(stream_id)
+        .map(|(b, _)| b.clone());
+    let (base, load_s) = match known {
+        Some(b) => (b, 0.0),
+        None => {
+            if let Some(c) = session_conflict(state, &model) {
+                return (409, c);
+            }
+            match state.worker.fastvideo_serve(&model.id, None) {
+                Ok(v) => v,
+                Err(e) => return (503, e.to_output()),
+            }
+        }
+    };
+    // fv-serve's SegmentRequest, which denies unknown fields too (this
+    // path used to forward the body as it came).
+    let mut out = Map::new();
+    out.insert("model".into(), json!(variant));
+    for k in [
+        "stream_id",
+        "segment_index",
+        "prompt",
+        "duration_sec",
+        "resolution",
+        "aspect_ratio",
+        "seed",
+        "recache",
+        "reset",
+        "reference_image_urls",
+        "end_image_url",
+        "context",
+        "callback_url",
+        "extra",
+    ] {
+        if let Some(v) = body.get(k) {
+            out.insert(k.into(), v.clone());
+        }
+    }
+    let (code, mut v) = forward(
+        "POST",
+        &format!("{base}/fv/v1/segments"),
+        Some(&Value::Object(out)),
+    );
+    if (200..300).contains(&code) {
+        state
+            .seg_streams
+            .lock()
+            .unwrap()
+            .insert(stream_id.to_string(), (base.clone(), model.id.clone()));
+        if let Value::Object(o) = &mut v {
+            o.insert("studio_model".into(), json!(model.id));
+            o.insert("load_s".into(), json!(crate::py::round_to(load_s, 1)));
+        }
+    }
+    (code, v)
+}
+
+/// `GET /segments/{id}` of a fastvideo-rs segment, without the HTTP: fv-serve's segment, a finished
+/// one mirrored to the bucket (audio edges faded). The story engine polls it too.
+fn fv_segment_value(state: &Arc<State>, id: &str) -> (u16, Value) {
+// A segment is looked up on every fv-serve a segment stream runs on (one in practice).
+let bases: HashSet<String> = state
+    .seg_streams
+    .lock()
+    .unwrap()
+    .values()
+    .map(|(b, _)| b.clone())
+    .collect();
+let mut found: Option<(u16, Value)> = None;
+for b in bases {
+    let (code, v) = forward("GET", &format!("{b}/fv/v1/segments/{id}"), None);
+    if code != 404 {
+        found = Some((code, v));
+        break;
+    }
+}
+let Some((code, mut v)) = found else {
+    return (404, json!({"error": "no such segment on this pod"}));
+};
+if code == 200 && v.get("status").and_then(|s| s.as_str()) == Some("succeeded") {
+    // The guard must not live into the branch that locks again.
+    let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
+    let fv_url = v
+        .get("video_url")
+        .and_then(|u| u.as_str())
+        .map(str::to_string);
+    match (mirrored, fv_url) {
+        (Some(m), _) => {
+            v["fv_video_url"] = v["video_url"].clone();
+            v["video_url"] = m;
+        }
+        (None, Some(url)) => match mirror_segment(state, id, &v, &url) {
+            Ok(presigned) => {
+                state
+                    .seg_urls
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), presigned.clone());
+                v["fv_video_url"] = json!(url);
+                v["video_url"] = presigned;
+            }
+            Err(e) => {
+                v["mirror_error"] = json!(e);
+            }
+        },
+        (None, None) => {}
+    }
+}
+(code, v)
+}
+
 /// The segments (docs/pod-mode.md §2, phase 3): fv-serve's `/fv/v1/segments`
 /// on the model's fv-serve; a finished segment's MP4 is mirrored to R2 so the
 /// page plays a presigned URL (fv-serve's signed local URL is not reachable
@@ -749,66 +874,7 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
                 &json!({"error": format!("unknown fastvideo or h3 model {}", crate::py::py_str_repr(&model_id))}),
             );
         };
-        let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
-        // A stream keeps the fv-serve it opened on.
-        let known = state
-            .seg_streams
-            .lock()
-            .unwrap()
-            .get(&stream_id)
-            .map(|(b, _)| b.clone());
-        let (base, load_s) = match known {
-            Some(b) => (b, 0.0),
-            None => {
-                if let Some(c) = session_conflict(state, &model) {
-                    return reply(req, 409, &c);
-                }
-                match state.worker.fastvideo_serve(&model.id, None) {
-                    Ok(v) => v,
-                    Err(e) => return reply(req, 503, &e.to_output()),
-                }
-            }
-        };
-        // fv-serve's SegmentRequest, which denies unknown fields too (this
-        // path used to forward the body as it came).
-        let mut out = Map::new();
-        out.insert("model".into(), json!(variant));
-        for k in [
-            "stream_id",
-            "segment_index",
-            "prompt",
-            "duration_sec",
-            "resolution",
-            "aspect_ratio",
-            "seed",
-            "recache",
-            "reset",
-            "reference_image_urls",
-            "end_image_url",
-            "context",
-            "callback_url",
-            "extra",
-        ] {
-            if let Some(v) = body.get(k) {
-                out.insert(k.into(), v.clone());
-            }
-        }
-        let (code, mut v) = forward(
-            "POST",
-            &format!("{base}/fv/v1/segments"),
-            Some(&Value::Object(out)),
-        );
-        if (200..300).contains(&code) {
-            state
-                .seg_streams
-                .lock()
-                .unwrap()
-                .insert(stream_id.clone(), (base.clone(), model.id.clone()));
-            if let Value::Object(o) = &mut v {
-                o.insert("studio_model".into(), json!(model.id));
-                o.insert("load_s".into(), json!(crate::py::round_to(load_s, 1)));
-            }
-        }
+        let (code, v) = fv_segment_create(state, &body, &model, &stream_id);
         return reply(req, code, &v);
     }
     if let Some(rest) = path.strip_prefix("/segments/streams/") {
@@ -869,54 +935,7 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
     if state.h3_segs.lock().unwrap().contains_key(id) {
         return h3_segment_status(state, req, id);
     }
-    // A segment is looked up on every fv-serve a segment stream runs on (one in practice).
-    let bases: HashSet<String> = state
-        .seg_streams
-        .lock()
-        .unwrap()
-        .values()
-        .map(|(b, _)| b.clone())
-        .collect();
-    let mut found: Option<(u16, Value)> = None;
-    for b in bases {
-        let (code, v) = forward("GET", &format!("{b}/fv/v1/segments/{id}"), None);
-        if code != 404 {
-            found = Some((code, v));
-            break;
-        }
-    }
-    let Some((code, mut v)) = found else {
-        return reply(req, 404, &json!({"error": "no such segment on this pod"}));
-    };
-    if code == 200 && v.get("status").and_then(|s| s.as_str()) == Some("succeeded") {
-        // The guard must not live into the branch that locks again.
-        let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
-        let fv_url = v
-            .get("video_url")
-            .and_then(|u| u.as_str())
-            .map(str::to_string);
-        match (mirrored, fv_url) {
-            (Some(m), _) => {
-                v["fv_video_url"] = v["video_url"].clone();
-                v["video_url"] = m;
-            }
-            (None, Some(url)) => match mirror_segment(state, id, &v, &url) {
-                Ok(presigned) => {
-                    state
-                        .seg_urls
-                        .lock()
-                        .unwrap()
-                        .insert(id.to_string(), presigned.clone());
-                    v["fv_video_url"] = json!(url);
-                    v["video_url"] = presigned;
-                }
-                Err(e) => {
-                    v["mirror_error"] = json!(e);
-                }
-            },
-            (None, None) => {}
-        }
-    }
+    let (code, v) = fv_segment_value(state, id);
     reply(req, code, &v)
 }
 
@@ -1210,6 +1229,74 @@ fn story_code() -> String {
     h.as_bytes().chunks(2).map(|c| A[(u8::from_str_radix(std::str::from_utf8(c).unwrap_or("0"), 16).unwrap_or(0) as usize) % A.len()] as char).collect::<String>()
 }
 
+/// Renders a story's segments on fv-serve's segment session (`native` continuity): a causal rollout's
+/// KV cache or a clip model's anchor stays in fv-serve; a direction asks for a `recache`, a cut a `reset`.
+struct PodFvRenderer {
+    state: Arc<State>,
+    stream_id: String,
+    model: crate::catalog::Model,
+    resolution: Option<String>,
+    aspect: Option<String>,
+    seed: Option<u64>,
+}
+
+/// fv-serve's errors are `{error: {message, type, param}}`, the pod's `{error: "text"}`.
+fn error_text(v: &Value) -> String {
+    match &v["error"] {
+        Value::String(s) => s.clone(),
+        Value::Object(o) => o.get("message").and_then(|m| m.as_str()).unwrap_or("the render failed").to_string(),
+        Value::Null => "the render failed".into(),
+        e => e.to_string(),
+    }
+}
+
+impl crate::story::Renderer for PodFvRenderer {
+    fn submit(&mut self, r: &crate::story::RenderRequest) -> Result<String, String> {
+        let mut body = json!({"stream_id": self.stream_id, "segment_index": r.index, "model": self.model.id,
+            "prompt": r.prompt, "duration_sec": r.seconds, "reset": r.reset, "recache": r.recache});
+        if let Some(v) = &self.resolution {
+            body["resolution"] = json!(v);
+        }
+        if let Some(v) = &self.aspect {
+            body["aspect_ratio"] = json!(v);
+        }
+        if let (Some(seed), 0) = (self.seed, r.index) {
+            body["seed"] = json!(seed);
+        }
+        let (code, v) = fv_segment_create(&self.state, &body, &self.model, &self.stream_id);
+        if (200..300).contains(&code) {
+            v["id"].as_str().map(str::to_string).ok_or_else(|| "no segment id".into())
+        } else {
+            Err(error_text(&v))
+        }
+    }
+
+    fn poll(&mut self, id: &str) -> crate::story::RenderState {
+        use crate::story::RenderState as R;
+        let (code, v) = fv_segment_value(&self.state, id);
+        if code == 404 {
+            return R::Failed("the segment is no longer on fv-serve".into());
+        }
+        match v["status"].as_str().unwrap_or("queued") {
+            "succeeded" => match v["video_url"].as_str() {
+                Some(u) => R::Done { video_url: u.to_string(), duration_sec: v["duration_sec"].as_f64().or(v["planned_duration_sec"].as_f64()) },
+                None => R::Failed("the segment has no video".into()),
+            },
+            "failed" | "canceled" | "cancelled" => R::Failed(error_text(&v)),
+            "running" => R::Running,
+            _ => R::Queued,
+        }
+    }
+}
+
+/// Close a story's fv-serve segment session (it holds the GPU lease), if it has one.
+fn story_close_session(state: &Arc<State>, id: &str) {
+    let base = state.seg_streams.lock().unwrap().remove(id).map(|(b, _)| b);
+    if let Some(b) = base {
+        forward("DELETE", &format!("{b}/fv/v1/segments/streams/{id}"), None);
+    }
+}
+
 fn story_ms() -> u64 {
     (now_s() * 1000.0) as u64
 }
@@ -1231,7 +1318,11 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         let g = story.lock().unwrap();
         (g.id.clone(), g.cfg.resolution.clone(), g.cfg.aspect.clone(), g.cfg.seed)
     };
-    let mut renderer = PodH3Renderer { state: state.clone(), stream_id: id.clone(), model, resolution, aspect, seed };
+    let mut renderer: Box<dyn crate::story::Renderer> = if model.engine == "h3" {
+        Box::new(PodH3Renderer { state: state.clone(), stream_id: id.clone(), model, resolution, aspect, seed })
+    } else {
+        Box::new(PodFvRenderer { state: state.clone(), stream_id: id.clone(), model, resolution, aspect, seed })
+    };
     // After a failure to start the prompt model, the stream goes on with raw prompts for a while.
     let mut llm_down_until: u64 = 0;
     (state.log)(&format!("serve: story {id} started"));
@@ -1269,7 +1360,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
                 g.stop(now);
                 continue;
             }
-            g.poll_and_submit(&mut renderer, now);
+            g.poll_and_submit(renderer.as_mut(), now);
             g.begin_expand(now).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
         };
         if let Some((e, hedge, timeout)) = expand {
@@ -1295,19 +1386,29 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         }
         std::thread::sleep(Duration::from_millis(800));
     }
+    story_close_session(&state, &id);
     (state.log)(&format!("serve: story {id} ended"));
 }
 
-fn story_generation(g: &Value, model: &str) -> Result<crate::story::StoryConfig, String> {
+fn story_generation(g: &Value, model: &str, engine: &str) -> Result<crate::story::StoryConfig, String> {
     use crate::story::{Continuity, StoryConfig};
     let mut c = StoryConfig::new(model);
     let num = |k: &str| g.get(k).and_then(|v| v.as_f64());
     let int = |k: &str| g.get(k).and_then(|v| v.as_u64()).map(|v| v as usize);
-    match g.get("continuity").and_then(|v| v.as_str()) {
-        None | Some("last_frame") => c.continuity = Continuity::LastFrame,
-        Some("none") => c.continuity = Continuity::None,
-        Some(other) => return Err(format!("generation.continuity {other:?}: last_frame or none (overlap and native need a backend that has them)")),
-    }
+    // The h3 engine chains on the last frame; a fastvideo-rs model keeps its own state (fv-serve's segment session).
+    let default = if engine == "h3" { Continuity::LastFrame } else { Continuity::Native };
+    c.continuity = match g.get("continuity").and_then(|v| v.as_str()) {
+        None => default,
+        Some("none") => Continuity::None,
+        Some("last_frame") if engine == "h3" => Continuity::LastFrame,
+        Some("native") if engine != "h3" => Continuity::Native,
+        Some(other) => {
+            return Err(format!(
+                "generation.continuity {other:?}: {} (overlap and keyframes need a backend that has them)",
+                if engine == "h3" { "last_frame or none for an h3-engine model" } else { "native or none for a fastvideo-rs model" }
+            ))
+        }
+    };
     if let Some(v) = num("segmentSeconds") {
         c.segment_seconds = v;
     }
@@ -1352,10 +1453,17 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
             }
             let gen = body.get("generation").cloned().unwrap_or(json!({}));
             let model_id = gen.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
-            let Some(model) = state.worker.catalog.model("h3", &model_id).cloned().filter(crate::h3seg::chains) else {
-                return reply(req, 400, &json!({"error": format!("generation.model {model_id:?}: an h3-engine model that does text to video and first-frame to video (h3-plug4, h3-turbo4, h3-turbo8, h3, h3-cfg)")}));
+            let model = state
+                .worker
+                .catalog
+                .model("h3", &model_id)
+                .cloned()
+                .filter(crate::h3seg::chains)
+                .or_else(|| state.worker.catalog.model("fastvideo", &model_id).cloned().filter(|m| !m.hidden && !m.cli_only && m.tasks.iter().any(|t| t == "t2v")));
+            let Some(model) = model else {
+                return reply(req, 400, &json!({"error": format!("generation.model {model_id:?}: an h3-engine model that does text to video and first-frame to video (h3-plug4, h3-turbo4, h3-turbo8, h3, h3-cfg), or a fastvideo-rs model that does text to video")}));
             };
-            let mut cfg = match story_generation(&gen, &model.id) {
+            let mut cfg = match story_generation(&gen, &model.id, &model.engine) {
                 Ok(c) => c,
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
@@ -1383,6 +1491,13 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 memory: gen.get("memory").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(12).clamp(1, 50),
                 max_prompt_chars: crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family))),
                 layout: Layout::for_family(&model.family),
+                // The prompt model shares the GPU with the renders: a hedged pair of calls doubled the
+                // load and 30 s timed out under a render (2026-12-06, RTX PRO 6000: segments 2 and 3 of
+                // the first story fell back). fastvideo-rs's local-sidecar defaults: no hedge, a long timeout.
+                hedge: false,
+                timeout: Duration::from_secs(
+                    std::env::var("STUDIO_STORY_LLM_TIMEOUT_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(120).clamp(10, 600),
+                ),
                 ..ShowrunnerConfig::default()
             };
             let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
@@ -1478,6 +1593,7 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 // The stream's segments leave with it (the page keeps the URLs it has).
                 state.h3_streams.lock().unwrap().remove(*id);
                 state.h3_segs.lock().unwrap().retain(|_, x| x.stream_id != *id);
+                story_close_session(state, id);
                 reply(req, 200, &v)
             }
             None => reply(req, 404, &json!({"error": "no such story stream on this pod"})),

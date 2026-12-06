@@ -20,12 +20,14 @@ describe("story form helpers", () => {
   });
 
   test("the request: the world, the generation limits as the pod takes them", () => {
-    const f = { title: " Harbor ", premise: " Noir. ", style: "35mm", cast: "mara | character | Mara | a wiry woman", model: "h3-plug4", seconds: "5", lookahead: "2", buffer: "2", max: "30", upsample: true, resolution: "480p", aspect: "16:9", seed: "7", script: "", onEnd: "stop" };
+    const f = { title: " Harbor ", premise: " Noir. ", style: "35mm", cast: "mara | character | Mara | a wiry woman", model: "h3-plug4", engine: "h3", seconds: "5", lookahead: "2", buffer: "2", max: "30", upsample: true, resolution: "480p", aspect: "16:9", seed: "7", script: "", onEnd: "stop" };
     const b = storyBody(f);
     assert.equal(b.title, "Harbor");
     assert.deepEqual(b.world, { premise: "Noir.", style: "35mm", entities: [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman" }] });
     assert.deepEqual(b.generation, { model: "h3-plug4", continuity: "last_frame", segmentSeconds: 5, lookahead: 2, bufferSegments: 2, maxSegments: 30, upsample: true, resolution: "480p", aspectRatio: "16:9", seed: 7 });
     assert.equal(b.script, undefined);
+    assert.equal(storyBody({ ...f, engine: "h3" }).generation.continuity, "last_frame");
+    assert.equal(storyBody({ ...f, engine: "fastvideo", model: "sfwan21-1.3b" }).generation.continuity, "native");
     assert.equal(storyBody({ ...f, seed: "" }).generation.seed, undefined);
     assert.equal(storyBody({ ...f, script: "one\ntwo", onEnd: "loop" }).onScriptEnd, "loop");
     assert.match(storyBody({ ...f, premise: " " }).error, /premise/);

@@ -791,3 +791,64 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert_eq!(pod.call("DELETE", &format!("/story/{id}"), None, true).0, 404);
     pod.call("DELETE", &format!("/story/{sid}"), None, true);
 }
+
+#[test]
+fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_closes_it() {
+    let dir = fvstudio::tempdir("serve-story-fv");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.05, None);
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    let pod = Pod::start(env);
+    let world = json!({"premise": "A harbour at night.", "style": "35mm film", "entities": []});
+
+    // The continuity follows the engine: native for a fastvideo-rs model.
+    let (code, e) = pod.call("POST", "/story", Some(json!({"world": world, "generation": {"model": "sfwan21-1.3b", "continuity": "last_frame"}})), true);
+    assert_eq!(code, 400, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("native"), "{e}");
+    let (code, s) = pod.call("POST", "/story", Some(json!({"world": world, "generation": {"model": "sfwan21-1.3b", "bufferSegments": 8, "maxSegments": 3, "lookahead": 3, "resolution": "480p", "aspectRatio": "16:9", "seed": 5}})), true);
+    assert_eq!(code, 201, "{s}");
+    assert_eq!(s["generation"]["continuity"], "native");
+    let id = s["id"].as_str().unwrap().to_string();
+    pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "the storm breaks"})), true);
+
+    // No prompt model on this machine: the direction is the prompt; fv-serve renders each segment and
+    // the pod mirrors the MP4s to the bucket.
+    let t0 = Instant::now();
+    let view = loop {
+        let (_, v) = pod.call("GET", &format!("/story/{id}"), None, true);
+        if v["segments"].as_array().map(|a| a.len() == 3 && a.iter().all(|s| s["status"] == "succeeded")).unwrap_or(false) {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "the story did not finish: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    for seg in view["segments"].as_array().unwrap() {
+        assert!(seg["video_url"].as_str().unwrap().contains(&format!("segments/{id}/")), "{seg}");
+    }
+    assert_eq!(view["state"], "ended");
+    // What fv-serve was asked: one session, the stream id of the story, native flags, the seed once.
+    let sent: Vec<Value> = fake.state.lock().unwrap().requests.clone();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent.iter().all(|r| r["stream_id"] == json!(id)));
+    assert_eq!(sent[0]["reset"], true);
+    assert_eq!(sent[1]["reset"], false);
+    // The direction (it raced the first plan) went into one segment, and only that one asked for a recache.
+    let carriers: Vec<&Value> = sent.iter().filter(|r| r["prompt"].as_str().unwrap_or("").contains("the storm breaks")).collect();
+    assert_eq!(carriers.len(), 1, "{sent:?}");
+    assert_eq!(carriers[0]["recache"], true);
+    assert_eq!(sent.iter().filter(|r| r["recache"] == true).count(), 1);
+    assert_eq!(sent[0]["seed"], 5);
+    assert!(sent[1].get("seed").is_none());
+    // The session closed when the story ended (the lease is released).
+    let t1 = Instant::now();
+    while t1.elapsed() < Duration::from_secs(10) {
+        let (_, h) = pod.call("GET", "/health", None, true);
+        if h["segment_streams"] == json!([]) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["segment_streams"], json!([]), "{h}");
+}

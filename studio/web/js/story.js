@@ -41,7 +41,7 @@ export function storyBody(f) {
     title: String(f.title || "").trim() || undefined,
     world: { premise, style: String(f.style || "").trim(), entities: cast.entities },
     generation: {
-      model: f.model, continuity: "last_frame", segmentSeconds: Number(f.seconds) || 5,
+      model: f.model, continuity: f.engine === "h3" ? "last_frame" : "native", segmentSeconds: Number(f.seconds) || 5,
       lookahead: Number(f.lookahead) || 2, bufferSegments: Number(f.buffer) || 2, maxSegments: Number(f.max) || 60,
       upsample: f.upsample !== false,
     },

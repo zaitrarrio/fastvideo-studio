@@ -774,6 +774,26 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert_eq!((code, list["streams"].as_array().unwrap().len()), (200, 1));
     assert_eq!(list["streams"][0]["code"].as_str().unwrap().len(), 6);
 
+    // A prompt must pass the job validator (2000 characters): with the prompt model away and no direction,
+    // the premise is the prompt, cut to the limit (the first re-run of a story on a pod failed every render
+    // with "prompt is over 2000 characters" because H3's budget is 3200).
+    let long = "A lighthouse keeper keeps the light on a stormy island. ".repeat(120);
+    let (code, lp) = make(json!({"world": {"premise": long, "style": ""}}));
+    assert_eq!(code, 201, "{lp}");
+    let lid = lp["id"].as_str().unwrap().to_string();
+    let t1 = Instant::now();
+    let planned = loop {
+        let (_, v) = pod.call("GET", &format!("/story/{lid}"), None, true);
+        if let Some(s) = v["segments"].as_array().and_then(|a| a.first()) {
+            break s.clone();
+        }
+        assert!(t1.elapsed() < Duration::from_secs(60), "nothing planned: {v}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let n = planned["prompt"].as_str().unwrap().chars().count();
+    assert!(n > 1500 && n <= 2000, "a prompt of {n} characters");
+    pod.call("DELETE", &format!("/story/{lid}"), None, true);
+
     // Script mode: the beats are the directions, so steering is refused.
     let (code, sc) = make(json!({"script": [{"text": "Mara lights the lamp"}, {"text": "RAW", "upsample": false}], "onScriptEnd": "stop"}));
     assert_eq!(code, 201, "{sc}");

@@ -1507,7 +1507,7 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
     let id = format!("story_{}", random_hex(6));
     let sr = ShowrunnerConfig {
         memory: 12,
-        max_prompt_chars: crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family))),
+        max_prompt_chars: story_prompt_limit(&model),
         layout: Layout::for_family(&model.family),
         hedge: false,
         timeout: story_llm_timeout(),
@@ -1525,6 +1525,15 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
     let st = state.clone();
     std::thread::spawn(move || story_loop(st, story, model));
     reply(req, 201, &v)
+}
+
+/// The longest segment prompt: the family's budget, and never over what a job accepts (`PROMPT_MAX_CHARS`):
+/// H3's budget is 3 200 characters and the first re-run of a story on a pod failed every render with
+/// "prompt is over 2000 characters (validate)".
+fn story_prompt_limit(model: &crate::catalog::Model) -> usize {
+    let family = crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family)));
+    // fv-serve's own validation takes the family's budget; a job (the h3 engine) stops at PROMPT_MAX_CHARS.
+    if model.engine == "h3" { family.min(crate::catalog::PROMPT_MAX_CHARS) } else { family }
 }
 
 fn story_llm_timeout() -> Duration {
@@ -1595,7 +1604,7 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
             let id = format!("story_{}", random_hex(6));
             let sr = ShowrunnerConfig {
                 memory: gen.get("memory").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(12).clamp(1, 50),
-                max_prompt_chars: crate::upsampler::max_chars(crate::upsampler::family_of(Some(&model.family))),
+                max_prompt_chars: story_prompt_limit(&model),
                 layout: Layout::for_family(&model.family),
                 // The prompt model shares the GPU with the renders: a hedged pair of calls doubled the
                 // load and 30 s timed out under a render (2026-12-06, RTX PRO 6000: segments 2 and 3 of

@@ -1111,6 +1111,7 @@ pub fn whip_probe() -> Value {
     let mut out = json!({"ok": false, "live_input": uid, "whip_url_host": url.split('/').nth(2)});
     if !url.is_empty() {
         let fp: Vec<String> = (0..32).map(|i| format!("{:02X}", (i * 7 + 3) % 251)).collect();
+        let (local_ufrag, local_pwd) = (random_hex(4), random_hex(12));
         let offer = format!(
             "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
              a=msid-semantic: WMS\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n\
@@ -1118,8 +1119,8 @@ pub fn whip_probe() -> Value {
              a=fingerprint:sha-256 {}\r\na=setup:actpass\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\n\
              a=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n\
              a=ssrc:1234567 cname:probe\r\n",
-            random_hex(4),
-            random_hex(12),
+            local_ufrag,
+            local_pwd,
             fp.join(":")
         );
         match agent.post(&url).set("Content-Type", "application/sdp").send_string(&offer) {
@@ -1134,6 +1135,24 @@ pub fn whip_probe() -> Value {
                 out["candidates"] = json!(cands);
                 out["answer_lines"] = json!(answer.lines().map(str::trim).filter(|l| l.starts_with("a=ice") || l.starts_with("a=setup") || l.starts_with("a=candidate") || l.starts_with("c=") || l.starts_with("m=")).collect::<Vec<_>>());
                 out["ok"] = json!(true);
+                // The check a peer would send: an authenticated ICE binding request to each
+                // candidate. A reply means UDP reaches Cloudflare and back; silence means it does not.
+                let attr = |name: &str| answer.lines().map(str::trim).find_map(|l| l.strip_prefix(name)).map(str::to_string);
+                if let (Some(ru), Some(rp)) = (attr("a=ice-ufrag:"), attr("a=ice-pwd:")) {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut checks = Vec::new();
+                    for c in &cands {
+                        let t: Vec<&str> = c.split_whitespace().collect();
+                        if t.len() < 6 || t[2] != "udp" || !seen.insert(format!("{}:{}", t[4], t[5])) {
+                            continue;
+                        }
+                        let addr = format!("{}:{}", t[4], t[5]);
+                        let mut r = ice_check(&addr, &format!("{ru}:{local_ufrag}"), rp.as_bytes(), Duration::from_secs(4));
+                        r["candidate"] = json!(addr);
+                        checks.push(r);
+                    }
+                    out["ice_checks"] = json!(checks);
+                }
                 if let Some(loc) = location {
                     let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
                     let del = if loc.starts_with("http") { loc } else { format!("{base}{loc}") };
@@ -1148,6 +1167,86 @@ pub fn whip_probe() -> Value {
         out["live_input_deleted"] = json!(del.is_ok());
     }
     out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in data {
+        crc ^= *b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// An ICE connectivity check (RFC 8445): a STUN binding request with USERNAME, PRIORITY,
+/// ICE-CONTROLLING, MESSAGE-INTEGRITY (HMAC-SHA1 keyed with the remote password) and FINGERPRINT.
+pub fn ice_check_request(username: &str, key: &[u8], tid: &[u8; 12]) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut attrs: Vec<u8> = Vec::new();
+    let mut push = |attrs: &mut Vec<u8>, ty: u16, val: &[u8]| {
+        attrs.extend_from_slice(&ty.to_be_bytes());
+        attrs.extend_from_slice(&(val.len() as u16).to_be_bytes());
+        attrs.extend_from_slice(val);
+        attrs.extend(std::iter::repeat(0u8).take((4 - val.len() % 4) % 4));
+    };
+    push(&mut attrs, 0x0006, username.as_bytes());
+    push(&mut attrs, 0x0024, &1_845_501_695u32.to_be_bytes());
+    push(&mut attrs, 0x802A, &0x0102_0304_0506_0708u64.to_be_bytes());
+    let header = |len: usize| {
+        let mut h = vec![0u8, 1];
+        h.extend_from_slice(&(len as u16).to_be_bytes());
+        h.extend_from_slice(&[0x21, 0x12, 0xA4, 0x42]);
+        h.extend_from_slice(tid);
+        h
+    };
+    // MESSAGE-INTEGRITY covers the message up to itself with the length counting it (+24).
+    let mut msg = header(attrs.len() + 24);
+    msg.extend_from_slice(&attrs);
+    let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+    mac.update(&msg);
+    let mi = mac.finalize().into_bytes();
+    push(&mut attrs, 0x0008, &mi);
+    // FINGERPRINT covers the message up to itself with the length counting it (+8).
+    let mut msg = header(attrs.len() + 8);
+    msg.extend_from_slice(&attrs);
+    let fp = crc32(&msg) ^ 0x5354_554E;
+    push(&mut attrs, 0x8028, &fp.to_be_bytes());
+    let mut out = header(attrs.len());
+    out.extend_from_slice(&attrs);
+    out
+}
+
+/// Send an ICE check to `addr` (retransmitting) and report the reply, if any.
+pub fn ice_check(addr: &str, username: &str, key: &[u8], wait: Duration) -> Value {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    let Some(to) = addr.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
+        return json!({"reply": false, "error": "bad address"});
+    };
+    let sock = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => return json!({"reply": false, "error": format!("bind: {e}")}),
+    };
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+    let t0 = std::time::Instant::now();
+    let mut sent = 0;
+    let mut buf = [0u8; 1500];
+    while t0.elapsed() < wait {
+        let mut tid = [0u8; 12];
+        tid.copy_from_slice(&random_hex(6).as_bytes()[..12]);
+        if sock.send_to(&ice_check_request(username, key, &tid), to).is_err() {
+            break;
+        }
+        sent += 1;
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            let ty = u16::from_be_bytes([buf[0], buf[1]]);
+            return json!({"reply": true, "from": from.to_string(), "stun_type": format!("0x{ty:04x}"),
+                          "meaning": match ty { 0x0101 => "binding success", 0x0111 => "binding error", _ => "other" },
+                          "bytes": n, "after_ms": t0.elapsed().as_millis() as u64, "sent": sent});
+        }
+    }
+    json!({"reply": false, "sent": sent, "waited_ms": t0.elapsed().as_millis() as u64})
 }
 
 /// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.

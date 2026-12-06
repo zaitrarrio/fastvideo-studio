@@ -451,6 +451,60 @@ fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
 }
 
 #[test]
+fn an_ice_check_is_a_valid_authenticated_stun_request() {
+    // A local "ICE-lite" peer: it checks the request's MESSAGE-INTEGRITY and FINGERPRINT the way a
+    // real one does, and answers with a binding success only for a request that passes.
+    use hmac::{Hmac, Mac};
+    let srv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = srv.local_addr().unwrap();
+    let key = b"uhdMcnfVNnZdQDxrWztShdnOXszJzxnQ".to_vec();
+    let k2 = key.clone();
+    let th = std::thread::spawn(move || {
+        let mut b = [0u8; 512];
+        let (n, from) = srv.recv_from(&mut b).unwrap();
+        let m = &b[..n];
+        assert_eq!(&m[4..8], &[0x21, 0x12, 0xA4, 0x42], "magic cookie");
+        assert_eq!(u16::from_be_bytes([m[2], m[3]]) as usize, n - 20, "length covers every attribute");
+        // walk the attributes
+        let (mut i, mut mi_at, mut fp_at, mut username) = (20, 0, 0, String::new());
+        while i + 4 <= n {
+            let (t, l) = (u16::from_be_bytes([m[i], m[i + 1]]), u16::from_be_bytes([m[i + 2], m[i + 3]]) as usize);
+            match t {
+                0x0006 => username = String::from_utf8_lossy(&m[i + 4..i + 4 + l]).into_owned(),
+                0x0008 => mi_at = i,
+                0x8028 => fp_at = i,
+                _ => {}
+            }
+            i += 4 + l + (4 - l % 4) % 4;
+        }
+        assert_eq!(username, "remoteufrag:localufrag");
+        // MESSAGE-INTEGRITY: HMAC-SHA1 over the message up to it, length rewritten to end after it
+        let mut covered = m[..mi_at].to_vec();
+        let len = (mi_at - 20 + 24) as u16;
+        covered[2..4].copy_from_slice(&len.to_be_bytes());
+        let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(&k2).unwrap();
+        mac.update(&covered);
+        assert_eq!(&m[mi_at + 4..mi_at + 24], &mac.finalize().into_bytes()[..], "message integrity");
+        // FINGERPRINT: CRC-32 of the message up to it, length rewritten to end after it
+        let mut covered = m[..fp_at].to_vec();
+        covered[2..4].copy_from_slice(&((fp_at - 20 + 8) as u16).to_be_bytes());
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in &covered {
+            crc ^= *b as u32;
+            for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }; }
+        }
+        assert_eq!(u32::from_be_bytes([m[fp_at + 4], m[fp_at + 5], m[fp_at + 6], m[fp_at + 7]]), !crc ^ 0x5354_554E, "fingerprint");
+        let mut r = vec![1u8, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+        r.extend_from_slice(&m[8..20]);
+        srv.send_to(&r, from).unwrap();
+    });
+    let v = fvstudio::serve::ice_check(&addr.to_string(), "remoteufrag:localufrag", &key, std::time::Duration::from_secs(2));
+    th.join().unwrap();
+    assert_eq!(v["reply"], true, "{v}");
+    assert_eq!(v["meaning"], "binding success");
+}
+
+#[test]
 fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     let dir = fvstudio::tempdir("serve-segments");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);

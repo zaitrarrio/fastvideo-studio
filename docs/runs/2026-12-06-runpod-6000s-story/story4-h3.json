@@ -1,0 +1,61 @@
+{
+ "id": "story_554300d1e472",
+ "model": "h3-plug4",
+ "generation": {
+  "continuity": "last_frame",
+  "segmentSeconds": 5.0,
+  "lookahead": 2,
+  "bufferSegments": 4,
+  "maxSegments": 4,
+  "upsample": true,
+  "resolution": "480p",
+  "aspectRatio": "16:9",
+  "seed": 7
+ },
+ "segments": [
+  {
+   "index": 0,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara moves through the dripping docks, her boots splashing in puddles as she checks the lock on a rusted crate.",
+   "prompt": "integrated_multimodal_description: Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Mara shoves the crate sideways with her shoulder, the metal groaning under the strain, her fingers fumbling with a rusted latch as rain drums against the hull of a half-submerged barge behind her. Mara\u2019s right hand slips the key into the lock, her thumb pressing down on the lever as the crate groans open \u2014 revealing a shadowy bundle wrapped in burlap inside. Low-angle, tight tracking shot along the crate\u2019s edge as the rain streaks across the lens. Dim, wet neon flickers from a nearby dockside sign \u2014 a sickly green glow against the dark gray water. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: Rain pattering on metal, distant gulls squawking, the clank of a rusty hinge, and a low, wet rumble from below \u2014 the harbor\u2019s heartbeat. No spoken words.\nnon_diegetic_music: A slow, dissonant synth bassline pulses beneath the rain, like a heartbeat in the dark.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 1,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara pulls the bundle from the crate as the rain intensifies, her breath misting in the cold air, and the harbor master\u2019s men begin to approach from the shadows behind the dock\u2019s edge.",
+   "prompt": "integrated_multimodal_description: Mara: [pulls the bundle from the crate with a grunt, her fingers slipping on the burlap as she lifts it, the crate groaning again as it tips sideways with her weight, water sloshing from its seams] \u2014 rain lashes her face as she turns her head to the right, the harbor master\u2019s men appearing from behind the rusted railings, their boots crunching on wet gravel as they step into the frame. Mara\u2019s left hand grips the bundle tighter as she stumbles backward, her right foot slipping on a slick puddle near the crate\u2019s base; the bundle shifts slightly, its weight pressing against her ribs; the harbor master\u2019s men draw closer, their shadows stretching across the wet dock as they scan the area, their voices low and tense, a rustle of rain-soaked coats in the air as one of them raises a gloved hand toward the crate\u2019s hinges, ready to unlock it. Harbor Master says <d>[English] You\u2019re late, Mara. The gates close at dawn. The crate\u2019s locked. The key\u2019s in the lock.</d> Low-angle tracking shot, following Mara\u2019s movement as she steps backward, the crate\u2019s edge tilting with her motion, rain streaking the lens, the harbor master\u2019s men entering the frame from the right, their silhouettes sharp against the flickering neon glow of the dockside sign. Sodium-vapour light, flickering green, casting long shadows across the wet docks, the rain\u2019s reflection glinting off the water\u2019s surface. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: Rain intensifies, the distant squawk of gulls fades, replaced by the crunch of boots on wet gravel, the low rumble of the harbor\u2019s heartbeat deepens, and the rustle of rain-slicked coats as the harbor master\u2019s men move closer. A low, dissonant synth bassline continues beneath the rain, now slightly distorted by the wind.\nnon_diegetic_music: A slow, dissonant synth bassline pulses beneath the rain, now slightly distorted by the wind, the beat syncing with the men\u2019s steps as they approach.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 2,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara hears the gates closing and bolts for the lighthouse at the end of the harbor wall.",
+   "prompt": "integrated_multimodal_description: a rain-slick stone harbor at night, fishing boats knocking together. Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Harbor Master. Mara: [ears twitch as the distant groan of the gate\u2019s mechanism echoes behind her \u2014 a slow, metallic sigh \u2014 she turns, sprinting sideways, her boots kicking up spray as she dodges a puddle near the dock\u2019s edge, the bundle shifting against her back as she leans into the run]. Mara: [sprints through the rain-slicked dock, her right hand gripping the bundle\u2019s burlap tighter, left arm swinging for balance, her boots slipping on wet planks as she veers left toward the rusted iron railing that marks the harbor\u2019s edge; the lighthouse\u2019s silhouette looms ahead, a jagged white shape against the darkening sky \u2014 she vaults over the railing\u2019s edge, her body twisting mid-air as she lands hard on the uneven stone walkway, the rain drumming down on her jacket as she scrambles forward, the bundle\u2019s weight straining her ribs, her breath ragged with exertion]. Low-angle tracking shot, following Mara\u2019s sprint as she dives over the railing, the camera tilting upward as she leaps, then pans right to reveal the lighthouse\u2019s silhouette against the stormy sky, rain streaking the lens as the camera follows her stumble onto the stone walkway. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: The gate\u2019s closing mechanism groans louder \u2014 a metallic, grinding sound \u2014 as Mara sprints. The rain intensifies, the crunch of boots on wet gravel fades as she moves into the open air. The wind picks up, carrying the distant murmur of the harbor\u2019s heartbeat, now muffled by the storm. The lighthouse\u2019s beacon pulses \u2014 a low, steady hum \u2014 as Mara\u2019s breaths come ragged, her heart pounding. The synth bassline from earlier grows distorted, warped by the wind, then cuts abruptly as she reaches the stone path. No spoken words.\nnon_diegetic_music: None.",
+   "direction_id": "d1",
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 3,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara scrambles toward the lighthouse, the bundle pressing against her ribs, rain slashing her face as she lunges forward \u2014 the lighthouse\u2019s light flickers behind her, a dying ember in the storm. She\u2019s not alone. The Harbor Master\u2019s men are closing in from behind, their boots crunching over wet stone as they climb the harbor wall\u2019s edge, their shadows stretching like claws across the slick surface. One of them raises a gloved hand toward the lighthouse\u2019s lantern \u2014 the light trembles, then flickers \u2014 as if the storm itself is resisting them. Mara doesn\u2019t look back. She doesn\u2019t need to. Her breath is ragged, her body screaming with exertion, but her eyes are fixed ahead \u2014 the only thing left between her and the gates closing at dawn. The rain drums harder, the harbor\u2019s heartbeat fades into a whisper, and the lighthouse\u2019s beacon \u2014 now a single, trembling pulse \u2014 is all that remains of the world that might still let her through. ",
+   "prompt": "integrated_multimodal_description: a rain-slick stone harbor at night, fishing boats knocking together. Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Harbor Master: a gaunt man in a rain-slicked overcoat, eyes sharp and watchful, holding a brass key in his gloved hand. Mara lunges forward, the bundle\u2019s weight straining her ribs as she scrambles over the stone walkway, rain slicing her face and the lighthouse\u2019s flickering light trembling behind her \u2014 the Harbor Master\u2019s men are now visible, climbing the harbor wall\u2019s edge, their boots crunching on wet stone, one of them raising a gloved hand toward the lantern as the light trembles, the storm\u2019s wind howling through the gap between the wall and the lighthouse\u2019s base. Mara doesn\u2019t look back \u2014 she\u2019s already moving toward the lighthouse\u2019s shadowed entrance, her body twisting with every step, the rain drumming on her jacket, the harbor\u2019s heartbeat now a distant whisper. The lighthouse\u2019s beacon flickers \u2014 a single, trembling pulse \u2014 as if the storm itself is resisting them.\noverall_soundscape: Rain intensifies, the wind howls through the gap between the wall and the lighthouse\u2019s base, the lighthouse\u2019s beacon flickers \u2014 a low, steady hum \u2014 as Mara\u2019s breaths come ragged, her heart pounding. The Harbor Master\u2019s men\u2019s boots crunch on wet stone, their voices low and tense, a rustle of rain-soaked coats in the air as one of them raises a gloved hand toward the lantern, the wind howling through the gap between the wall and the lighthouse\u2019s base \u2014 the harbor\u2019s heartbeat, now a distant whisper, fades into the storm\u2019s roar. No spoken words.\nnon_diegetic_music: None.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  }
+ ]
+}

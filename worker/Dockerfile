@@ -82,7 +82,9 @@ FROM ${FV_SERVE_IMAGE} AS fv
 # glob COPY resolves every name into a full copy (the first build doubled
 # them to an 836 MB layer), so gather them with cp -a into one directory the
 # final stage copies as a directory, which keeps the links.
-RUN mkdir -p /cudnn && cp -a /usr/lib/x86_64-linux-gnu/libcudnn*.so* /cudnn/
+# fastvideo-rs dropped cuDNN from the serve image (ADR-0024 step 3d: no served path calls it, and neither
+# h3-rs nor fastwan-rs does): the directory stays empty on a new base and the copy and the check below skip it.
+RUN mkdir -p /cudnn && { cp -a /usr/lib/x86_64-linux-gnu/libcudnn*.so* /cudnn/ 2>/dev/null || true; }
 
 # ---- stage 3: the worker -------------------------------------------------------
 FROM ubuntu:22.04
@@ -100,7 +102,7 @@ COPY --from=fv /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
 RUN echo /usr/local/cuda-13.4/lib64 > /etc/ld.so.conf.d/cuda.conf && ldconfig \
  && for f in /opt/fastvideo-rs/bin/fv-serve /opt/fastvideo-rs/bin/llama-server /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
              /usr/local/cuda-13.4/lib64/libcublasLt.so.13 /usr/local/cuda-13.4/lib64/libcublas.so.13 \
-             /usr/local/cuda-13.4/lib64/libnvrtc.so.13 /usr/lib/x86_64-linux-gnu/libcudnn.so.9; do \
+             /usr/local/cuda-13.4/lib64/libnvrtc.so.13 $(ls /usr/lib/x86_64-linux-gnu/libcudnn.so.9 2>/dev/null); do \
       if ldd "$f" | grep 'not found' | grep -v libcuda.so; then echo "unresolved: $f"; exit 1; fi; done \
  && ffmpeg -hide_banner -encoders | grep -q ' libx264 ' && ffmpeg -hide_banner -encoders | grep -q ' aac '
 COPY --from=engines /out/h3 /out/fastwan /opt/studio/bin/

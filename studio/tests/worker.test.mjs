@@ -524,6 +524,62 @@ describe("live streams on the pod", () => {
   });
 });
 
+describe("crowd steering over Twilio", () => {
+  const sign = async (token, url, params) => {
+    const keys = Object.keys(params).sort();
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+    return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(url + keys.map((k) => k + params[k]).join(""))))));
+  };
+  const send = async (e, params, { token = "tok", url = "https://studio.example/api/channels/twilio" } = {}) => {
+    const form = new URLSearchParams(params);
+    return worker.fetch(new Request(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": await sign(token, url, params) }, body: form }), e);
+  };
+  const text = async (r) => (await r.text()).replace(/<[^>]+>/g, "");
+
+  test("the route does not exist without a token, and a wrong signature is refused", async () => {
+    globalThis.fetch = fakeWorld();
+    assert.equal((await send(env({}), { From: "+1555", Body: "hi" })).status, 404);
+    const e = env({ TWILIO_AUTH_TOKEN: "tok" });
+    assert.equal((await send(e, { From: "+1555", Body: "hi" }, { token: "other" })).status, 403);
+    assert.equal((await worker.fetch(new Request("https://studio.example/api/channels/twilio", { method: "GET" }), e)).status, 405);
+  });
+
+  test("JOIN binds a sender, text steers, a code steers once, LEAVE unbinds; the sender reaches the pod hashed", async () => {
+    const e = env({ TWILIO_AUTH_TOKEN: "tok", PUBLIC_BASE_URL: "https://studio.example" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const posts = [];
+    globalThis.fetch = fakeWorld({ pod: {
+      "/story/story_a/directions": (c) => { posts.push(c.body); return { id: "d1", state: "queued" }; },
+      "/story/story_gone/directions": () => new Response(JSON.stringify({ error: "no such story stream on this pod" }), { status: 404 }),
+      "/story": () => ({ streams: [{ id: "story_a", code: "K7QX2M", title: "Harbor", state: "running" }, { id: "story_old", code: "ZZZZZZ", state: "ended" }] }),
+    } });
+    const from = "whatsapp:+15550001";
+    assert.match(await text(await send(e, { From: from, Body: "the storm breaks" })), /JOIN/, "not bound yet");
+    assert.match(await text(await send(e, { From: from, Body: "JOIN NOPE99" })), /not a running stream/);
+    assert.match(await text(await send(e, { From: from, Body: "join k7qx2m" })), /joined Harbor/);
+    assert.match(await text(await send(e, { From: from, Body: "the storm breaks" })), /Got it/);
+    assert.deepEqual([posts[0].text, posts[0].channel, posts[0].sender.length], ["the storm breaks", "whatsapp", 16]);
+    assert.ok(!JSON.stringify(posts).includes("5550001"), "the number never reaches the pod");
+    assert.match(await text(await send(e, { From: "+15559999", Body: "K7QX2M: a ship appears" })), /Got it/);
+    assert.deepEqual([posts[1].text, posts[1].channel], ["a ship appears", "sms"]);
+    assert.match(await text(await send(e, { From: "+15559999", Body: "ZZZZZZ: late" })), /not a running stream/, "an ended stream cannot be joined");
+    assert.match(await text(await send(e, { From: from, Body: "LEAVE" })), /left/);
+    assert.match(await text(await send(e, { From: from, Body: "again" })), /JOIN/);
+    // A binding to a stream the pod no longer has is dropped.
+    await e.UPLOADS.put(`studio/story-bindings/${(await (async () => { const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`story-sender:${from}`))); return [...d].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join(""); })())}.json`, JSON.stringify({ storyId: "story_gone" }));
+    assert.match(await text(await send(e, { From: from, Body: "hello" })), /has ended/);
+    assert.match(await text(await send(e, { From: from, Body: "hello" })), /JOIN/);
+  });
+
+  test("STORY_ALLOWED_SENDERS limits who may steer", async () => {
+    const e = env({ TWILIO_AUTH_TOKEN: "tok", STORY_ALLOWED_SENDERS: "+15550001" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    globalThis.fetch = fakeWorld({ pod: { "/story": () => ({ streams: [] }) } });
+    assert.match(await text(await send(e, { From: "+15559999", Body: "JOIN K7QX2M" })), /not allowed/);
+    assert.match(await text(await send(e, { From: "+15550001", Body: "JOIN K7QX2M" })), /not a running stream/);
+  });
+});
+
 describe("segments on the pod", () => {
   const podEnvVars = { POD_IMAGE: "ghcr.io/x/studio:sha-1" };
   const fvModel = catalog.models.find((m) => m.engine === "fastvideo").id;
@@ -553,6 +609,55 @@ describe("segments on the pod", () => {
     assert.equal(r.status, 202, JSON.stringify(await r.clone().json()));
     assert.equal((await r.json()).continuity, "none");
     assert.ok(!world.calls.some((c) => /\/warm/.test(c.url || c.path || "")), "an h3 segment is a job: nothing to warm");
+  });
+
+  test("a story stream: validated here, then every call goes to the pod with its token", async () => {
+    const e = env(podEnvVars);
+    const world = { premise: "A lighthouse keeper on a stormy island.", style: "35mm film", entities: [] };
+    const open = { world, generation: { model: "h3-plug4", lookahead: 2 } };
+    // No pod: 409. Bad requests never reach it.
+    globalThis.fetch = fakeWorld();
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: open }), e)).status, 409);
+    for (const bad of [{ ...open, world: { premise: " " } }, { ...open, world: { premise: "x".repeat(50_001) } }, { ...open, generation: { model: "fasth3-v2" } }, { ...open, generation: { model: "nope" } }, { ...open, generation: {} }, { ...open, title: 5 }]) {
+      const r = await worker.fetch(req("/api/story", { method: "POST", body: bad }), e);
+      assert.equal(r.status, 400, JSON.stringify(bad).slice(0, 120));
+    }
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const seen = [];
+    const world2 = fakeWorld({
+      pod: {
+        // The fake matches by prefix in order: most specific first.
+        "/story/story_ab12/directions": (c) => { seen.push(`direction ${c.body.text}`); return { id: "d1", state: "queued" }; },
+        "/story/story_ab12/ack": (c) => { seen.push(`ack ${c.body.watched}`); return { watched: c.body.watched, state: "running" }; },
+        "/story/story_ab12/events": () => { seen.push("events"); return { events: [], last: 3 }; },
+        "/story/story_ab12": (c) => { seen.push(`${c.method} /story/story_ab12`); return { id: "story_ab12", state: c.method === "DELETE" ? "stopped" : "running", segments: [] }; },
+        "/story/snapshots": () => { seen.push("GET /story/snapshots"); return { snapshots: [] }; },
+        "/story": (c) => { seen.push(`${c.method} /story`); return c.method === "POST" ? new Response(JSON.stringify({ id: "story_ab12", state: "running" }), { status: 201, headers: { "Content-Type": "application/json" } }) : { streams: [] }; },
+      },
+    });
+    globalThis.fetch = world2;
+    let r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 201);
+    // A saved story: listed, resumed by id (no world needed), a bad id refused.
+    assert.equal((await worker.fetch(req("/api/story/snapshots"), e)).status, 200);
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: { resume: "story_ab12" } }), e)).status, 201);
+    assert.equal((await worker.fetch(req("/api/story", { method: "POST", body: { resume: "../x" } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/snapshots", { method: "DELETE" }), e)).status, 405);
+    assert.deepEqual(seen.splice(1), ["GET /story/snapshots", "POST /story"]);
+    assert.equal(world2.calls.at(-1).auth, "Bearer podtok");
+    assert.equal((await (await worker.fetch(req("/api/story"), e)).json()).streams.length, 0);
+    assert.equal((await (await worker.fetch(req("/api/story/story_ab12"), e)).json()).state, "running");
+    await worker.fetch(req("/api/story/story_ab12/events?since=3"), e);
+    await worker.fetch(req("/api/story/story_ab12/events?since=zz"), e);
+    r = await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "the storm breaks" } }), e);
+    assert.equal(r.status, 202);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "" } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/directions", { method: "POST", body: { text: "x".repeat(501) } }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/ack", { method: "POST", body: { watched: 2 } }), e)).status, 200);
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/ack", { method: "POST", body: { watched: -1 } }), e)).status, 400);
+    assert.equal((await (await worker.fetch(req("/api/story/story_ab12", { method: "DELETE" }), e)).json()).state, "stopped");
+    assert.equal((await worker.fetch(req("/api/story/story_ab12/events", { method: "POST", body: {} }), e)).status, 405);
+    assert.deepEqual(seen, ["POST /story", "GET /story", "GET /story/story_ab12", "events", "events", "direction the storm breaks", "ack 2", "DELETE /story/story_ab12"]);
   });
 
   test("next, status, session and close go to the pod", async () => {

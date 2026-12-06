@@ -6,6 +6,7 @@
 //! `catalog/catalog.json`; `docs/design.md` has the reasoning.
 
 pub mod catalog;
+pub mod director;
 pub mod engines;
 pub mod errors;
 pub mod flags;
@@ -21,6 +22,8 @@ pub mod r2;
 pub mod rp;
 pub mod serve;
 pub mod sidecar;
+pub mod steer;
+pub mod story;
 pub mod upsampler;
 pub mod weights;
 pub mod worker;

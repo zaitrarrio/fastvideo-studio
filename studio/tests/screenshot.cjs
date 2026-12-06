@@ -28,6 +28,7 @@ const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=u
 const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
 const FAMILY = opt("--family", "h3");
+const STORY = args.includes("--story");
 const SERVE = args.includes("--serve");
 const PORT = Number(opt("--port", 0));
 
@@ -82,6 +83,45 @@ function jobView(job, now, origin) {
   return { id: job.id, status: "IN_PROGRESS", progress: p, delayTime: 300 };
 }
 
+// ---- the mock story stream (the pod's /story, as the Worker proxies it) ----------------
+// A segment is planned every 1.2 s and ready 1.5 s later; a direction lands in the next planned one.
+const stories = new Map();
+function storyView(st, now) {
+  const t = now - st.t0, n = Math.min(Math.floor(t / 1200) + 1, st.max);
+  const segments = [];
+  for (let i = 0; i < n; i++) {
+    const planned = i * 1200, ready = t >= planned + 1500;
+    const dir = st.directions.find((d) => d.segment === i);
+    segments.push({ index: i, status: ready ? "succeeded" : "running", prompt: `segment ${i}`, summary: dir ? `Turns toward: ${dir.text}` : `beat ${i}`, cut: false, expanded_by: "llm", duration_sec: 5.2, video_url: ready ? st.origin + "/mock/video.mp4" : null });
+  }
+  return { id: st.id, title: st.body.title || null, state: st.stopped ? "stopped" : "running", mode: st.body.script ? "script" : "director", model: st.body.generation.model,
+    generation: { continuity: "last_frame" }, world: { style: st.body.world.style, entities: st.body.world.entities }, segments, queued: 0, watched: st.watched, ready: segments.filter((x) => x.status === "succeeded").length, lastEvent: 0 };
+}
+function storyRoute(req, res, url, body, origin, send) {
+  const parts = url.pathname.replace(/^\/api\/story\/?/, "").split("/").filter(Boolean);
+  if (!parts.length && req.method === "POST") {
+    const b = JSON.parse(body.toString() || "{}");
+    const st = { id: "story_mock1", body: b, t0: Date.now(), max: 6, origin, directions: [], watched: 0, stopped: false, events: [] };
+    stories.set(st.id, st); st.events.push({ seq: 1, at_ms: 0, type: "stream.started", data: {} });
+    return send(res, 201, storyView(st, Date.now()));
+  }
+  if (parts[0] === "snapshots" && req.method === "GET") return send(res, 200, { snapshots: [{ id: "story_old1", title: "Harbor Lights", model: "h3-plug4", segments: 7, saved_ms: Date.now() - 3600_000, state: "ended" }] });
+  const st = stories.get(parts[0]);
+  if (!st) return send(res, 404, { error: "the pod answered 404 on /story: no such story stream on this pod" });
+  if (parts.length === 1 && req.method === "GET") return send(res, 200, storyView(st, Date.now()));
+  if (parts.length === 1 && req.method === "DELETE") { st.stopped = true; const v = storyView(st, Date.now()); stories.delete(st.id); return send(res, 200, v); }
+  if (parts[1] === "events") { const since = Number(url.searchParams.get("since")) || 0; return send(res, 200, { events: st.events.filter((e) => e.seq > since), last: st.events.length }); }
+  if (parts[1] === "directions") {
+    const d = JSON.parse(body.toString() || "{}"); const seg = Math.min(Math.floor((Date.now() - st.t0) / 1200) + 1, st.max - 1);
+    st.directions.push({ text: d.text, segment: seg });
+    st.events.push({ seq: st.events.length + 1, at_ms: 0, type: "direction.queued", data: { directionId: "d" + st.directions.length, channel: "api" } });
+    st.events.push({ seq: st.events.length + 1, at_ms: 0, type: "direction.accepted", data: { directionId: "d" + st.directions.length, segmentIndex: seg } });
+    return send(res, 202, { id: "d" + st.directions.length, state: "queued" });
+  }
+  if (parts[1] === "ack") { const d = JSON.parse(body.toString() || "{}"); st.watched = Math.max(st.watched, d.watched); return send(res, 200, { watched: st.watched, state: "running" }); }
+  return send(res, 404, { error: "no such route" });
+}
+
 // ---- the server ----------------------------------------------------------------
 function startServer(media) {
   const catalog = JSON.parse(fs.readFileSync(CATALOG, "utf8"));
@@ -115,6 +155,8 @@ function startServer(media) {
         if (m[2]) { job.cancelled = true; return send(res, 200, { id: job.id, status: "CANCELLED" }); }
         return send(res, 200, jobView(job, Date.now(), origin));
       }
+      if (url.pathname === "/api/pod") return send(res, 200, { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
+      if (url.pathname.startsWith("/api/story")) return storyRoute(req, res, url, body, origin, send);
       if (url.pathname === "/api/uploads") return send(res, 201, { r2: `uploads/2026-11/mock-${decodeURIComponent(req.headers["x-file-name"] || "file")}`, bytes: body.length, mime: req.headers["content-type"] });
       if (url.pathname === "/api/info") return send(res, 200, { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", driver: "580.65.06", image: "sha-mock", catalog_version: catalog.version, versions: { h3: "0.9.0", fastwan: "0.8.1", "fv-serve": "1.4.0" }, sidecars: ["h3 fasth3-v2 (ready)"], staged: ["h3-8step-mxfp8", "h3-8step"], volume: ["h3-base", "h3-ref2va", "h3-8step", "ltx25"] });
       return send(res, 404, { error: "no such route" });
@@ -241,6 +283,55 @@ async function h3Flow(browser, base) {
   console.log(`  screenshots: ${["light", "dark", "phone"].map((k) => path.relative(ROOT, path.join(DOCS, `screenshot-${k}.png`))).join(", ")}`);
 }
 
+async function storyFlow(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await unlock(page, base);
+  await page.click('#backends [data-backend="pod"]');
+  await page.waitForSelector('#modes:not([hidden])');
+  await page.click('#families [data-family="h3"]');
+  await page.click('#models [data-model="h3-plug4"]');
+  await page.click('#modes [data-mode="story"]');
+  await page.waitForSelector("#story:not([hidden])");
+  const start = await page.$eval("#story-start", (b) => b.textContent);
+  console.log(`  story panel: start button "${start}"`);
+  // Bad input is refused on the page, before the Worker.
+  await page.click("#story-start");
+  await page.waitForFunction(() => !document.getElementById("story-resume-row").hidden, null, { timeout: 5000 });
+  const opts = await page.$$eval("#story-resume option", (o) => o.map((x) => x.textContent));
+  if (opts.length !== 2 || !/Harbor Lights · h3-plug4 · 7 segments/.test(opts[1])) throw new Error(`resume list: ${opts}`);
+  console.log(`  resume list: ${opts[1].slice(0, 60)}`);
+  const e1 = await page.$eval("#story-err", (e) => e.textContent);
+  if (!/premise/i.test(e1)) throw new Error(`no premise error: ${e1}`);
+  await page.fill("#story-premise", "Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port.");
+  await page.fill("#story-style", "35mm film, sodium-vapour light");
+  await page.fill("#story-cast", "mara | character | Mara | a wiry woman, silver hair\nharbor | location | the harbor | a rain-slick stone harbor");
+  await page.click("#story-start");
+  await page.waitForSelector("#story-live:not([hidden])", { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelectorAll("#story-list .item").length >= 2, null, { timeout: 15000 });
+  await page.waitForFunction(() => { const a = document.getElementById("story-video-a"); return a.src && a.readyState >= 2; }, null, { timeout: 15000 });
+  console.log(`  story: ${await page.$eval("#story-text", (e) => e.textContent)}`);
+  await page.fill("#story-direction", "Mara spots a lighthouse and runs for it");
+  await page.click("#story-steer");
+  await page.waitForFunction(() => /goes into segment/.test(document.getElementById("story-log").textContent), null, { timeout: 8000 });
+  await page.waitForFunction(() => /Turns toward: Mara spots a lighthouse/.test(document.getElementById("story-list").textContent), null, { timeout: 8000 });
+  console.log("  steered: the direction is in the log and in a segment's summary");
+  // A reload follows the story the pod still runs.
+  await page.reload();
+  await page.waitForSelector("#story:not([hidden])", { timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => !document.getElementById("story-live").hidden, null, { timeout: 8000 });
+  console.log("  reload: the story is followed again");
+  await page.screenshot({ path: path.join(DOCS, "screenshot-story.png") });
+  await page.click("#story-stop");
+  await page.waitForFunction(() => !document.getElementById("story-form").hidden, null, { timeout: 8000 });
+  await ctx.close();
+  if (errors.length) throw new Error(`page errors: ${errors.join(" | ")}`);
+  console.log("  story flow OK");
+}
+
 async function main() {
   const media = makeMedia();
   const server = await startServer(media);
@@ -250,7 +341,8 @@ async function main() {
   const { chromium } = require("playwright");
   const browser = await chromium.launch();
   try {
-    if (FAMILY === "h3") await h3Flow(browser, base);
+    if (STORY) await storyFlow(browser, base);
+    else if (FAMILY === "h3") await h3Flow(browser, base);
     else {
       const expect = { fastwan: "fastwan-1.3b", ltx: "ltx25-distill-sol", wan: "fastwan22-ti2v-5b", "fv-h3": "fasth3-4step-vsa" }[FAMILY];
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });

@@ -1,0 +1,78 @@
+{
+ "id": "story_c3a290ac14a4",
+ "model": "h3-plug4",
+ "generation": {
+  "continuity": "last_frame",
+  "segmentSeconds": 5.0,
+  "lookahead": 2,
+  "bufferSegments": 4,
+  "maxSegments": 4,
+  "upsample": true,
+  "resolution": "480p",
+  "aspectRatio": "16:9",
+  "seed": 7
+ },
+ "world": {
+  "style": "35mm film, anamorphic, sodium-vapour light, heavy rain.",
+  "entities": [
+   {
+    "id": "mara",
+    "kind": "character",
+    "name": "Mara",
+    "descriptor": "a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket"
+   },
+   {
+    "id": "harbor",
+    "kind": "location",
+    "name": "the harbor",
+    "descriptor": "a rain-slick stone harbor at night, fishing boats knocking together"
+   }
+  ]
+ },
+ "segments": [
+  {
+   "index": 0,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara moves through the wet docks, boots splashing in shallow puddles, her breath fogging in the cold air. She\u2019s crouched low, clutching a bundle wrapped in oilskin, eyes darting left and right. A rusted crane looms overhead, its shadow stretching across the cobblestones. The harbor is silent except for the distant groan of a ship\u2019s engine and the drip-drip of rain on metal. A lone figure in a wool coat walks down the pier ahead \u2014 not looking back. Mara\u2019s fingers tighten on the bundle. She\u2019s one step away from the hidden door behind the wharf\u2019s rusted railing.",
+   "prompt": "integrated_multimodal_description: a rain-slick stone harbor at night, fishing boats knocking together. Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Mara\u2019s heel kicks up a slick puddle as she shifts her weight, lowering herself further behind the rusted railing. Her fingers press against the damp wood of the doorframe, trembling slightly. The rain hammers the metal overhead, echoing the distant groan of the ship\u2019s engine. She\u2019s not looking at the figure ahead \u2014 she\u2019s focused on the lock. One more breath. One more step. Mara\u2019s thumb scrapes against the latch of the hidden door behind the railing. Her breath fogs the cold metal. A heavy boot echoes from the pier ahead \u2014 slow, deliberate \u2014 then stops. She doesn\u2019t flinch. Her fingers tighten on the oilskin bundle. She\u2019s not looking at the figure \u2014 she\u2019s focused on the lock. low-angle, tracking close behind Mara\u2019s shoulder as she leans into the door, camera tilting down to show her fingers on the latch. overcast, wet, with a blue-gray haze from the rain. The harbor is dimly lit by flickering lanterns and the glow of distant ship lights. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: rain tapping against the metal railing, distant groan of a ship\u2019s engine, the wet crunch of boots on cobblestone, a low hum of the harbor\u2019s machinery, and Mara\u2019s ragged breath. No spoken words.\nnon_diegetic_music: low, tense string bass line with a ticking clock motif in the background, building in rhythm with each step.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 1,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara\u2019s thumb scrapes the latch with a metallic click \u2014 the hidden door groans open just enough to reveal a narrow passageway beneath the wharf.",
+   "prompt": "integrated_multimodal_description: a rain-slick stone harbor at night, fishing boats knocking together. Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Mara\u2019s thumb scrapes the latch of the hidden door behind the rusted railing \u2014 the metal groans open, revealing a narrow passageway beneath the wharf. Her breath fogs the cold air as she steps forward, oilskin bundle pressed tight against her side. Mara\u2019s left foot slides into the passage, followed by her right, her body crouched low as she moves through the narrow opening. Her fingers brush the damp stone wall, steadying herself. The rain continues to hammer the metal overhead, but the groan of the ship\u2019s engine fades as she disappears into the shadows. low-angle, tracking close behind Mara\u2019s shoulder as she steps into the passage, camera tilting slightly downward to reveal the narrow, damp tunnel beneath the wharf. The camera follows her movement, emphasizing the confined space and the wet, cold air. overcast, wet, with a blue-gray haze from the rain, now dimmed by the interior of the tunnel. Flickering lanterns from above cast long, wavering shadows along the walls. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: rain tapping against the metal railing, the wet crunch of boots on cobblestone fading as Mara enters the tunnel, the groan of the ship\u2019s engine replaced by the drip of water from the ceiling and the distant hum of harbor machinery. Mara\u2019s ragged breath echoes in the narrow space. No spoken words.\nnon_diegetic_music: low, tense string bass line with a ticking clock motif in the background, now muted by the sudden darkness and dampness of the tunnel.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 2,
+   "status": "succeeded",
+   "expanded_by": "fallback",
+   "expand_error": "http://127.0.0.1:18080/v1/chat/completions: Network Error: Network Error: Error encountered in the status line: timed out reading response",
+   "cut": false,
+   "summary": "",
+   "prompt": "Mara hears the gates and runs for the lighthouse at the end of the harbor wall 35mm film, anamorphic, sodium-vapour light, heavy rain.",
+   "direction_id": "d1",
+   "duration_sec": 5.166666666666667
+  },
+  {
+   "index": 3,
+   "status": "succeeded",
+   "expanded_by": "fallback",
+   "expand_error": "timeout after 30 s",
+   "cut": false,
+   "summary": "",
+   "prompt": "integrated_multimodal_description: a rain-slick stone harbor at night, fishing boats knocking together. Mara: a wiry woman in her thirties, cropped silver hair, an oil-stained green flight jacket. Mara\u2019s thumb scrapes the latch of the hidden door behind the rusted railing \u2014 the metal groans open, revealing a narrow passageway beneath the wharf. Her breath fogs the cold air as she steps forward, oilskin bundle pressed tight against her side. Mara\u2019s left foot slides into the passage, followed by her right, her body crouched low as she moves through the narrow opening. Her fingers brush the damp stone wall, steadying herself. The rain continues to hammer the metal overhead, but the groan of the ship\u2019s engine fades as she disappears into the shadows. low-angle, tracking close behind Mara\u2019s shoulder as she steps into the passage, camera tilting slightly downward to reveal the narrow, damp tunnel beneath the wharf. The camera follows her movement, emphasizing the confined space and the wet, cold air. overcast, wet, with a blue-gray haze from the rain, now dimmed by the interior of the tunnel. Flickering lanterns from above cast long, wavering shadows along the walls. 35mm film, anamorphic, sodium-vapour light, heavy rain.\noverall_soundscape: rain tapping against the metal railing, the wet crunch of boots on cobblestone fading as Mara enters the tunnel, the groan of the ship\u2019s engine replaced by the drip of water from the ceiling and the distant hum of harbor machinery. Mara\u2019s ragged breath echoes in the narrow space. No spoken words.\nnon_diegetic_music: low, tense string bass line with a ticking clock motif in the background, now muted by the sudden darkness and dampness of the tunnel. 35mm film, anamorphic, sodium-vapour light, heavy rain.",
+   "direction_id": null,
+   "duration_sec": 5.166666666666667
+  }
+ ]
+}

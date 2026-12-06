@@ -1,0 +1,50 @@
+{
+ "id": "story_10d1d6b5b56f",
+ "model": "ltx25-distill-sol",
+ "generation": {
+  "continuity": "native",
+  "segmentSeconds": 5.0,
+  "lookahead": 2,
+  "bufferSegments": 3,
+  "maxSegments": 3,
+  "upsample": true,
+  "resolution": "480p",
+  "aspectRatio": "16:9",
+  "seed": 7
+ },
+ "segments": [
+  {
+   "index": 0,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara moves through the rain-slicked harbor docks, her boots splashing through puddles as she scans for a way through the crowd.",
+   "prompt": "a rain-slick stone harbor at night, fishing boats knocking together Mara strides forward through the harbor, her coat flapping behind her as she slips between crates and barrels, rain pelting her face. Mara\u2019s gloved hand reaches for a rusted chain-link gate, pulling it aside with a groan. Camera: low-angle, tracking her feet as she moves Lighting: damp, gray, with flashes of neon from distant signs Sound: rain hitting metal and stone, distant shouts from dock workers, muffled engine hums, a slow, tense score building No spoken words. Music: pulsing minor-key guitar with a ticking metronome 35mm film, anamorphic, sodium-vapour light, heavy rain.",
+   "direction_id": null,
+   "duration_sec": 5.041666666666667
+  },
+  {
+   "index": 1,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara hears the gates and runs for the lighthouse at the end of the harbor wall",
+   "prompt": "a rain-slick stone harbor at night, fishing boats knocking together Mara: Mara, her coat flapping behind her, boots splashing through puddles, her gloved hand gripping a rusted chain-link gate, pulling it aside with a groan Mara hears the gates and runs for the lighthouse at the end of the harbor wall Mara sprints across the slick docks, her coat flapping behind her as she veers between stacked crates and overturned barrels. Her boots slap against the wet stone as she leaps over a rusted pipe and dives beneath a collapsed gangway, her gloved fingers gripping the edge of a rusted iron railing as she pulls herself up, her breath ragged. Sound: rain hitting metal and stone, distant shouts from dock workers, muffled engine hums, a slow, tense score building No spoken words.",
+   "direction_id": "d1",
+   "duration_sec": 5.0
+  },
+  {
+   "index": 2,
+   "status": "succeeded",
+   "expanded_by": "llm",
+   "expand_error": null,
+   "cut": false,
+   "summary": "Mara breaches the gangway's shadow and vaults into the lighthouse\u2019s iron stairwell, rain still pelting her as she climbs \u2014 the gates closing behind her with a final, echoing groan. A single lantern flickers above her head, casting a yellow pool over the steps, and the lighthouse\u2019s tower looms like a broken tooth against the storm.",
+   "prompt": "a rain-slick stone harbor at night, fishing boats knocking together Mara: Mara, her coat flapping behind her, boots splashing through puddles, her gloved hand gripping a rusted chain-link gate, pulling it aside with a groan Mara\u2019s gloved fingers grip the rusted iron railing as she hauls herself up, her breath ragged, the rain pelting her face as she climbs the stairwell of the lighthouse \u2014 the gates behind her slam shut with a final, echoing groan. Mara pulls herself up the iron railing, her boots slipping on wet stone as she ascends the spiraling stairs. Sound: rain hitting metal and stone, distant shouts from dock workers muffled by the storm, a slow, tense score building \u2014 the lantern flickers with a soft hum, then a low, metallic groan as the gates close behind her. No spoken words.",
+   "direction_id": null,
+   "duration_sec": 5.0
+  }
+ ]
+}

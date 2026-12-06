@@ -58,6 +58,8 @@ async function handleApi(request, env, url) {
   const method = request.method.toUpperCase();
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: noStore() });
   if (path === "/api/catalog") return method === "GET" ? json(catalog) : methodNotAllowed("GET");
+  // A crowd channel is authenticated by its provider's signature, not the studio token.
+  if (path === "/api/channels/twilio") return method === "POST" ? twilioWebhook(request, env, url) : methodNotAllowed("POST");
   requireToken(request, env);
   if (method === "POST") requireSameOrigin(request, url);
 
@@ -83,6 +85,23 @@ async function handleApi(request, env, url) {
   }
   const seg = path.match(/^\/api\/segments\/([A-Za-z0-9_.-]+)$/);
   if (seg) return method === "GET" ? segmentStatus(seg[1], env) : methodNotAllowed("GET");
+  if (path === "/api/story") {
+    if (method === "POST") return storyOpen(request, env);
+    if (method === "GET") return storyList(env);
+    return methodNotAllowed("GET, POST");
+  }
+  if (path === "/api/story/snapshots") return method === "GET" ? storySnapshots(env) : methodNotAllowed("GET");
+  const story = path.match(/^\/api\/story\/([A-Za-z0-9_-]{1,64})(?:\/(events|directions|ack))?$/);
+  if (story) {
+    const [, id, sub] = story;
+    if (!sub) {
+      if (method === "GET") return storyStatus(id, env);
+      if (method === "DELETE") return storyStop(id, env);
+      return methodNotAllowed("GET, DELETE");
+    }
+    if (sub === "events") return method === "GET" ? storyEvents(id, url, env) : methodNotAllowed("GET");
+    return method === "POST" ? storyPost(id, sub, request, env) : methodNotAllowed("POST");
+  }
   if (path === "/api/streams") return method === "POST" ? streamOpen(request, env) : methodNotAllowed("POST");
   const stream = path.match(/^\/api\/streams\/([A-Za-z0-9_-]+)(\/commands)?$/);
   if (stream && stream[2]) return method === "POST" ? streamCommand(stream[1], request, env) : methodNotAllowed("POST");
@@ -495,6 +514,146 @@ async function segmentStreamClose(id, env) {
   const rec = await podRequired(env);
   await pod(env, rec, `/segments/streams/${id}`, { method: "DELETE", timeoutMs: 60_000 });
   return json({ stream_id: id, state: "closed" });
+}
+
+// ---- story streams on the pod (docs/story-streams.md) ---------------------------
+// A world bible (premise, style, cast), a direction queue and a pipeline that plans the next segment
+// while the last renders, chained on the last frame (an h3-engine model). The pod does the work; these
+// routes validate the request, check the model and forward.
+async function storyOpen(request, env) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  // A saved story goes on: the same world, cast and ledger, rendered from text (the pod keeps the snapshot in the bucket).
+  if (body.resume !== undefined) {
+    if (typeof body.resume !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.resume)) throw new HttpError(400, "resume: a story id");
+    const rec = await podRequired(env);
+    return json(await pod(env, rec, "/story", { method: "POST", body: { resume: body.resume }, timeoutMs: 60_000 }), 201);
+  }
+  const w = body.world;
+  if (!w || typeof w !== "object" || typeof w.premise !== "string" || !w.premise.trim()) throw new HttpError(400, "world.premise is required");
+  if (w.premise.length > 50_000) throw new HttpError(400, "world.premise is over 50,000 characters");
+  // An h3-engine model chains on the last frame; a fastvideo-rs model keeps its own state in fv-serve's segment session.
+  const model = catalog.models.find((m) => m.id === body.generation?.model && (segmentChains(m) || (m.engine === "fastvideo" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v"))));
+  if (!model) throw new HttpError(400, `generation.model ${JSON.stringify(body.generation?.model)}: an h3-engine model that does text to video and first-frame to video, or a fastvideo-rs model that does text to video`);
+  if (body.title != null && (typeof body.title !== "string" || body.title.length > 200)) throw new HttpError(400, "title must be a string of at most 200 characters");
+  const rec = await podRequired(env);
+  // The story's thread loads the model itself (no request waits on it), but a cold fastvideo-rs model is staged first like a segment session.
+  if (model.engine === "fastvideo") await podWarm(env, rec, model.id, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
+  return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
+}
+
+async function storySnapshots(env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/story/snapshots", { timeoutMs: 60_000 }));
+}
+
+async function storyList(env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/story", { timeoutMs: 30_000 }));
+}
+
+async function storyStatus(id, env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}`, { timeoutMs: 30_000 }));
+}
+
+async function storyEvents(id, url, env) {
+  const since = Number(url.searchParams.get("since"));
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}/events?since=${Number.isInteger(since) && since >= 0 ? since : 0}`, { timeoutMs: 30_000 }));
+}
+
+async function storyPost(id, sub, request, env) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  if (sub === "directions") {
+    if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text is required");
+    if (body.text.length > 500) throw new HttpError(400, "a direction is at most 500 characters");
+  } else if (!Number.isInteger(body.watched) || body.watched < 0) {
+    throw new HttpError(400, "watched must be a non-negative integer (the segments played)");
+  }
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}/${sub}`, { method: "POST", body, timeoutMs: 30_000 }), sub === "directions" ? 202 : 200);
+}
+
+async function storyStop(id, env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, `/story/${id}`, { method: "DELETE", timeoutMs: 60_000 }));
+}
+
+// ---- crowd steering: Twilio SMS and WhatsApp (docs/story-streams.md) ---------------------------
+// Point a Twilio number's (or WhatsApp sender's) messaging webhook at POST /api/channels/twilio and set
+// TWILIO_AUTH_TOKEN; the route does not exist without it. Grammar (unreel-cloudflare's): `JOIN K7QX2M`
+// binds the sender to the story with that code, after which any text steers it; `K7QX2M: the storm
+// breaks` steers once; `LEAVE` unbinds. STORY_ALLOWED_SENDERS (comma separated, Twilio's From) limits who may.
+// A sender is stored hashed (R2 studio/story-bindings/<hash>.json) and goes to the pod as that hash.
+const TWILIO_JOIN = /^\s*JOIN\s+([A-Z0-9]{6})\s*$/i;
+const TWILIO_ONCE = /^\s*([A-Z0-9]{6})\s*:\s*([\s\S]+)$/i;
+
+export async function twilioSignatureOk(token, url, params, signature) {
+  const keys = Object.keys(params).sort();
+  const data = url + keys.map((k) => k + params[k]).join("");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(token), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)));
+  const want = btoa(String.fromCharCode(...mac));
+  if (want.length !== signature.length) return false;
+  let diff = 0;
+  for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ signature.charCodeAt(i);
+  return diff === 0;
+}
+
+async function hashSender(from) {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`story-sender:${from}`)));
+  return [...d].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const twiml = (msg) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response><Message>${String(msg).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</Message></Response>`, { status: 200, headers: { "Content-Type": "text/xml; charset=utf-8", "Cache-Control": "no-store" } });
+
+async function twilioWebhook(request, env, url) {
+  if (!env.TWILIO_AUTH_TOKEN) throw new HttpError(404, "not found");
+  const params = Object.fromEntries((await request.formData()).entries());
+  const base = `${(env.PUBLIC_BASE_URL || url.origin).replace(/\/+$/, "")}${url.pathname}`;
+  if (!(await twilioSignatureOk(env.TWILIO_AUTH_TOKEN, base, params, request.headers.get("x-twilio-signature") || ""))) throw new HttpError(403, "forbidden");
+  const from = String(params.From || "");
+  const allowed = String(env.STORY_ALLOWED_SENDERS || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (allowed.length && !allowed.includes(from)) return twiml("This number is not allowed to steer the stream.");
+  const body = String(params.Body || "").trim();
+  const channel = from.startsWith("whatsapp:") ? "whatsapp" : "sms";
+  const who = await hashSender(from);
+  const bindKey = `studio/story-bindings/${who}.json`;
+  if (!env.UPLOADS) throw new HttpError(503, "no UPLOADS bucket is bound to this Worker");
+  const rec = await podRecord(env);
+  const podCall = async (path, init) => pod(env, rec, path, init);
+  if (!rec) return twiml("No stream is running right now.");
+  if (/^\s*LEAVE\s*$/i.test(body)) { await env.UPLOADS.delete(bindKey); return twiml("You left the stream."); }
+  const findByCode = async (code) => (await podCall("/story", { timeoutMs: 30_000 })).streams?.find((s) => String(s.code).toUpperCase() === code.toUpperCase() && !["stopped", "ended"].includes(s.state));
+  const join = body.match(TWILIO_JOIN);
+  if (join) {
+    const st = await findByCode(join[1]);
+    if (!st) return twiml("That code is not a running stream.");
+    await env.UPLOADS.put(bindKey, JSON.stringify({ storyId: st.id, joinedAt: Date.now() }), { httpMetadata: { contentType: "application/json" } });
+    return twiml(`You joined ${st.title || "the stream"}. Text what should happen next; LEAVE to stop.`);
+  }
+  let storyId, text = body;
+  const once = body.match(TWILIO_ONCE);
+  if (once) {
+    const st = await findByCode(once[1]);
+    if (!st) return twiml("That code is not a running stream.");
+    storyId = st.id; text = once[2].trim();
+  } else {
+    const obj = await env.UPLOADS.get(bindKey);
+    if (!obj) return twiml("Text JOIN and the stream's code first.");
+    try { storyId = JSON.parse(await obj.text()).storyId; } catch { storyId = null; }
+    if (!storyId) { await env.UPLOADS.delete(bindKey); return twiml("Text JOIN and the stream's code first."); }
+  }
+  try {
+    await podCall(`/story/${storyId}/directions`, { method: "POST", body: { text, channel, sender: who }, timeoutMs: 30_000 });
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    if (/404/.test(e.message)) { await env.UPLOADS.delete(bindKey); return twiml("That stream has ended."); }
+    return twiml(`Not accepted: ${String(e.message).replace(/^the pod answered \d+ on [^:]+: /, "").slice(0, 160)}`);
+  }
+  return twiml("Got it: the story will turn toward that.");
 }
 
 // ---- uploads ---------------------------------------------------------------

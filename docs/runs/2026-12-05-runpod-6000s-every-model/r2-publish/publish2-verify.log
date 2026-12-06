@@ -1,0 +1,8 @@
+18:47:34   parts of fasth3-omni-8step-v1: 1062 in 208s (337 MB/s)
+ok   fasth3-omni-8step-v1@main-20261112: 24 files, 70.14 GB (sha256, 209s)
+18:48:59   parts of pika-h3-flex: 94 in 13s (424 MB/s)
+ok   pika-h3-flex@main-20261112: 12 files, 5.55 GB (sha256, 14s)
+18:54:50   parts of open-h3-regenerate-2k: 320 in 64s (327 MB/s)
+ok   open-h3-regenerate-2k@main-20261112: 11 files, 20.85 GB (sha256, 64s)
+19:05:18   parts of h3-8step-mxfp8: 382 in 54s (472 MB/s)
+ok   h3-8step-mxfp8@3da2ddfe1954d9cda4c05b643dc0f26007a655c5-mxfp8: 1 files, 25.60 GB (sha256, 55s)

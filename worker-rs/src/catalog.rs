@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 pub const OPS: [&str; 3] = ["generate", "info", "warm"];
 pub const UPSCALE_VALUES: [i64; 4] = [0, 2, 3, 4];
 pub const PROMPT_MAX_CHARS: usize = 2000;
+/// fastwan's causal models denoise 3 latent frames per block
+/// (`fastwan-model/src/causal.rs`): the K/V cache must hold the sink and one block.
+const CAUSAL_BLOCK_FRAMES: i64 = 3;
 /// Tasks whose prompt fv-serve lets be empty (the source media carries the content).
 pub const PROMPT_OPTIONAL_TASKS: [&str; 3] = ["extend", "retake", "a2v"];
 pub const MEDIA_INPUT_KEYS: [&str; 6] = [
@@ -313,6 +316,8 @@ pub struct Model {
     pub stage: Vec<String>,
     pub vram_gib: f64,
     pub min_sm: i64,
+    /// host RAM the model needs (GB); 0 = no floor (the worker refuses a job it cannot hold)
+    pub min_ram_gib: f64,
     pub fps: i64,
     pub audio: bool,
     pub steps: Option<i64>,
@@ -375,6 +380,7 @@ impl Model {
             stage: str_list(&spec["stage"]),
             vram_gib: spec["vram_gib"].as_f64().unwrap_or(0.0),
             min_sm: spec["min_sm"].as_f64().unwrap_or(0.0) as i64,
+            min_ram_gib: spec["min_ram_gib"].as_f64().unwrap_or(0.0),
             fps: spec["fps"].as_f64().unwrap_or(24.0) as i64,
             audio: truthy(&spec["audio"]),
             steps: spec["steps"].as_f64().map(|f| f as i64),
@@ -786,8 +792,10 @@ impl Catalog {
         if prompt.is_empty() && !PROMPT_OPTIONAL_TASKS.contains(&task_id.as_str()) {
             return Err(bad("prompt is required".into()));
         }
+        // The page sends every field; an empty negative prompt is none.
         let negative = match obj.get("negative_prompt") {
             None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.is_empty() => None,
             Some(v) => {
                 if !model.negative_prompt {
                     return Err(bad(format!("model {} takes no negative_prompt", model.id)));
@@ -889,6 +897,21 @@ impl Catalog {
                         )));
                     }
                 }
+            }
+        }
+        // fastwan's causal rollout needs room for the sink and one 3-frame
+        // block (`CausalRollout::new`): refuse the pair here instead of after
+        // the model has loaded.
+        if let (Some(cache), Some(sink)) = (
+            options.get("fw.cache_frames").and_then(Value::as_i64),
+            options.get("fw.sink_frames").and_then(Value::as_i64),
+        ) {
+            if cache < sink + CAUSAL_BLOCK_FRAMES {
+                return Err(bad(format!(
+                    "option cache_frames must be at least sink_frames + {CAUSAL_BLOCK_FRAMES} \
+                     (a cache of {cache} frames cannot hold a {sink}-frame sink and a \
+                     {CAUSAL_BLOCK_FRAMES}-frame block)"
+                )));
             }
         }
         let upscale =
@@ -1293,6 +1316,71 @@ pub mod tests {
             e.message,
             "option vsa_sparsity applies only when attention is 'vsa' (it is 'dense')"
         );
+    }
+
+    #[test]
+    fn fastvideo_models_sharing_a_process_need_no_different_process_wide_settings() {
+        // fv-serve refuses to start with `ltx25-distill-sol-nvfp4-taehv` (process-wide
+        // FASTVIDEO_NVFP4=static_6) beside models that need none: every LTX job failed
+        // while loading. The NVFP4 model has a process of its own.
+        let c = catalog();
+        let proc = |id: &str| crate::engines::fastvideo::process_of(c.model("fastvideo", id).unwrap());
+        assert_ne!(proc("ltx25-distill-sol-nvfp4-taehv"), proc("ltx25-distill-sol"));
+        assert_eq!(proc("ltx25-distill-dense"), proc("ltx25-distill-sol"));
+    }
+
+    #[test]
+    fn only_ltx_ref2v_takes_a_reference_strength() {
+        // fv-serve: "`reference_strength` is not supported by model `h3-ref2v-turbo`".
+        let c = catalog();
+        for id in ["h3-ref2v-turbo", "h3-ref2v-max"] {
+            let m = c.model("fastvideo", id).unwrap();
+            assert!(!m.knobs.iter().any(|k| k == "fv.reference_strength"), "{id}");
+        }
+        assert!(c.model("fastvideo", "ltx25-ref2v").unwrap().knobs.iter().any(|k| k == "fv.reference_strength"));
+    }
+
+    #[test]
+    fn fv_h3_canvases_are_on_the_32_grid() {
+        // fv-serve refuses any other H3 canvas (`H3 height and width must be
+        // positive multiples of 32`): 480x272 failed every fv-h3 model.
+        let c = catalog();
+        for m in c.models.iter().filter(|m| m.engine == "fastvideo" && m.family == "fv-h3") {
+            for (w, h) in m.sizes.iter().chain(std::iter::once(&m.default_size)) {
+                assert!(w % 32 == 0 && h % 32 == 0, "{}: {w}x{h}", m.id);
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_negative_prompt_is_none() {
+        let c = catalog();
+        let j = c
+            .validate(&json!({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": ""}))
+            .unwrap();
+        assert!(j.negative_prompt.is_none());
+        let e = c
+            .validate(&json!({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": "blurry"}))
+            .unwrap_err();
+        assert!(e.message.contains("takes no negative_prompt"), "{}", e.message);
+    }
+
+    #[test]
+    fn long_video_cache_must_hold_the_sink_and_a_block() {
+        let c = catalog();
+        let long = |o: Value| {
+            json!({"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o})
+        };
+        c.validate(&long(json!({"cache_frames": 6, "sink_frames": 3}))).unwrap();
+        c.validate(&long(json!({"cache_frames": 9, "sink_frames": 6}))).unwrap();
+        let e = c
+            .validate(&long(json!({"cache_frames": 6, "sink_frames": 4})))
+            .unwrap_err();
+        assert_eq!(e.where_, "validate");
+        assert!(e.message.starts_with("option cache_frames must be at least sink_frames + 3"), "{}", e.message);
+        // The default cache (12) against the largest sink is fine; History
+        // Forcing's default cache is 21.
+        c.validate(&long(json!({"sink_frames": 6}))).unwrap();
     }
 
     #[test]

@@ -299,9 +299,9 @@ describe("pod backend", () => {
 
   test("the create body is RunPod REST v2's shape with the serve command and the endpoint's env", () => {
     const e = env(podEnvVars);
-    const body = podCreateBody(e, { image: "img", gpu: "GPU X", dc: "EU-RO-1", volume: "vol1", disk: 300, hours: 4, minCuda: "13.0" }, "tok", "studio-pod-1");
+    const body = podCreateBody(e, { image: "img", gpu: "GPU X", dc: "EU-RO-1", volume: "vol1", disk: 300, hours: 4, minCuda: "13.0", minRamGb: 150 }, "tok", "studio-pod-1");
     assert.deepEqual(Object.keys(body).sort(), ["cloud", "cmd", "dataCenterIds", "disk", "env", "gpu", "image", "mounts", "name", "ports"]);
-    assert.deepEqual(body.gpu, { id: "GPU X", count: 1, minCudaVersion: "13.0" });
+    assert.deepEqual(body.gpu, { id: "GPU X", count: 1, minCudaVersion: "13.0", minRamPerGpu: 150 });
     assert.deepEqual(body.cmd, ["serve"]);
     assert.deepEqual(body.mounts, { network: [{ volumeId: "vol1", path: "/runpod-volume" }] });
     assert.equal(body.env.STUDIO_SERVE_TOKEN, "tok");
@@ -450,6 +450,40 @@ describe("live streams on the pod", () => {
     assert.doesNotMatch(body.error, /tower_http/);
   });
 
+  test("a cold model is warmed on the pod and polled before the stream opens (RunPod's proxy cuts a request at 120 s)", async () => {
+    const e = env({ ...podEnvVars, WARM_POLL_MS: "1" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    let polls = 0;
+    const world = fakeWorld({
+      pod: {
+        "/warm/": () => (++polls < 3 ? { model: fvModel, state: "loading" } : { model: fvModel, state: "ready", load_s: 90 }),
+        "/warm": () => new Response(JSON.stringify({ model: fvModel, state: "loading" }), { status: 202, headers: { "Content-Type": "application/json" } }),
+        "/streams": () => ({ id: "fvstream_1", mode: "clip", status: { state: "running" } }),
+      },
+    });
+    globalThis.fetch = world;
+    const r = await worker.fetch(req("/api/streams", { method: "POST", body: { model: fvModel, prompt: "a fox" } }), e);
+    assert.equal(r.status, 201);
+    const order = world.calls.filter((c) => c.host.endsWith("-8000.proxy.runpod.net")).map((c) => `${c.method} ${c.path}`);
+    assert.equal(order[0], `POST /warm`);
+    assert.equal(order[order.length - 1], "POST /streams");
+    assert.ok(order.filter((o) => o.startsWith("GET /warm/")).length >= 2, order.join(" | "));
+  });
+
+  test("a model that fails to load is reported by its warm-up, with the log line that names the cause", async () => {
+    const e = env({ ...podEnvVars, WARM_POLL_MS: "1" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    globalThis.fetch = fakeWorld({
+      pod: {
+        "/warm/": () => ({ model: fvModel, state: "failed", error: "fastvideo sidecar exited with code 1 while loading", log_tail: ["2026 ERROR fv_serve: models need different process-wide settings"] }),
+        "/warm": () => new Response(JSON.stringify({ model: fvModel, state: "loading" }), { status: 202, headers: { "Content-Type": "application/json" } }),
+      },
+    });
+    const r = await worker.fetch(req("/api/streams", { method: "POST", body: { model: fvModel, prompt: "a fox" } }), e);
+    assert.equal(r.status, 503);
+    assert.match((await r.json()).error, /exited with code 1 while loading \(2026 ERROR fv_serve: models need different process-wide settings\)$/);
+  });
+
   test("a sidecar's death on the pod shows its last log line", async () => {
     const e = env(podEnvVars);
     await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
@@ -500,7 +534,7 @@ describe("segments on the pod", () => {
     const ok = { stream_id: "str_1", segment_index: 0, model: fvModel, prompt: "a harbour", duration_sec: 6 };
     let r = await worker.fetch(req("/api/segments", { method: "POST", body: ok }), e);
     assert.equal(r.status, 409);
-    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, segment_index: -1 }, { ...ok, model: "h3-plug4" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
+    for (const bad of [{ ...ok, stream_id: "no spaces" }, { ...ok, stream_id: "a.b" }, { ...ok, segment_index: -1 }, { ...ok, model: "h3-plug4" }, { ...ok, duration_sec: 99 }, { ...ok, prompt: "" }]) {
       r = await worker.fetch(req("/api/segments", { method: "POST", body: bad }), e);
       assert.equal(r.status, 400, JSON.stringify(bad));
     }

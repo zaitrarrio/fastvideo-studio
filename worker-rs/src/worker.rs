@@ -121,7 +121,7 @@ impl Config {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(c.url_ttl_s);
         c.esrgan = Some(get("STUDIO_ESRGAN").unwrap_or_else(|| {
-            "/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors".into()
+            "/workspace/w/fastwan-public/realesr-animevideov3.safetensors".into()
         }));
         c.taeh3 = Some(
             get("STUDIO_TAEH3")
@@ -150,6 +150,55 @@ pub struct Worker {
     pub jobs_done: AtomicU64,
 }
 
+/// The host RAM this worker may use: the container's cgroup limit when there is one,
+/// else `/proc/meminfo`'s total (GB). `None` when neither is readable.
+pub fn host_ram_gib() -> Option<f64> {
+    let cg = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok());
+    let mi = std::fs::read_to_string("/proc/meminfo").ok();
+    parse_host_ram(cg.as_deref(), mi.as_deref())
+}
+
+pub fn parse_host_ram(cgroup_limit: Option<&str>, meminfo: Option<&str>) -> Option<f64> {
+    let gib = |bytes: f64| bytes / 1e9;
+    let limit = cgroup_limit
+        .and_then(|t| t.trim().parse::<f64>().ok())
+        .filter(|b| *b > 0.0 && *b < 1e15)
+        .map(gib);
+    let total = meminfo.and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|kb| kb.parse::<f64>().ok())
+            .map(|kb| gib(kb * 1024.0))
+    });
+    match (limit, total) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Wan 14B's sidecar was killed while loading on a 94 GB host (2026-12-05): refuse a model
+/// this worker's RAM cannot hold before staging 80 GB of weights and the load.
+pub fn check_host_ram(model: &crate::catalog::Model, have: Option<f64>) -> JobResult<()> {
+    match have {
+        Some(have) if model.min_ram_gib > 0.0 && have < model.min_ram_gib => Err(JobError::validate(format!(
+            "{} needs about {:.0} GB of host RAM and this worker has {:.0} GB (the load was killed on a 94 GB host): \
+             use a pod created with a larger RAM floor (POD_MIN_RAM_GB), not the serverless endpoint",
+            model.id, model.min_ram_gib, have
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
+/// (`weights/fastwan-public`, from the public bucket) and the TAEH3 weights.
+const HELPER_TREES: [&str; 2] = [
+    "weights/fastwan-public/realesr-animevideov3.safetensors",
+    "weights/auxiliary/tae/taeh3.safetensors",
+];
+
 impl Worker {
     pub fn new(
         cfg: Config,
@@ -167,6 +216,18 @@ impl Worker {
             env_flag(&env, "STUDIO_STAGE_DRY_RUN", false),
         );
         let sidecars = SidecarManager::new(log.clone(), cfg.load_timeout_s);
+        // The two helper files the h3 / fastwan options point at (Real-ESRGAN for
+        // `upscale`, TAEH3 for `preview`) are in trees no model lists. They are
+        // checked once, below, so they are linked first: on a fresh pod or a cold
+        // worker nothing was linked yet, the check found no file and every
+        // `upscale` / `preview` job was refused (2026-12-05).
+        if roots.volume.is_dir() {
+            for tree in HELPER_TREES {
+                if let Err(e) = weights.ensure_tree(tree) {
+                    log(&format!("helper tree {tree}: {}", e.message));
+                }
+            }
+        }
         let settings = EngineSettings {
             h3_bin: cfg.bin_dir.join("h3").to_string_lossy().into_owned(),
             fastwan_bin: cfg.bin_dir.join("fastwan").to_string_lossy().into_owned(),
@@ -721,6 +782,7 @@ impl Worker {
             &model.trees,
             &model.stage,
             Some(&|d: &str| report.detail("staging", d)),
+            Some(&|| self.sidecars.stop_all()),
         )?;
         let probe = json!({"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size.0, "height": model.default_size.1, "frames": model.frames.default});
         let job = self.catalog.validate(&probe)?;
@@ -790,7 +852,7 @@ impl Worker {
         }
         report.force("done");
         Ok(
-            json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged,
+            json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged, "evicted": staged.evicted,
                   "load_s": crate::py::round_to(load_s, 1), "total_s": crate::py::round_to(now_s() - t0, 1), "sidecars": self.sidecars.resident()}),
         )
     }
@@ -805,6 +867,7 @@ impl Worker {
     ) -> JobResult<Value> {
         let t_start = now_s();
         let mut job = self.catalog.validate(inp)?;
+        check_host_ram(&job.model, host_ram_gib())?;
         let report = Reporter::new(progress, &job.engine, &job.model.id);
         report.force("queued");
         let job_dir = self.cfg.jobs_dir.join(safe(job_id));
@@ -818,6 +881,7 @@ impl Worker {
                 &job.model.trees,
                 &job.model.stage,
                 Some(&|d: &str| report.detail("staging", d)),
+                Some(&|| self.sidecars.stop_all()),
             )?;
             let original_prompt = job.prompt.clone();
             let expanded = self.expand_prompt(&mut job, &job_dir, &report);
@@ -874,6 +938,7 @@ impl Worker {
                 &model.trees,
                 &model.stage,
                 Some(&|d: &str| report.detail("staging", d)),
+                Some(&|| self.sidecars.stop_all()),
             )?;
         }
         let engine_env: EngineEnv = ["h3", "fastwan", "fastvideo"]
@@ -1119,7 +1184,7 @@ mod tests {
         );
         assert_eq!(
             c.esrgan.as_deref(),
-            Some("/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors")
+            Some("/workspace/w/fastwan-public/realesr-animevideov3.safetensors")
         );
         assert_eq!(c.llama_bin, up::LLAMA_BIN);
     }
@@ -1148,6 +1213,60 @@ mod tests {
         assert_eq!(fv["FV_PUBLIC_BASE_URL"], "http://127.0.0.1:8777");
         // h3 and fastwan serve their own files; the knob is fv-serve's only.
         assert!(!w.env_for("h3").contains_key("FV_PUBLIC_BASE_URL"));
+    }
+
+    #[test]
+    fn a_model_that_needs_more_host_ram_than_the_worker_has_is_refused() {
+        let c = crate::catalog::tests::catalog();
+        let m = c.model("fastvideo", "wan14b-plug-4step").unwrap();
+        assert!(m.min_ram_gib >= 100.0);
+        // the pod that killed it: 94 GB; the one that ran it: 283 GB
+        let e = check_host_ram(m, Some(94.0)).unwrap_err();
+        assert_eq!(e.where_, "validate");
+        assert!(e.message.contains("needs about 150 GB of host RAM and this worker has 94 GB"), "{}", e.message);
+        check_host_ram(m, Some(283.0)).unwrap();
+        check_host_ram(m, None).unwrap(); // unknown: let it try
+        check_host_ram(c.model("h3", "h3-plug4").unwrap(), Some(8.0)).unwrap(); // no floor
+        // cgroup limit and /proc/meminfo: the smaller wins; "max" is no limit
+        assert_eq!(parse_host_ram(Some("max\n"), Some("MemTotal:  98304000 kB\n")).map(|g| g.round()), Some(101.0));
+        assert_eq!(parse_host_ram(Some("94000000000\n"), Some("MemTotal:  296000000 kB\n")).map(|g| g.round()), Some(94.0));
+        assert_eq!(parse_host_ram(None, None), None);
+    }
+
+    #[test]
+    fn upscale_and_preview_weights_are_linked_before_the_first_job() {
+        // On a fresh pod nothing is linked; the settings used to see no
+        // Real-ESRGAN / TAEH3 file and refuse every upscale / preview job.
+        let dir = crate::tempdir("worker-helpers");
+        let vol = dir.join("vol");
+        std::fs::create_dir_all(vol.join("weights/fastwan-public")).unwrap();
+        std::fs::write(vol.join("weights/fastwan-public/realesr-animevideov3.safetensors"), b"x").unwrap();
+        std::fs::create_dir_all(vol.join("weights/auxiliary/tae")).unwrap();
+        std::fs::write(vol.join("weights/auxiliary/tae/taeh3.safetensors"), b"x").unwrap();
+        let e: EnvMap = [
+            ("STUDIO_R2_LOCAL_DIR", dir.join("r2").to_str().unwrap()),
+            ("STUDIO_VOLUME", vol.to_str().unwrap()),
+            ("STUDIO_VOLUME_WEIGHTS", vol.join("weights").to_str().unwrap()),
+            ("STUDIO_VOLUME_EXTRAS", vol.join("h3-rs").to_str().unwrap()),
+            ("STUDIO_LINK_ROOT", dir.join("w").to_str().unwrap()),
+            ("STUDIO_STAGE_DIR", dir.join("stage").to_str().unwrap()),
+            ("STUDIO_ESRGAN", dir.join("w/fastwan-public/realesr-animevideov3.safetensors").to_str().unwrap()),
+            ("STUDIO_TAEH3", dir.join("w/auxiliary/tae/taeh3.safetensors").to_str().unwrap()),
+            ("STUDIO_JOBS_DIR", dir.join("jobs").to_str().unwrap()),
+            (
+                "STUDIO_CATALOG",
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../catalog/catalog.json")
+                    .to_str()
+                    .unwrap(),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let w = Worker::from_env_map(&e, crate::null_log()).unwrap();
+        assert!(w.settings.esrgan.is_some(), "esrgan: {:?}", w.settings.esrgan);
+        assert!(w.settings.taeh3.is_some(), "taeh3: {:?}", w.settings.taeh3);
     }
 
     #[test]

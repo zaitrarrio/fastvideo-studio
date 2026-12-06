@@ -100,6 +100,46 @@ def test_when_knob_with_default_is_dropped_not_refused(catalog):
         catalog.validate({**GOOD, "options": {"attention": "dense", "vsa_sparsity": 0.9}})
 
 
+def test_fastvideo_models_sharing_a_process_need_no_different_process_wide_settings(catalog):
+    # fv-serve refuses to start with ltx25-distill-sol-nvfp4-taehv (process-wide FASTVIDEO_NVFP4=static_6)
+    # beside models that need none: every LTX job failed while loading.
+    proc = lambda i: (catalog.model("fastvideo", i).recipe.get("process") or i)  # noqa: E731
+    assert proc("ltx25-distill-sol-nvfp4-taehv") != proc("ltx25-distill-sol")
+    assert proc("ltx25-distill-dense") == proc("ltx25-distill-sol")
+
+
+def test_only_ltx_ref2v_takes_a_reference_strength(catalog):
+    # fv-serve: "`reference_strength` is not supported by model `h3-ref2v-turbo`".
+    for i in ("h3-ref2v-turbo", "h3-ref2v-max"):
+        assert "fv.reference_strength" not in catalog.model("fastvideo", i).knobs
+    assert "fv.reference_strength" in catalog.model("fastvideo", "ltx25-ref2v").knobs
+
+
+def test_fv_h3_canvases_are_on_the_32_grid(catalog):
+    # fv-serve refuses any other H3 canvas ("H3 height and width must be positive multiples of 32"):
+    # 480x272 failed every fv-h3 model.
+    for m in catalog.models:
+        if m.engine == "fastvideo" and m.family == "fv-h3":
+            for w, h in [*m.sizes, m.default_size]:
+                assert w % 32 == 0 and h % 32 == 0, (m.id, w, h)
+
+
+def test_an_empty_negative_prompt_is_none(catalog):
+    j = catalog.validate({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": ""})
+    assert j.negative_prompt is None
+    with pytest.raises(JobError, match="takes no negative_prompt"):
+        catalog.validate({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": "blurry"})
+
+
+def test_long_video_cache_must_hold_the_sink_and_a_block(catalog):
+    long = lambda **o: {"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o}  # noqa: E731
+    catalog.validate(long(cache_frames=6, sink_frames=3))
+    catalog.validate(long(cache_frames=9, sink_frames=6))
+    catalog.validate(long(sink_frames=6))  # the default cache of 12
+    with pytest.raises(JobError, match="cache_frames must be at least sink_frames \\+ 3"):
+        catalog.validate(long(cache_frames=6, sink_frames=4))
+
+
 def test_upscale_is_top_level_and_the_knob_is_ignored(catalog):
     j = catalog.validate({**GOOD, "upscale": 2, "options": {"upscale_factor": "4"}})
     assert j.upscale == 2 and "h3.upscale_factor" not in j.explicit

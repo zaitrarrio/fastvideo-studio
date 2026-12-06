@@ -395,6 +395,62 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
 }
 
 #[test]
+fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
+    // RunPod's proxy cuts a request at 120 s; staging and loading a model takes minutes. The
+    // Worker POSTs /warm, which answers at once, and polls GET /warm/<model>.
+    let dir = fvstudio::tempdir("serve-warm");
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    let pod = Pod::start(env);
+    assert_eq!(pod.call("POST", "/warm", Some(json!({"model": "nope"})), true).0, 400);
+    assert_eq!(pod.call("GET", "/warm/ltx25-distill-sol", None, true).0, 404);
+    assert_eq!(pod.call("GET", "/logs/fastvideo", None, true).0, 404, "no sidecar, no log");
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert!(code == 202 || code == 200, "{code} {w}");
+    assert!(w["state"] == "loading" || w["state"] == "ready", "{w}");
+    let mut last = json!(null);
+    for _ in 0..100 {
+        let (code, g) = pod.call("GET", "/warm/ltx25-distill-sol", None, true);
+        assert_eq!(code, 200);
+        last = g;
+        if last["state"] != "loading" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(last["state"], "ready", "{last}");
+    // a repeat is cheap and idempotent
+    let (code, _) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert!(code == 202 || code == 200);
+}
+
+#[test]
+fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
+    // A local UDP "STUN server" answers one binding request with an XOR-MAPPED-ADDRESS.
+    let srv = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = srv.local_addr().unwrap();
+    let th = std::thread::spawn(move || {
+        let mut b = [0u8; 64];
+        let (n, from) = srv.recv_from(&mut b).unwrap();
+        assert_eq!(n, 20);
+        let mut r = vec![1u8, 1, 0, 12];
+        r.extend_from_slice(&b[4..20]);
+        // attribute 0x0020, len 8: family 1, port 4242 ^ 0x2112, ip 203.0.113.9 ^ cookie
+        let port = 4242u16 ^ 0x2112;
+        r.extend_from_slice(&[0, 0x20, 0, 8, 0, 1, (port >> 8) as u8, port as u8, 203 ^ 0x21, 0 ^ 0x12, 113 ^ 0xA4, 9 ^ 0x42]);
+        srv.send_to(&r, from).unwrap();
+    });
+    let v = fvstudio::serve::stun_binding(&addr.to_string(), std::time::Duration::from_secs(2));
+    th.join().unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["mapped"], "203.0.113.9:4242");
+    // a server that never answers
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let v = fvstudio::serve::stun_binding(&silent.local_addr().unwrap().to_string(), std::time::Duration::from_millis(300));
+    assert_eq!(v["ok"], false, "{v}");
+}
+
+#[test]
 fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
     let dir = fvstudio::tempdir("serve-segments");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);

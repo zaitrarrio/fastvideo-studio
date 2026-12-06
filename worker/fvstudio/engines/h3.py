@@ -16,6 +16,7 @@ from . import Ctx, RunResult
 from .common import run_cli, run_serve_job
 
 ENGINE = "h3"
+REGEN_MIN_DRAFT_FRAMES = 121  # `h3 regen2k` needs a draft of at least 121 frames (h3-model/src/regen.rs)
 
 
 def serve_supports(info: dict | None, task: str) -> bool:
@@ -143,6 +144,11 @@ def prepare_media(ctx: Ctx, job: Job) -> dict[str, Any]:
     if job.inputs.get("draft"):
         lm = md.fetch_media(job.inputs["draft"], mdir, "draft", ctx.store, ctx.bucket)
         out["draft"] = lm.path if lm.path.suffix == ".y4m" else mux.to_y4m(lm.path, mdir / "draft.y4m", fps=fps)
+        # `h3 regen2k` refuses a shorter draft only after loading the model: say so before the stage and the load.
+        if job.task == "regen2k":
+            n = fr.read_y4m_info(out["draft"]).frames
+            if n < REGEN_MIN_DRAFT_FRAMES:
+                raise JobError("validate", f"the draft has {n} frames; Regenerate-2K needs at least {REGEN_MIN_DRAFT_FRAMES} (about 5 s at 24 fps)")
     return out
 
 

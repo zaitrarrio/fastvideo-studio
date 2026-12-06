@@ -32,7 +32,8 @@ the engines' `--synthetic` serve modes, a fake fv-serve and a local R2
 2. **stage** (`fvstudio/weights.py`): every catalog tree present under
    `/workspace/w` (volume trees linked; `weights/<tree>` missing from the
    volume fetched from the R2 store `fv-weights` by its manifest, size
-   checked; `r2:` / `https:` entries fetched once to `/workspace/stage`), then
+   checked; `r2:` / `https:` entries fetched once to `/workspace/stage`, an
+   `https:` entry's `#sha256:<hex>` checked after the fetch), then
    the model's `stage` entries copied onto the container disk with h3-rs's
    `stage TREE [SUB…]` rule (8 parallel `cp --update=none`, sizes verified,
    the rest of a partially staged tree symlinked back) and the link

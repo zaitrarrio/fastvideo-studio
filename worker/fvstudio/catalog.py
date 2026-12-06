@@ -19,6 +19,9 @@ from .errors import JobError
 OPS = ("generate", "info", "warm")
 UPSCALE_VALUES = (0, 2, 3, 4)
 PROMPT_MAX_CHARS = 2000
+# fastwan's causal models denoise 3 latent frames per block: the K/V cache
+# must hold the sink and one block (`fastwan-model/src/causal.rs`).
+CAUSAL_BLOCK_FRAMES = 3
 # Tasks whose prompt fv-serve lets be empty (the source media carries the content).
 PROMPT_OPTIONAL_TASKS = ("extend", "retake", "a2v")
 MEDIA_INPUT_KEYS = ("first_image", "last_image", "references", "audio", "video", "draft")
@@ -177,6 +180,7 @@ class Model:
     stage: tuple[str, ...]
     vram_gib: float
     min_sm: int
+    min_ram_gib: float  # host RAM the model needs (GB); 0 = no floor
     fps: int
     audio: bool
     steps: int | None = None
@@ -206,6 +210,7 @@ class Model:
             stage=tuple(spec.get("stage", [])),
             vram_gib=float(spec.get("vram_gib", 0)),
             min_sm=int(spec.get("min_sm", 0)),
+            min_ram_gib=float(spec.get("min_ram_gib", 0)),
             fps=int(spec.get("fps", 24)),
             audio=bool(spec.get("audio", False)),
             steps=spec.get("steps"),
@@ -361,6 +366,8 @@ class Catalog:
         if not prompt and task_id not in PROMPT_OPTIONAL_TASKS:
             raise bad("prompt is required")
         negative = inp.get("negative_prompt")
+        if negative == "":
+            negative = None  # the page sends every field; an empty one is none
         if negative is not None:
             if not model.negative_prompt:
                 raise bad(f"model {model.id} takes no negative_prompt")
@@ -405,6 +412,14 @@ class Catalog:
                         options[kid] = knob.default
                     else:
                         raise bad(f"option {knob.short} applies only when {dep_short} is {want!r} (it is {have!r})")
+        # fastwan's causal rollout needs room for the sink and one 3-frame block
+        # (`CausalRollout::new`): refuse the pair here instead of after the load.
+        cache, sink = options.get("fw.cache_frames"), options.get("fw.sink_frames")
+        if isinstance(cache, int) and isinstance(sink, int) and cache < sink + CAUSAL_BLOCK_FRAMES:
+            raise bad(
+                f"option cache_frames must be at least sink_frames + {CAUSAL_BLOCK_FRAMES} "
+                f"(a cache of {cache} frames cannot hold a {sink}-frame sink and a {CAUSAL_BLOCK_FRAMES}-frame block)"
+            )
         upscale = self._validate_upscale(inp.get("upscale"), options, model, explicit)
         return Job(
             engine=engine,

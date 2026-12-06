@@ -1,0 +1,165 @@
+# Deploys the Studio: the Cloudflare Worker (`studio/`: the page and its API) and, when its secret is
+# set, the RunPod serverless endpoint's worker image.
+#
+#   pull request   `check`: the Worker's tests and a `wrangler deploy --dry-run` (a bundle, no account)
+#   push to main   `check`, then `deploy`
+#   manual         Actions > studio-deploy > Run workflow (optionally an image tag, or one half only)
+#
+# Which worker image the Worker (`POD_IMAGE`) and the endpoint get: scripts/ci/resolve-pod-image.sh.
+# A commit that changes what the image contains (worker/, worker-rs/, catalog/catalog.json) waits for
+# its own `worker-image` run; any other commit takes the newest image built from main; a manual run can
+# name a tag (`sha-abc1234`) or a whole reference.
+#
+# Repository setup (Settings > Secrets and variables > Actions):
+#   secrets   CLOUDFLARE_API_TOKEN   an API token that can edit Workers scripts on the account
+#             CLOUDFLARE_ACCOUNT_ID  0cd06fd37ee4e07de370821cb3852a8a
+#             RUNPOD_API_KEY         optional: rolls the serverless endpoint to the image too
+#   variables RUNPOD_ENDPOINT_ID     optional: that endpoint (wusgagr2t5am6d)
+#             STUDIO_URL             optional: the Worker's URL for the smoke test
+# The `production` environment (Settings > Environments) can hold the same secrets and a required
+# reviewer, so a merge waits for an approval before it deploys.
+name: studio-deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "studio/**"
+      - "catalog/catalog.json"
+      - "worker/**"
+      - "worker-rs/**"
+      - "scripts/runpod/endpoint.py"
+      - "scripts/ci/**"
+      - ".github/workflows/studio-deploy.yml"
+      - ".github/workflows/worker-image.yml"
+  pull_request:
+    paths:
+      - "studio/**"
+      - "catalog/catalog.json"
+      - "scripts/runpod/endpoint.py"
+      - "scripts/ci/**"
+      - ".github/workflows/studio-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "worker image for POD_IMAGE and the endpoint: sha-abc1234 or a whole reference (default: the image of this commit, else the newest from main)"
+        required: false
+        default: ""
+      deploy_worker:
+        description: "deploy the Cloudflare Worker"
+        type: boolean
+        default: true
+      deploy_endpoint:
+        description: "roll the RunPod serverless endpoint to the image (needs RUNPOD_API_KEY)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One deploy at a time, never cancelled half way; pull request checks replace their own earlier run.
+concurrency:
+  group: studio-deploy-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Worker tests
+        working-directory: studio
+        run: node --test tests/*.test.mjs
+      - name: Script tests (image resolver, endpoint script)
+        run: |
+          python3 -m pip install --quiet pytest
+          python3 -m pytest -q worker/tests/test_ci_scripts.py worker/tests/test_endpoint_script.py
+      - name: Bundle the Worker (no account needed)
+        working-directory: studio
+        run: npx --yes wrangler@4 deploy --dry-run --outdir "$RUNNER_TEMP/worker-bundle"
+
+  deploy:
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      DO_WORKER: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_worker }}
+      DO_ENDPOINT: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_endpoint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Secrets are set
+        run: |
+          if [ "$DO_WORKER" = true ] && { [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; }; then
+            echo "::error::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not set (Settings > Secrets and variables > Actions)"
+            exit 1
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Which worker image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: scripts/ci/resolve-pod-image.sh
+      - name: Deploy the Worker
+        if: env.DO_WORKER == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: studio
+          wranglerVersion: "4"
+          # wrangler.toml's keep_vars keeps the dashboard's variables; the image is the only one set here.
+          command: deploy --var POD_IMAGE:${{ steps.image.outputs.ref }}
+      - name: Smoke test the Worker
+        if: env.DO_WORKER == 'true'
+        env:
+          STUDIO_URL: ${{ vars.STUDIO_URL || 'https://fastvideo-studio.maximalize.workers.dev' }}
+        run: |
+          want=$(python3 -c "import json;print(len(json.load(open('catalog/catalog.json'))['models']))")
+          for i in 1 2 3 4 5 6; do
+            got=$(curl -fsS "$STUDIO_URL/api/catalog" | python3 -c "import json,sys;print(len(json.load(sys.stdin)['models']))" 2>/dev/null || echo 0)
+            [ "$got" = "$want" ] && break
+            sleep 10
+          done
+          echo "catalog models: live $got, repository $want"
+          [ "$got" = "$want" ]
+      - name: Roll the RunPod endpoint
+        if: env.DO_ENDPOINT == 'true' && env.RUNPOD_API_KEY != ''
+        env:
+          STUDIO_ENDPOINT_ID: ${{ vars.RUNPOD_ENDPOINT_ID }}
+        run: |
+          if [ -z "$STUDIO_ENDPOINT_ID" ]; then
+            echo "::warning::RUNPOD_ENDPOINT_ID is not set: the endpoint was not rolled"
+            exit 0
+          fi
+          python3 scripts/runpod/endpoint.py image "${{ steps.image.outputs.ref }}"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### studio-deploy"
+            echo "- commit: \`${GITHUB_SHA::7}\` (${{ github.event_name }})"
+            echo "- worker image: \`${{ steps.image.outputs.ref }}\`"
+            echo "- Cloudflare Worker deployed: ${DO_WORKER}"
+            echo "- RunPod endpoint rolled: ${DO_ENDPOINT} (needs RUNPOD_API_KEY and RUNPOD_ENDPOINT_ID)"
+          } >> "$GITHUB_STEP_SUMMARY"

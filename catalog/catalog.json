@@ -855,7 +855,7 @@
    "recipe": {
     "variant": "h3-turbo4",
     "model_dir": "/workspace/w/h3-base",
-    "variant_dir": "/workspace/w/h3-ref2va/Minimax-h3-Turbo",
+    "variant_dir": "/workspace/w/h3-turbo-fl2v",
     "flags": [
      "--weights",
      "mxfp8",
@@ -866,13 +866,14 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "weights/h3-turbo-fl2v"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 40,
-   "min_sm": 80
+   "min_sm": 80,
+   "verify": "the FL2V/T2V Turbo adapter (Hub lightx2v/Minimax-h3-Turbo, SHA-256 checked) is in the volume's weights/h3-turbo-fl2v since 2026-12-05"
   },
   {
    "id": "h3-turbo4-ref",
@@ -1050,7 +1051,7 @@
    "recipe": {
     "variant": "h3-turbo8",
     "model_dir": "/workspace/w/h3-base",
-    "variant_dir": "/workspace/w/h3-ref2va/Minimax-h3-Turbo",
+    "variant_dir": "/workspace/w/h3-turbo-fl2v",
     "flags": [
      "--weights",
      "mxfp8",
@@ -1061,13 +1062,14 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "weights/h3-turbo-fl2v"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 40,
-   "min_sm": 80
+   "min_sm": 80,
+   "verify": "the FL2V/T2V Turbo adapter (Hub lightx2v/Minimax-h3-Turbo, SHA-256 checked) is in the volume's weights/h3-turbo-fl2v since 2026-12-05"
   },
   {
    "id": "h3-turbo8-ref",
@@ -1353,7 +1355,7 @@
    "recipe": {
     "variant": "h3-cfg",
     "model_dir": "/workspace/w/h3-base",
-    "variant_dir": "/workspace/w/h3-rs/cfg",
+    "variant_dir": "/workspace/w/longlive-plug/minimax-h3-cfg",
     "flags": [
      "--weights",
      "mxfp8",
@@ -1366,7 +1368,7 @@
    },
    "trees": [
     "weights/h3-base",
-    "h3-rs/cfg"
+    "weights/longlive-plug/minimax-h3-cfg"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1376,7 +1378,7 @@
    "knob_defaults": {
     "h3.steps": 25
    },
-   "verify": "adapter location on the volume (h3-rs/cfg) before first use"
+   "verify": "the CFG adapter is the R2 tree longlive-plug/minimax-h3-cfg (Hub rev de1f4e8c), on the volume since 2026-12-05"
   },
   {
    "id": "fasth3-omni",
@@ -1553,7 +1555,7 @@
    "recipe": {
     "variant": "fasth3-trim",
     "model_dir": "/workspace/w/h3-base",
-    "transformer": "/workspace/w/fasth3-trim-8step-nvfp4/diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors",
+    "transformer": "/workspace/w/fasth3-trim-8step-nvfp4-comfy/diffusion_models/fastvideo_fasth3_trim_8step_nvfp4.safetensors",
     "flags": [
      "--decoder-weights",
      "mxfp8",
@@ -1563,15 +1565,15 @@
    },
    "trees": [
     "weights/h3-base",
-    "weights/fasth3-trim-8step-nvfp4"
+    "weights/fasth3-trim-8step-nvfp4-comfy"
    ],
    "stage": [
-    "fasth3-trim-8step-nvfp4",
+    "fasth3-trim-8step-nvfp4-comfy",
     "h3-base:text_encoder,tokenizer,vae,audio_vae"
    ],
    "vram_gib": 28,
    "min_sm": 80,
-   "verify": "the exact NVFP4 file name under diffusion_models/"
+   "verify": "h3-rs loads the ComfyUI single-file NVFP4. The volume's fasth3-trim-8step-nvfp4 was replaced on 2026-12-03 by a diffusers-layout tree, so the ComfyUI file (R2 tree fasth3-trim-8step-nvfp4 @ f66c13dc, SHA-256 checked) lives in weights/fasth3-trim-8step-nvfp4-comfy"
   },
   {
    "id": "pika-flex",
@@ -1782,13 +1784,13 @@
     "expand.prompt"
    ],
    "recipe": {
-    "model_dir": "/workspace/w/fastwan",
-    "transformer": "/workspace/w/fastwan/transformer",
+    "model_dir": "/workspace/w/fastwan21-1.3b",
+    "transformer": "/workspace/w/fastwan21-1.3b/transformer",
     "tae": "/workspace/w/auxiliary/tae/taew2_1.safetensors",
     "flags": []
    },
    "trees": [
-    "r2:fv-weights/weights/fastwan21-1.3b=fastwan",
+    "weights/fastwan21-1.3b",
     "weights/auxiliary/tae/taew2_1.safetensors"
    ],
    "stage": [],
@@ -1847,8 +1849,8 @@
    "recipe": {
     "transformer": "/workspace/w/fastwan-public/self-forcing-1.3b-f16.safetensors",
     "tae": "/workspace/w/auxiliary/tae/taew2_1.safetensors",
-    "text_encoder": "/workspace/w/fastwan/text_encoder",
-    "tokenizer": "/workspace/w/fastwan/tokenizer/tokenizer.json",
+    "text_encoder": "/workspace/w/fastwan21-1.3b/text_encoder",
+    "tokenizer": "/workspace/w/fastwan21-1.3b/tokenizer/tokenizer.json",
     "flags": [
      "--causal",
      "--attention",
@@ -1856,8 +1858,8 @@
     ]
    },
    "trees": [
-    "r2:fv-weights/weights/fastwan21-1.3b=fastwan",
-    "https:weights.fastwan.dev/v1/self-forcing-1.3b-f16.safetensors=fastwan-public/self-forcing-1.3b-f16.safetensors",
+    "weights/fastwan21-1.3b",
+    "weights/fastwan-public/self-forcing-1.3b-f16.safetensors",
     "weights/auxiliary/tae/taew2_1.safetensors"
    ],
    "stage": [],
@@ -1919,8 +1921,8 @@
    "recipe": {
     "transformer": "/workspace/w/fastwan-hf/history-forcing-1.3b-f16.safetensors",
     "tae": "/workspace/w/auxiliary/tae/taew2_1.safetensors",
-    "text_encoder": "/workspace/w/fastwan/text_encoder",
-    "tokenizer": "/workspace/w/fastwan/tokenizer/tokenizer.json",
+    "text_encoder": "/workspace/w/fastwan21-1.3b/text_encoder",
+    "tokenizer": "/workspace/w/fastwan21-1.3b/tokenizer/tokenizer.json",
     "flags": [
      "--causal",
      "--attention",
@@ -1928,7 +1930,7 @@
     ]
    },
    "trees": [
-    "r2:fv-weights/weights/fastwan21-1.3b=fastwan",
+    "weights/fastwan21-1.3b",
     "r2:fv-weights/weights/history-forcing-1.3b=fastwan-hf",
     "weights/auxiliary/tae/taew2_1.safetensors"
    ],
@@ -1975,10 +1977,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2054,10 +2056,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2120,10 +2122,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2197,10 +2199,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2224,7 +2226,6 @@
     ]
    },
    "knobs": [
-    "fv.reference_strength",
     "expand.prompt"
    ],
    "recipe": {
@@ -2274,10 +2275,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2301,7 +2302,6 @@
     ]
    },
    "knobs": [
-    "fv.reference_strength",
     "expand.prompt"
    ],
    "recipe": {
@@ -2351,10 +2351,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2387,7 +2387,7 @@
    "trees": [
     "weights/h3-base",
     "weights/fasth3-trim-8step",
-    "weights/fasth3-trim-8step-nvfp4"
+    "weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4"
    ],
    "stage": [],
    "vram_gib": 80,
@@ -2427,10 +2427,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2504,10 +2504,10 @@
     ],
     [
      480,
-     272
+     288
     ],
     [
-     272,
+     288,
      480
     ]
    ],
@@ -2790,7 +2790,7 @@
    ],
    "recipe": {
     "variant": "ltx25-distill-sol-nvfp4-taehv",
-    "process": "ltx"
+    "process": "ltx-nvfp4"
    },
    "trees": [
     "weights/ltx25",
@@ -3211,7 +3211,9 @@
    ],
    "stage": [],
    "vram_gib": 80,
-   "min_sm": 80
+   "min_sm": 80,
+   "min_ram_gib": 150,
+   "verify": "needs about 150 GB of host RAM: the sidecar was killed (host memory at 93-96 %) while loading its 57 GB DiT on a 94 GB RunPod pod, and passed on a 283 GB pod (394 s). Pods ask for it (POD_MIN_RAM_GB); a serverless endpoint has no RAM floor, so the worker refuses the job when it has less. Not tried between 94 and 283 GB"
   },
   {
    "id": "fastwan21-1.3b",

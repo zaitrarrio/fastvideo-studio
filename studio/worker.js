@@ -21,14 +21,14 @@
 //
 // Secrets: RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID, STUDIO_TOKEN; for the pod
 // CF_ACCOUNT_ID + CF_STREAM_API_TOKEN (live streams). Vars: ENDPOINT_LABEL,
-// POD_IMAGE, POD_GPU, POD_DC, POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA,
+// POD_IMAGE, POD_GPU, POD_DC, POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA, POD_MIN_RAM_GB,
 // STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
 import catalog from "../catalog/catalog.json" with { type: "json" };
 
 const RUNPOD = "https://api.runpod.ai/v2";
 const RUNPOD_REST = "https://api.runpod.io/v2"; // REST v2 (v1 at rest.runpod.io is retired)
 const POD_RECORD = "studio/pod.json";
-const POD_DEFAULTS = { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", dc: "EU-RO-1", volume: "bz0ofkfx45", disk: 300, hours: 4, minCuda: "13.0" };
+const POD_DEFAULTS = { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", dc: "EU-RO-1", volume: "bz0ofkfx45", disk: 300, hours: 4, minCuda: "13.0", minRamGb: 150 };
 const POD_HEALTH_TIMEOUT_MS = 8_000;
 const EXECUTION_TIMEOUT_MS = 1_800_000; // 30 min: the longest jobs (Regen-2K) run ~8 min
 const INFO_TIMEOUT_MS = 60_000;
@@ -236,12 +236,39 @@ async function pod(env, rec, path, { method = "GET", body, timeoutMs = 60_000 } 
     // ("Address already in use", a missing tree, a load error). Request traces
     // are noise and sit last, so skip them and prefer a line that reports an
     // error.
-    const tail = Array.isArray(data.log_tail) ? data.log_tail.map((l) => String(l).replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean) : [];
-    const lines = tail.filter((l) => !/tower_http|on_failure|on_response|classification=/.test(l));
-    const why = [...lines].reverse().find((l) => /\bERROR\b|error=|failed|refused|No such file|not found/i.test(l)) || lines[lines.length - 1];
+    const why = podWhy(data);
     throw new HttpError(r.status === 401 ? 502 : r.status, `the pod answered ${r.status} on ${path}: ${errText(data.error) || data.raw || textBody}${why ? ` (${why})` : ""}`.slice(0, 600));
   }
   return data;
+}
+
+// The line of a pod error's log tail that names the cause (request traces skipped).
+function podWhy(data) {
+  const tail = Array.isArray(data?.log_tail) ? data.log_tail.map((l) => String(l).replace(/\x1b\[[0-9;]*m/g, "").trim()).filter(Boolean) : [];
+  const lines = tail.filter((l) => !/tower_http|on_failure|on_response|classification=/.test(l));
+  return [...lines].reverse().find((l) => /\bERROR\b|error=|failed|refused|No such file|not found/i.test(l)) || lines[lines.length - 1];
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// RunPod's proxy cuts a request at 120 s and staging + loading a cold model takes minutes: the pod
+// warms the model on a thread (POST /warm answers at once) and this polls it, so opening a stream or
+// a segment session finds the model resident. An older pod image has no /warm (404): the open call
+// then loads the model itself, as before.
+async function podWarm(env, rec, model, { pollMs = 4000, maxMs = 540_000 } = {}) {
+  let s;
+  try { s = await pod(env, rec, "/warm", { method: "POST", body: { model }, timeoutMs: 30_000 }); }
+  catch (e) { if (e instanceof HttpError && e.status === 404) return; throw e; }
+  const t0 = Date.now();
+  while (s.state === "loading") {
+    if (Date.now() - t0 > maxMs) throw new HttpError(504, `${model} is still loading after ${Math.round(maxMs / 1000)} s`);
+    await sleep(pollMs);
+    s = await pod(env, rec, `/warm/${encodeURIComponent(model)}`, { timeoutMs: 30_000 });
+  }
+  if (s.state === "failed") {
+    const why = podWhy(s);
+    throw new HttpError(503, `${errText(s.error) || "the model failed to load"}${why ? ` (${why})` : ""}`.slice(0, 600));
+  }
 }
 
 async function podRecord(env) {
@@ -266,6 +293,8 @@ function podSettings(env) {
     disk: Number(env.POD_DISK_GB) || POD_DEFAULTS.disk,
     hours: Number(env.POD_HOURS) || POD_DEFAULTS.hours,
     minCuda: env.POD_MIN_CUDA || POD_DEFAULTS.minCuda,
+    // Host RAM floor (GB) per GPU: RunPod hands out 94 GB hosts too, and Wan 14B was killed loading on one.
+    minRamGb: env.POD_MIN_RAM_GB !== undefined ? Number(env.POD_MIN_RAM_GB) || 0 : POD_DEFAULTS.minRamGb,
   };
 }
 
@@ -297,7 +326,7 @@ export function podCreateBody(env, settings, token, name) {
     name,
     image: settings.image,
     cloud: "SECURE",
-    gpu: { id: settings.gpu, count: 1, minCudaVersion: settings.minCuda },
+    gpu: { id: settings.gpu, count: 1, minCudaVersion: settings.minCuda, ...(settings.minRamGb > 0 ? { minRamPerGpu: settings.minRamGb } : {}) },
     disk: settings.disk,
     ports: ["8000/http"],
     cmd: ["serve"],
@@ -404,6 +433,7 @@ async function streamOpen(request, env) {
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
   if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   const rec = await podRequired(env);
+  await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   const r = await pod(env, rec, "/streams", { method: "POST", body, timeoutMs: 600_000 });
   return json(r, 201);
 }
@@ -432,11 +462,12 @@ async function segmentNext(request, env) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
   if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new HttpError(400, "prompt is required");
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
-  if (typeof body.stream_id !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(body.stream_id)) throw new HttpError(400, "stream_id: 1-64 of letters, digits, - _ .");
+  if (typeof body.stream_id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.stream_id)) throw new HttpError(400, "stream_id: 1-64 of letters, digits, - _");
   if (!Number.isInteger(body.segment_index) || body.segment_index < 0) throw new HttpError(400, "segment_index must be a non-negative integer");
   if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   if (body.duration_sec != null && !(body.duration_sec >= 0.5 && body.duration_sec <= 30)) throw new HttpError(400, "duration_sec must be in [0.5, 30]");
   const rec = await podRequired(env);
+  await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   const r = await pod(env, rec, "/segments", { method: "POST", body, timeoutMs: 600_000 });
   return json(r, 202);
 }

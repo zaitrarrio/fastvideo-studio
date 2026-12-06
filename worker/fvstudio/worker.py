@@ -78,7 +78,7 @@ class Config:
         c.fv_fake = env_flag("STUDIO_FV_FAKE")
         c.image = e.get("STUDIO_IMAGE", "")
         c.url_ttl_s = int(e.get("STUDIO_URL_TTL_S", c.url_ttl_s))
-        c.esrgan = e.get("STUDIO_ESRGAN") or "/workspace/w/h3-rs/assets/realesr-animevideov3.safetensors"
+        c.esrgan = e.get("STUDIO_ESRGAN") or "/workspace/w/fastwan-public/realesr-animevideov3.safetensors"
         c.taeh3 = e.get("STUDIO_TAEH3") or "/workspace/w/auxiliary/tae/taeh3.safetensors"
         c.keep_job_dirs = env_flag("STUDIO_KEEP_JOB_DIRS")
         c.load_timeout_s = float(e.get("STUDIO_LOAD_TIMEOUT_S", c.load_timeout_s))
@@ -91,6 +91,53 @@ def _default_catalog() -> Path:
     return default_catalog_path()
 
 
+
+def parse_host_ram(cgroup_limit: str | None, meminfo: str | None) -> float | None:
+    """GB the worker may use: the container's cgroup limit when there is one, else MemTotal."""
+    limit = None
+    try:
+        b = float((cgroup_limit or "").strip())
+        if 0 < b < 1e15:
+            limit = b / 1e9
+    except ValueError:
+        pass
+    total = None
+    for line in (meminfo or "").splitlines():
+        if line.startswith("MemTotal:"):
+            total = float(line.split()[1]) * 1024 / 1e9
+            break
+    return min(limit, total) if limit is not None and total is not None else (limit if limit is not None else total)
+
+
+def host_ram_gib() -> float | None:
+    cg = None
+    for p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            cg = Path(p).read_text()
+            break
+        except OSError:
+            continue
+    try:
+        mi = Path("/proc/meminfo").read_text()
+    except OSError:
+        mi = None
+    return parse_host_ram(cg, mi)
+
+
+def check_host_ram(model, have: float | None) -> None:
+    """Wan 14B's sidecar was killed while loading on a 94 GB host (2026-12-05): refuse a model this
+    worker's RAM cannot hold before staging 80 GB of weights and the load."""
+    if have is not None and model.min_ram_gib > 0 and have < model.min_ram_gib:
+        raise JobError(
+            "validate",
+            f"{model.id} needs about {model.min_ram_gib:.0f} GB of host RAM and this worker has {have:.0f} GB (the load was killed on a 94 GB host): "
+            "use a pod created with a larger RAM floor (POD_MIN_RAM_GB), not the serverless endpoint",
+        )
+
+# Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
+# (weights/fastwan-public, from the public bucket) and the TAEH3 weights.
+HELPER_TREES = ("weights/fastwan-public/realesr-animevideov3.safetensors", "weights/auxiliary/tae/taeh3.safetensors")
+
 class Worker:
     def __init__(self, cfg: Config, catalog: Catalog, store: ObjectStore | None, bucket: str | None,
                  weights_store: ObjectStore | None = None, log: Callable[[str], None] | None = None):
@@ -102,6 +149,16 @@ class Worker:
         self.roots = Roots.from_catalog(catalog.trees)
         self.weights = WeightsResolver(self.roots, weights_store or store, log=self.log, dry_run=env_flag("STUDIO_STAGE_DRY_RUN"))
         self.sidecars = SidecarManager(log=self.log, load_timeout_s=cfg.load_timeout_s)
+        # The two helper files the h3 / fastwan options point at (Real-ESRGAN for `upscale`, TAEH3 for
+        # `preview`) are in trees no model lists. They are checked once, below, so they are linked first:
+        # on a fresh pod or a cold worker nothing was linked yet, the check found no file and every
+        # `upscale` / `preview` job was refused (2026-12-05).
+        if self.roots.volume.is_dir():
+            for tree in HELPER_TREES:
+                try:
+                    self.weights.ensure_tree(tree)
+                except Exception as e:  # a missing helper only leaves its option unavailable
+                    self.log(f"helper tree {tree}: {e}")
         self.settings = EngineSettings(
             h3_bin=str(cfg.bin_dir / "h3"), fastwan_bin=str(cfg.bin_dir / "fastwan"), backend=cfg.backend,
             synthetic=cfg.synthetic,
@@ -335,7 +392,7 @@ class Worker:
         report = Reporter(progress, engine, model.id)
         t0 = time.time()
         report("staging", force=True)
-        staged = self.weights.ensure_model(model.trees, model.stage, lambda d: report("staging", d))
+        staged = self.weights.ensure_model(model.trees, model.stage, lambda d: report("staging", d), self.sidecars.stop_all)
         probe = {"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size[0],
                  "height": model.default_size[1], "frames": model.frames.default}
         job = self.catalog.validate(probe)
@@ -362,7 +419,7 @@ class Worker:
             _, load_s = self.sidecars.ensure("fastvideo", fastvideo.KEY, lambda: Sidecar("fastvideo", fastvideo.KEY, fastvideo.serve_argv(ctx), ctx.env["fastvideo"], ping_probe(f"http://127.0.0.1:{port}/ping")), model.vram_gib, lambda st, t: report("loading", f"{t:.0f} s"))
         report("done", force=True)
         return {"op": "warm", "engine": engine, "model": model.id, "stage_s": staged["stage_s"], "fetched": staged["fetched"],
-                "staged": staged["staged"], "load_s": round(load_s, 1), "total_s": round(time.time() - t0, 1),
+                "staged": staged["staged"], "evicted": staged["evicted"], "load_s": round(load_s, 1), "total_s": round(time.time() - t0, 1),
                 "sidecars": self.sidecars.resident()}
 
     # ---- generate -------------------------------------------------------------------
@@ -370,6 +427,7 @@ class Worker:
     def generate(self, job_id: str, inp: dict, progress: Progress | None) -> dict:
         t_start = time.time()
         job = self.catalog.validate(inp)
+        check_host_ram(job.model, host_ram_gib())
         report = Reporter(progress, job.engine, job.model.id)
         report("queued", force=True)
         job_dir = self.cfg.jobs_dir / _safe(job_id)
@@ -378,7 +436,7 @@ class Worker:
         job_dir.mkdir(parents=True, exist_ok=True)
         try:
             report("staging", force=True)
-            staged = self.weights.ensure_model(job.model.trees, job.model.stage, lambda d: report("staging", d))
+            staged = self.weights.ensure_model(job.model.trees, job.model.stage, lambda d: report("staging", d), self.sidecars.stop_all)
             original_prompt = job.prompt
             expanded = self.expand_prompt(job, job_dir, report)
             ctx = self._ctx(job, job_dir, report)

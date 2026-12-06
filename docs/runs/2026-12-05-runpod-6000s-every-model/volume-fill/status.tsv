@@ -1,0 +1,10 @@
+plan	0	9
+fetch	0	208
+compare fastwan21-1.3b	0	21
+compare fastwan22-ti2v-5b	0	18
+compare wan22-ti2v-5b	0	24
+compare wan21-t2v-14b	0	51
+compare longlive-plug/wan21-t2v-14b-few-step	0	3
+compare longlive-plug/wan21-t2v-14b-cfg	0	3
+compare sfwan21-1.3b	0	21
+compare longlive-plug/minimax-h3-cfg	0	4

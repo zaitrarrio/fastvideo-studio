@@ -148,6 +148,10 @@ struct State {
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
     seg_urls: Mutex<HashMap<String, Value>>,
+    /// `POST /warm`: model id → {state: loading | ready | failed, …}. Staging and loading a
+    /// model takes minutes, RunPod's proxy cuts a request at 120 s: the Worker starts the
+    /// warm-up here and polls it, then opens the stream or segment on a resident model.
+    warming: Mutex<HashMap<String, Value>>,
     stop: AtomicBool,
     jobs_done: AtomicU64,
     started: f64,
@@ -936,6 +940,26 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/segments" || path.starts_with("/segments/") {
         return handle_segments(state, req, method, &path);
     }
+    if path == "/warm" || path.starts_with("/warm/") {
+        return handle_warm(state, req, method, &path);
+    }
+    if path == "/netcheck" && method == Method::Get {
+        return reply(req, 200, &netcheck());
+    }
+    // The last lines a sidecar printed (`?n=` lines, default 200): the only way to see what an
+    // fv-serve did around a stream that failed without an error of its own.
+    if let (Method::Get, Some(rest)) = (&method, path.strip_prefix("/logs/")) {
+        let n = url
+            .split_once("n=")
+            .and_then(|(_, v)| v.split('&').next())
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(200)
+            .min(2000);
+        return match state.worker.sidecars.get(rest) {
+            Some(sc) => reply(req, 200, &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)})),
+            None => reply(req, 404, &json!({"error": format!("no {rest} sidecar is running")})),
+        };
+    }
     match (method, path.as_str()) {
         (Method::Get, "/health") => reply(req, 200, &state.health()),
         (Method::Get, "/info") => {
@@ -1028,6 +1052,131 @@ pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
 /// A session for another model restarts fv-serve (it keeps one model
 /// resident), which would kill the sessions already on it: refuse instead,
 /// naming them.
+/// Can this pod do what a WebRTC publish needs: send UDP out and get a reply back? A STUN
+/// binding request to two public servers; the mapped address is the pod's public IP. A live
+/// stream's WHIP publish to Cloudflare Stream failed with `NegotiationTimeout` (2026-12-05).
+pub fn netcheck() -> Value {
+    let targets = [("stun.cloudflare.com", 3478u16), ("stun.l.google.com", 19302u16)];
+    let results: Vec<Value> = targets
+        .iter()
+        .map(|(h, p)| {
+            let mut r = stun_binding(&format!("{h}:{p}"), Duration::from_secs(3));
+            r["server"] = json!(format!("{h}:{p}"));
+            r
+        })
+        .collect();
+    let ok = results.iter().any(|r| r["ok"] == true);
+    json!({"udp_out": ok, "stun": results})
+}
+
+/// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.
+pub fn stun_binding(server: &str, wait: Duration) -> Value {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    let Some(addr) = server.to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4())) else {
+        return json!({"ok": false, "error": "dns: no IPv4 address"});
+    };
+    let sock = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(s) => s,
+        Err(e) => return json!({"ok": false, "error": format!("bind: {e}")}),
+    };
+    let _ = sock.set_read_timeout(Some(wait));
+    let mut req = vec![0u8, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42];
+    req.extend_from_slice(&random_hex(6).as_bytes()[..12]);
+    if let Err(e) = sock.send_to(&req, addr) {
+        return json!({"ok": false, "error": format!("send: {e}")});
+    }
+    let mut buf = [0u8; 1500];
+    let n = match sock.recv_from(&mut buf) {
+        Ok((n, _)) => n,
+        Err(e) => return json!({"ok": false, "error": format!("no reply in {} s: {e}", wait.as_secs())}),
+    };
+    let mut i = 20;
+    while i + 4 <= n {
+        let (t, l) = (u16::from_be_bytes([buf[i], buf[i + 1]]), u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize);
+        if t == 0x0020 && l >= 8 && i + 4 + l <= n {
+            let port = u16::from_be_bytes([buf[i + 6], buf[i + 7]]) ^ 0x2112;
+            let ip = [buf[i + 8] ^ 0x21, buf[i + 9] ^ 0x12, buf[i + 10] ^ 0xA4, buf[i + 11] ^ 0x42];
+            return json!({"ok": true, "mapped": format!("{}.{}.{}.{}:{port}", ip[0], ip[1], ip[2], ip[3])});
+        }
+        i += 4 + l + ((4 - l % 4) % 4);
+    }
+    json!({"ok": true, "mapped": null, "note": "a reply without a mapped address"})
+}
+
+/// `POST /warm {model}` starts staging the model's trees and starting its fv-serve on a thread
+/// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`.
+/// Opening a live stream or a segment session on a cold model used to hold the request for the
+/// whole load, past RunPod's 120 s proxy limit (a 524, the Worker's 503).
+fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str) {
+    if method == Method::Get {
+        let id = path.strip_prefix("/warm/").unwrap_or("");
+        return match state.warming.lock().unwrap().get(id) {
+            Some(v) => reply(req, 200, v),
+            None => reply(req, 404, &json!({"error": "no warm-up for this model"})),
+        };
+    }
+    if method != Method::Post || path != "/warm" {
+        return reply(req, 405, &json!({"error": "method not allowed"}));
+    }
+    let body = match read_body(&mut req) {
+        Ok(b) if b.is_object() => b,
+        Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+        Err(e) => return reply(req, 400, &json!({"error": e})),
+    };
+    let model_id = body.get("model").map(py_str).unwrap_or_default();
+    let Some(model) = state.worker.catalog.model("fastvideo", &model_id).cloned() else {
+        return reply(
+            req,
+            400,
+            &json!({"error": format!("unknown fastvideo model {}", crate::py::py_str_repr(&model_id))}),
+        );
+    };
+    if let Some(c) = session_conflict(state, &model) {
+        return reply(req, 409, &c);
+    }
+    {
+        let mut w = state.warming.lock().unwrap();
+        if let Some(cur) = w.get(&model.id) {
+            if cur["state"] == "loading" {
+                return reply(req, 200, cur);
+            }
+        }
+        w.insert(
+            model.id.clone(),
+            json!({"model": model.id, "state": "loading", "started_at": now_s()}),
+        );
+    }
+    let st = Arc::clone(state);
+    let id = model.id.clone();
+    let started = now_s();
+    let spawned = std::thread::Builder::new().name("serve-warm".into()).spawn(move || {
+        let out = match st.worker.fastvideo_serve(&id, None) {
+            Ok((_, load_s)) => json!({
+                "model": id, "state": "ready", "load_s": crate::py::round_to(load_s, 1),
+                "elapsed_s": crate::py::round_to(now_s() - started, 1),
+            }),
+            Err(e) => {
+                let mut v = e.to_output();
+                v["model"] = json!(id);
+                v["state"] = json!("failed");
+                v["elapsed_s"] = json!(crate::py::round_to(now_s() - started, 1));
+                v
+            }
+        };
+        (st.log)(&format!("serve: warm {id}: {}", out["state"]));
+        st.warming.lock().unwrap().insert(id, out);
+    });
+    if let Err(e) = spawned {
+        state.warming.lock().unwrap().remove(&model.id);
+        return reply(req, 500, &json!({"error": format!("warm thread: {e}")}));
+    }
+    reply(
+        req,
+        202,
+        &json!({"model": model.id, "state": "loading", "started_at": started}),
+    )
+}
+
 fn session_conflict(state: &Arc<State>, model: &crate::catalog::Model) -> Option<Value> {
     let mut others: Vec<String> = Vec::new();
     for (id, (_, m)) in state.live.lock().unwrap().iter() {
@@ -1088,6 +1237,7 @@ pub fn serve(
         running: Mutex::new(None),
         live: Mutex::new(HashMap::new()),
         seg_streams: Mutex::new(HashMap::new()),
+        warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),
         stop: AtomicBool::new(false),
         jobs_done: AtomicU64::new(0),

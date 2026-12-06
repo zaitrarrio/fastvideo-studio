@@ -1494,7 +1494,7 @@ mod tests {
         let argv = fastwan_serve_argv(&j, &s, &c.knobs, 7862).unwrap();
         let m = parse_flags(&argv[2..], FW_VALUE_FLAGS, FW_BOOL_FLAGS, &[]).unwrap();
         let g = |k: &str| flag_text(m.get(k).unwrap());
-        assert_eq!(g("--model-dir"), "/workspace/w/fastwan");
+        assert_eq!(g("--model-dir"), "/workspace/w/fastwan21-1.3b");
         assert!(g("--tae").ends_with("auxiliary/tae/taew2_1.safetensors"));
         assert_eq!(
             (
@@ -1521,7 +1521,7 @@ mod tests {
         );
         assert!(
             g("--transformer").ends_with("self-forcing-1.3b-f16.safetensors")
-                && g("--text-encoder").ends_with("fastwan/text_encoder")
+                && g("--text-encoder").ends_with("fastwan21-1.3b/text_encoder")
         );
         assert!(g("--tokenizer").ends_with("tokenizer/tokenizer.json") && g("--frames") == "321");
         assert_eq!(Some(g("--upscale")), s.esrgan.clone());
@@ -1602,7 +1602,7 @@ mod tests {
         assert_eq!(b["start_s"], json!(0.0));
         assert!((b["end_s"].as_f64().unwrap() - 49.0 / 24.0).abs() < 1e-3);
         assert!(!b.contains_key("size") && !b.contains_key("num_frames") && !b.contains_key("fps"));
-        let j = c.validate(&json!({"engine": "fastvideo", "model": "h3-ref2v-turbo", "task": "ref2v", "prompt": "P", "inputs": {"references": [{"url": "https://e/a.png"}]}, "options": {"reference_strength": 0.5}})).unwrap();
+        let j = c.validate(&json!({"engine": "fastvideo", "model": "ltx25-ref2v", "task": "ref2v", "prompt": "P", "inputs": {"references": [{"url": "https://e/a.png"}]}, "options": {"reference_strength": 0.5}})).unwrap();
         let b = fastvideo_body(
             &j,
             &c.knobs,

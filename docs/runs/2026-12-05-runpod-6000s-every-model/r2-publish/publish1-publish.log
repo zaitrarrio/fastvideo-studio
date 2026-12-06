@@ -1,0 +1,6 @@
+17:22:41 h3-turbo-fl2v@lightx2v-3ec17a32-ff0edf44: 2 files, 2.93 GB -> r2://fv-weights/weights/h3-turbo-fl2v/lightx2v-3ec17a32-ff0edf44/
+17:23:11   minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors: 1383.7 MB 46 MB/s sha256 1bdabc2e9fce20b1…
+17:23:14   minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors: 1543.3 MB 47 MB/s sha256 4c94278f9207209c…
+17:23:15 h3-turbo-fl2v@lightx2v-3ec17a32-ff0edf44: hash checks {"none": 2}; NO recorded hash (SHA-256 recorded from this copy): minimax_h3_fl2v_turbo_4step_v1.0_768p_bf16.safetensors, minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16.safetensors
+17:23:15 h3-turbo-fl2v@lightx2v-3ec17a32-ff0edf44: PUBLISHED manifests/h3-turbo-fl2v/lightx2v-3ec17a32-ff0edf44.json (2.93 GB; 0 files already there; 35s, 83 MB/s)
+17:23:15 ops: 51 class A, 7 class B

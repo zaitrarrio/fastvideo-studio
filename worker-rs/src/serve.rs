@@ -961,6 +961,9 @@ fn handle(state: &Arc<State>, mut req: Request) {
     if path == "/netcheck" && method == Method::Get {
         return reply(req, 200, &netcheck());
     }
+    if path == "/netcheck/whip" && method == Method::Get {
+        return reply(req, 200, &whip_probe());
+    }
     // The last lines a sidecar printed (`?n=` lines, default 200): the only way to see what an
     // fv-serve did around a stream that failed without an error of its own.
     if let (Method::Get, Some(rest)) = (&method, path.strip_prefix("/logs/")) {
@@ -1082,6 +1085,69 @@ pub fn netcheck() -> Value {
         .collect();
     let ok = results.iter().any(|r| r["ok"] == true);
     json!({"udp_out": ok, "stun": results})
+}
+
+/// The WHIP exchange a stream makes, without the media: create a Cloudflare Stream live input
+/// (the Studio's `FV_CF_*` credentials), POST a minimal send-only H264 offer to its WHIP URL,
+/// report the answer's status and its ICE candidates, then delete both. Diagnoses why a pod's
+/// WebRTC peer never sends an ICE check (peer_bytes_tx 0 for the whole 30 s negotiation).
+pub fn whip_probe() -> Value {
+    let (Ok(acct), Ok(tok)) = (std::env::var("FV_CF_ACCOUNT_ID"), std::env::var("FV_CF_STREAM_API_TOKEN")) else {
+        return json!({"ok": false, "error": "FV_CF_ACCOUNT_ID / FV_CF_STREAM_API_TOKEN are not set on this pod"});
+    };
+    let agent = crate::httpc::agent(Duration::from_secs(20));
+    let api = format!("https://api.cloudflare.com/client/v4/accounts/{acct}/stream/live_inputs");
+    let created = agent
+        .post(&api)
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Content-Type", "application/json")
+        .send_string(&json!({"meta": {"name": "studio-whip-probe"}, "recording": {"mode": "off"}}).to_string());
+    let live: Value = match created {
+        Ok(r) => serde_json::from_str(&r.into_string().unwrap_or_default()).unwrap_or(Value::Null),
+        Err(e) => return json!({"ok": false, "step": "create live input", "error": e.to_string()}),
+    };
+    let uid = live["result"]["uid"].as_str().unwrap_or("").to_string();
+    let url = live["result"]["webRTC"]["url"].as_str().unwrap_or("").to_string();
+    let mut out = json!({"ok": false, "live_input": uid, "whip_url_host": url.split('/').nth(2)});
+    if !url.is_empty() {
+        let fp: Vec<String> = (0..32).map(|i| format!("{:02X}", (i * 7 + 3) % 251)).collect();
+        let offer = format!(
+            "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
+             a=msid-semantic: WMS\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\n\
+             a=rtcp:9 IN IP4 0.0.0.0\r\na=ice-ufrag:{}\r\na=ice-pwd:{}\r\na=ice-options:trickle\r\n\
+             a=fingerprint:sha-256 {}\r\na=setup:actpass\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\n\
+             a=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n\
+             a=ssrc:1234567 cname:probe\r\n",
+            random_hex(4),
+            random_hex(12),
+            fp.join(":")
+        );
+        match agent.post(&url).set("Content-Type", "application/sdp").send_string(&offer) {
+            Ok(r) => {
+                let status = r.status();
+                let location = r.header("Location").map(str::to_string);
+                let answer = r.into_string().unwrap_or_default();
+                let cands: Vec<&str> = answer.lines().map(str::trim).filter(|l| l.starts_with("a=candidate:")).collect();
+                let lite = answer.lines().any(|l| l.trim() == "a=ice-lite");
+                out["whip_status"] = json!(status);
+                out["ice_lite"] = json!(lite);
+                out["candidates"] = json!(cands);
+                out["answer_lines"] = json!(answer.lines().map(str::trim).filter(|l| l.starts_with("a=ice") || l.starts_with("a=setup") || l.starts_with("a=candidate") || l.starts_with("c=") || l.starts_with("m=")).collect::<Vec<_>>());
+                out["ok"] = json!(true);
+                if let Some(loc) = location {
+                    let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
+                    let del = if loc.starts_with("http") { loc } else { format!("{base}{loc}") };
+                    let _ = agent.delete(&del).call();
+                }
+            }
+            Err(e) => out["error"] = json!(format!("whip offer: {e}")),
+        }
+    }
+    if !uid.is_empty() {
+        let del = agent.delete(&format!("{api}/{uid}")).set("Authorization", &format!("Bearer {tok}")).call();
+        out["live_input_deleted"] = json!(del.is_ok());
+    }
+    out
 }
 
 /// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.

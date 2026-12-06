@@ -51,6 +51,13 @@ export const nextSegment = (body) => call("/api/segments", { method: "POST", bod
 export const getSegment = (id) => call(`/api/segments/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(130_000) });
 export const closeSegmentStream = (id) => call(`/api/segments/streams/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
 
+export const openStory = (body) => call("/api/story", { method: "POST", body, signal: AbortSignal.timeout(70_000) });
+export const getStory = (id) => call(`/api/story/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(40_000) });
+export const getStoryEvents = (id, since) => call(`/api/story/${encodeURIComponent(id)}/events?since=${since | 0}`, { signal: AbortSignal.timeout(40_000) });
+export const steerStory = (id, text) => call(`/api/story/${encodeURIComponent(id)}/directions`, { method: "POST", body: { text, channel: "api" }, signal: AbortSignal.timeout(40_000) });
+export const ackStory = (id, watched) => call(`/api/story/${encodeURIComponent(id)}/ack`, { method: "POST", body: { watched }, signal: AbortSignal.timeout(40_000) });
+export const stopStory = (id) => call(`/api/story/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
+
 // A file into the R2 bucket: raw body with its name and type.
 export function uploadFile(file) {
   return call("/api/uploads", {

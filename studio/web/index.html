@@ -46,6 +46,7 @@
         <button type="button" data-mode="clip" aria-pressed="true">Clip</button>
         <button type="button" data-mode="live" aria-pressed="false">Live stream</button>
         <button type="button" data-mode="segments" aria-pressed="false">Segments</button>
+        <button type="button" data-mode="story" aria-pressed="false">Story</button>
       </div>
       <p class="hint" id="mode-hint" hidden>Live streams run the fastvideo-rs models: a clip model (H3, LTX, Wan) as a clip queue, a causal one (SF-Wan, LongLive) as one continuous rollout, published to Cloudflare Stream and played here over WHEP.</p>
 
@@ -148,6 +149,44 @@
         </div>
         <div class="history" id="seg-list"></div>
         <p class="msg bad" id="seg-err" hidden></p>
+      </section>
+
+      <section class="panel" id="story" aria-labelledby="story-h" hidden>
+        <div class="controls"><h2 id="story-h" style="flex:1">Story</h2><span class="summary" id="story-summary" aria-live="polite"></span></div>
+        <div class="screen">
+          <video id="story-video-a" playsinline controls></video>
+          <video id="story-video-b" playsinline controls hidden></video>
+        </div>
+        <p class="hint" id="story-text" aria-live="polite"></p>
+        <div id="story-form">
+          <label class="field"><span class="label">Title</span><input id="story-title" type="text" maxlength="200" placeholder="Harbor Lights"></label>
+          <label class="field"><span class="label">World bible: the premise (up to 50,000 characters; it never reaches the video model)</span><textarea id="story-premise" rows="5" maxlength="50000" placeholder="Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port."></textarea></label>
+          <label class="field"><span class="label">Style, added to every segment</span><input id="story-style" type="text" maxlength="600" placeholder="35mm film, anamorphic, sodium-vapour light, heavy rain."></label>
+          <label class="field"><span class="label">Cast: <code>id | kind | name | descriptor</code>, one a line (kind: character, location or prop). The descriptor is used word for word in every segment the entity is in.</span><textarea id="story-cast" rows="4" placeholder="mara | character | Mara | a wiry woman in her thirties, cropped silver hair, oil-stained green flight jacket&#10;harbor | location | the harbor | a rain-slick stone harbor at night, fishing boats knocking together"></textarea></label>
+          <div class="row">
+            <label class="field"><span class="label">Segment length (s)</span><input id="story-seconds" type="number" step="0.5" min="2" max="15" value="5"></label>
+            <label class="field"><span class="label">Plan ahead</span><input id="story-lookahead" type="number" min="1" max="4" value="2"></label>
+            <label class="field"><span class="label">Pause when unwatched</span><input id="story-buffer" type="number" min="1" max="8" value="2"></label>
+            <label class="field"><span class="label">Size</span><select id="story-res"><option value="480p">480p (fast)</option><option value="768p">768p</option></select></label>
+            <label class="field"><span class="label">Shape</span><select id="story-aspect"><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label>
+            <label class="field"><span class="label">Prompt model</span><select id="story-upsample"><option value="1">Write each segment (Qwen3-VL)</option><option value="">Use the directions as written</option></select></label>
+          </div>
+          <details class="info"><summary>A script instead of a free story <span class="hint">optional</span></summary><div class="body">
+            <label class="field"><span class="label">One beat a line; <code>! </code> before a beat uses it as the prompt as written</span><textarea id="story-script" rows="4"></textarea></label>
+            <label class="field"><span class="label">At the end of the script</span><select id="story-onend"><option value="stop">Stop</option><option value="loop">Loop</option><option value="continue">Go on as a free story</option></select></label>
+          </div></details>
+          <div class="controls"><button type="button" class="ghost small" id="story-start" disabled>Start story</button></div>
+        </div>
+        <div id="story-live" hidden>
+          <div class="row">
+            <label class="field" style="flex:1"><span class="label">Steer: the next segment turns toward it</span><input id="story-direction" type="text" maxlength="500" placeholder="Mara spots a lighthouse and runs for it"></label>
+            <button type="button" class="ghost small" id="story-steer" disabled>Steer</button>
+            <button type="button" class="ghost small" id="story-stop" disabled>Stop</button>
+          </div>
+        </div>
+        <div class="history" id="story-list"></div>
+        <details class="info" id="story-log-d"><summary>Events</summary><div class="body"><div class="history" id="story-log"></div></div></details>
+        <p class="msg bad" id="story-err" hidden></p>
       </section>
 
       <section class="panel" aria-labelledby="hist-h">

@@ -29,6 +29,8 @@ const args = process.argv.slice(2);
 const opt = (name, dflt) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : dflt; };
 const FAMILY = opt("--family", "h3");
 const STORY = args.includes("--story");
+const LIVE = args.includes("--live");
+const SEGMENTS = args.includes("--segments");
 const SERVE = args.includes("--serve");
 const PORT = Number(opt("--port", 0));
 
@@ -83,6 +85,14 @@ function jobView(job, now, origin) {
   return { id: job.id, status: "IN_PROGRESS", progress: p, delayTime: 300 };
 }
 
+// ---- the mock live stream: a causal stream "publishing" to a WHEP URL (the page's RTCPeerConnection is stubbed
+// in the browser: it hands the video element a canvas stream, so the recorder has something to record) ----
+let mockStream = null;
+const mockSegs = new Map();
+function streamView(st, origin) {
+  return { id: st.id, mode: st.mode, status: { state: st.stopped ? "closed" : "streaming", output_state: st.stopped ? "ended" : "publishing" }, session: { prompt: "a fox" }, playback: { whep_url: origin + "/mock/whep" } };
+}
+
 // ---- the mock story stream (the pod's /story, as the Worker proxies it) ----------------
 // A segment is planned every 1.2 s and ready 1.5 s later; a direction lands in the next planned one.
 const stories = new Map();
@@ -131,6 +141,8 @@ function startServer(media) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const origin = `http://127.0.0.1:${server.address().port}`;
+    if (url.pathname === "/mock/whep") { res.writeHead(201, { "Content-Type": "application/sdp", Location: "/mock/whep/1" }); res.end("v=0\r\n"); return; }
+    if (url.pathname.startsWith("/mock/whep/")) { res.writeHead(200); res.end(); return; }
     if (url.pathname.startsWith("/mock/")) {
       const file = { "/mock/video.mp4": media.mp4, "/mock/thumb.jpg": media.jpg, "/mock/audio.wav": media.wav }[url.pathname];
       if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
@@ -156,6 +168,13 @@ function startServer(media) {
         return send(res, 200, jobView(job, Date.now(), origin));
       }
       if (url.pathname === "/api/pod") return send(res, 200, { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
+      if (url.pathname === "/api/streams" && req.method === "POST") { mockStream = { id: "mockstream", mode: "causal", started: Date.now(), stopped: false }; return send(res, 201, streamView(mockStream, origin)); }
+      const ms = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
+      if (ms && mockStream) { if (req.method === "DELETE") { mockStream.stopped = true; return send(res, 200, { id: mockStream.id, state: "closed" }); } return send(res, 200, streamView(mockStream, origin)); }
+      if (url.pathname === "/api/segments" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); const id = `mockseg_${b.segment_index}`; mockSegs.set(id, { t0: Date.now(), index: b.segment_index }); return send(res, 202, { id, status: "queued", load_s: 0, planned_duration_sec: 5.2 }); }
+      const sg = url.pathname.match(/^\/api\/segments\/(mockseg_\d+)$/);
+      if (sg && mockSegs.has(sg[1])) { const m = mockSegs.get(sg[1]), done = Date.now() - m.t0 > 800; return send(res, 200, done ? { id: sg[1], status: "succeeded", video_url: origin + "/mock/video.mp4", duration_sec: 5.2 } : { id: sg[1], status: "running" }); }
+      if (url.pathname.startsWith("/api/segments/streams/")) return send(res, 200, { stream_id: "x", state: "closed" });
       if (url.pathname.startsWith("/api/story")) return storyRoute(req, res, url, body, origin, send);
       if (url.pathname === "/api/uploads") return send(res, 201, { r2: `uploads/2026-11/mock-${decodeURIComponent(req.headers["x-file-name"] || "file")}`, bytes: body.length, mime: req.headers["content-type"] });
       if (url.pathname === "/api/info") return send(res, 200, { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", driver: "580.65.06", image: "sha-mock", catalog_version: catalog.version, versions: { h3: "0.9.0", fastwan: "0.8.1", "fv-serve": "1.4.0" }, sidecars: ["h3 fasth3-v2 (ready)"], staged: ["h3-8step-mxfp8", "h3-8step"], volume: ["h3-base", "h3-ref2va", "h3-8step", "ltx25"] });
@@ -312,7 +331,30 @@ async function storyFlow(browser, base) {
   await page.click("#story-start");
   await page.waitForSelector("#story-live:not([hidden])", { timeout: 5000 });
   await page.waitForFunction(() => document.querySelectorAll("#story-list .item").length >= 2, null, { timeout: 15000 });
-  await page.waitForFunction(() => { const a = document.getElementById("story-video-a"); return a.src && a.readyState >= 2; }, null, { timeout: 15000 });
+  await page.waitForFunction(() => { const a = document.querySelector("#story-player .cp-a"); return a && a.src && a.readyState >= 2; }, null, { timeout: 15000 });
+  // The player: the clips as one video; rewind to any made so far; Live jumps to the newest.
+  await page.waitForFunction(() => document.querySelectorAll("#story-player .cp-ticks i").length >= 2, null, { timeout: 20000 }); // 3+ clips on the scrubber
+  const cp = async () => page.evaluate(() => ({ max: Number(document.querySelector("#story-player .cp-seek").max), value: Number(document.querySelector("#story-player .cp-seek").value), live: document.querySelector("#story-player .cp-live").className, label: document.querySelector("#story-player .cp-live").textContent, time: document.querySelector("#story-player .cp-time").textContent, clips: document.querySelectorAll("#story-player .cp-ticks i").length + 1 }));
+  const before = await cp();
+  console.log(`  player: ${before.clips} clips on the scrubber, ${before.time}, ${before.label.trim()}`);
+  await page.evaluate(() => { const r = document.querySelector("#story-player .cp-seek"); r.value = "0"; r.dispatchEvent(new Event("input", { bubbles: true })); r.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.waitForFunction(() => /clips? behind/.test(document.querySelector("#story-player .cp-live").textContent), null, { timeout: 5000 });
+  const back = await cp();
+  if (!/behind/.test(back.live) || back.value > 1.5) throw new Error(`rewind did not take: ${JSON.stringify(back)}`);
+  console.log(`  rewound: "${back.label.trim()}" at ${back.time}`);
+  // Watching from the start goes on in order (it does not skip to the newest).
+  await page.waitForFunction(() => document.querySelector("#story-player .cp-seek").value > 0.3 && /behind/.test(document.querySelector("#story-player .cp-live").className), null, { timeout: 8000 });
+  await page.focus("#story-player");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.querySelector("#story-player .cp-live").classList.contains("live"), null, { timeout: 5000 });
+  const live = await cp();
+  console.log(`  live again: "${live.label.trim()}" at ${live.time}`);
+  // Previous / next clip, and the play button.
+  await page.click("#story-player .cp-prev");
+  await page.waitForFunction(() => /behind/.test(document.querySelector("#story-player .cp-live").className), null, { timeout: 5000 });
+  await page.click("#story-player .cp-live");
+  await page.waitForFunction(() => document.querySelector("#story-player .cp-live").classList.contains("live"), null, { timeout: 5000 });
   console.log(`  story: ${await page.$eval("#story-text", (e) => e.textContent)}`);
   await page.fill("#story-direction", "Mara spots a lighthouse and runs for it");
   await page.click("#story-steer");
@@ -332,6 +374,112 @@ async function storyFlow(browser, base) {
   console.log("  story flow OK");
 }
 
+const RTC_STUB = () => {
+  // A WHEP "peer": the answer is ignored, the track is a canvas that changes colour and counts.
+  window.RTCPeerConnection = class {
+    constructor() { this.iceGatheringState = "complete"; this.localDescription = { sdp: "v=0" }; }
+    addTransceiver() {}
+    async createOffer() { return {}; }
+    async setLocalDescription() {}
+    async setRemoteDescription() {
+      const c = document.createElement("canvas"); c.width = 320; c.height = 180;
+      const g = c.getContext("2d"); let k = 0;
+      this.timer = setInterval(() => { g.fillStyle = `hsl(${(k++ * 9) % 360},70%,45%)`; g.fillRect(0, 0, 320, 180); g.fillStyle = "#fff"; g.font = "40px sans-serif"; g.fillText(String(k), 20, 100); }, 100);
+      const stream = c.captureStream(10);
+      setTimeout(() => this.ontrack?.({ streams: [stream] }), 0);
+    }
+    close() { clearInterval(this.timer); }
+  };
+  localStorage.setItem("studio.recChunkS", "2");
+};
+
+async function liveFlow(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 }, deviceScaleFactor: 1 });
+  await ctx.addInitScript(RTC_STUB);
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await unlock(page, base);
+  await page.click('#backends [data-backend="pod"]');
+  await page.waitForSelector('#modes:not([hidden])');
+  await page.click('#families [data-family="wan"]');
+  if (!(await page.$('#models [data-model="sfwan21-1.3b"]'))) await page.click("#models [data-more]");
+  await page.click('#models [data-model="sfwan21-1.3b"]');
+  await page.click('#modes [data-mode="live"]');
+  await page.fill("#prompt", "a red fox trots through snow");
+  await page.click("#go");
+  // The live picture plays (a canvas stream) and is recorded in 2 s chunks.
+  await page.waitForFunction(() => { const v = document.getElementById("live-video"); return v.srcObject && v.readyState >= 2; }, null, { timeout: 15000 });
+  await page.waitForFunction(() => !document.getElementById("live-rewind").disabled, null, { timeout: 15000 });
+  await page.waitForFunction(() => /^[3-9] clips recorded/.test(document.getElementById("live-rec-text").textContent), null, { timeout: 20000 });
+  console.log(`  recording: ${await page.$eval("#live-rec-text", (e) => e.textContent)}`);
+  // Rewind: the recording plays in the clip player, the live picture hides.
+  await page.click("#live-rewind");
+  await page.waitForSelector("#live-dvr:not([hidden])");
+  if (await page.$eval("#live-video", (v) => !v.hidden)) throw new Error("the live video should hide while reviewing");
+  await page.waitForFunction(() => { const a = document.querySelector("#live-player .cp-a"); return a && a.src && a.readyState >= 2; }, null, { timeout: 10000 });
+  const lp = () => page.evaluate(() => ({ max: Number(document.querySelector("#live-player .cp-seek").max), value: Number(document.querySelector("#live-player .cp-seek").value), label: document.querySelector("#live-player .cp-live").textContent, clips: document.querySelectorAll("#live-player .cp-ticks i").length + 1 }));
+  let r = await lp();
+  console.log(`  rewound into the recording: ${r.clips} clips, ${r.value.toFixed(1)} of ${r.max.toFixed(1)} s, "${r.label.trim()}"`);
+  // Scrub to the very start: a recorded webm must seek (the player makes it seekable).
+  await page.evaluate(() => { const x = document.querySelector("#live-player .cp-seek"); x.value = "0.2"; x.dispatchEvent(new Event("input", { bubbles: true })); x.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.waitForFunction(() => { const a = [...document.querySelectorAll("#live-player video")].find((v) => !v.hidden); return a && a.currentTime >= 0 && a.currentTime < 1.5 && !a.paused; }, null, { timeout: 8000 });
+  await page.waitForFunction(() => Number(document.querySelector("#live-player .cp-seek").value) > 0.5, null, { timeout: 8000 }); // it plays on from there
+  console.log("  scrubbed to the start and it plays on");
+  // Back to the live picture.
+  await page.click("#live-player .cp-live");
+  await page.waitForSelector("#live-dvr", { state: "hidden" });
+  if (await page.$eval("#live-video", (v) => v.hidden)) throw new Error("the live video should be back");
+  console.log("  back to live: the live picture shows again");
+  // Stopping keeps the recording to review.
+  await page.click("#live-stop");
+  await page.waitForFunction(() => /Review the recording/.test(document.getElementById("live-rewind").textContent), null, { timeout: 10000 });
+  await page.click("#live-rewind");
+  await page.waitForSelector("#live-dvr:not([hidden])");
+  console.log(`  after the stream ended: "${await page.$eval("#live-rewind", (b) => b.textContent)}", "${await page.$eval("#live-player .cp-live", (b) => b.textContent)}"`);
+  await page.screenshot({ path: path.join(DOCS, "screenshot-live-review.png") });
+  await ctx.close();
+  if (errors.length) throw new Error(`page errors: ${errors.join(" | ")}`);
+  console.log("  live recording flow OK");
+}
+
+async function segmentsFlow(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 }, deviceScaleFactor: 1 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await unlock(page, base);
+  await page.click('#backends [data-backend="pod"]');
+  await page.waitForSelector('#modes:not([hidden])');
+  await page.click('#families [data-family="wan"]');
+  if (!(await page.$('#models [data-model="sfwan21-1.3b"]'))) await page.click("#models [data-more]");
+  await page.click('#models [data-model="sfwan21-1.3b"]');
+  await page.click('#modes [data-mode="segments"]');
+  await page.waitForSelector("#segments:not([hidden])");
+  for (const text of ["a harbour at night", "the rain stops", "a boat leaves"]) {
+    await page.fill("#prompt", text);
+    await page.click("#go");
+    await page.waitForFunction((n) => document.querySelectorAll("#seg-list .item").length >= n && !document.getElementById("go").disabled, null, { timeout: 15000 }).catch(() => {});
+  }
+  await page.waitForFunction(() => document.querySelectorAll("#seg-player .cp-ticks i").length >= 2, null, { timeout: 20000 });
+  const sp = () => page.evaluate(() => ({ max: Number(document.querySelector("#seg-player .cp-seek").max), value: Number(document.querySelector("#seg-player .cp-seek").value), label: document.querySelector("#seg-player .cp-live").textContent.trim(), current: document.querySelector("#seg-list .item.current")?.textContent.slice(0, 30) || "" }));
+  let r = await sp();
+  console.log(`  segments player: ${r.max.toFixed(1)} s, at ${r.value.toFixed(1)}, "${r.label}", current in the list: "${r.current}"`);
+  await page.evaluate(() => { const x = document.querySelector("#seg-player .cp-seek"); x.value = "0"; x.dispatchEvent(new Event("input", { bubbles: true })); x.dispatchEvent(new Event("change", { bubbles: true })); });
+  await page.waitForFunction(() => /behind/.test(document.querySelector("#seg-player .cp-live").textContent), null, { timeout: 5000 });
+  console.log("  rewound to the first segment");
+  await page.click("#seg-player .cp-live");
+  await page.waitForFunction(() => document.querySelector("#seg-player .cp-live").classList.contains("live"), null, { timeout: 5000 });
+  console.log("  jumped to the newest");
+  await page.click("#seg-close");
+  await page.waitForFunction(() => document.querySelectorAll("#seg-list .item").length === 0, null, { timeout: 8000 });
+  await ctx.close();
+  if (errors.length) throw new Error(`page errors: ${errors.join(" | ")}`);
+  console.log("  segments flow OK");
+}
+
 async function main() {
   const media = makeMedia();
   const server = await startServer(media);
@@ -341,7 +489,9 @@ async function main() {
   const { chromium } = require("playwright");
   const browser = await chromium.launch();
   try {
-    if (STORY) await storyFlow(browser, base);
+    if (SEGMENTS) await segmentsFlow(browser, base);
+    else if (LIVE) await liveFlow(browser, base);
+    else if (STORY) await storyFlow(browser, base);
     else if (FAMILY === "h3") await h3Flow(browser, base);
     else {
       const expect = { fastwan: "fastwan-1.3b", ltx: "ltx25-distill-sol", wan: "fastwan22-ti2v-5b", "fv-h3": "fasth3-4step-vsa" }[FAMILY];

@@ -7,6 +7,9 @@ import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
 import { playWhep, stopPlayer, liveText, isLiveTerminal, commandFor } from "./live.js";
+import { createClipPlayer } from "./clipplayer.js";
+import { createLiveRecorder, supported as recSupported } from "./liverec.js";
+import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine } from "./story.js";
 
 const $ = (id) => document.getElementById(id);
@@ -48,6 +51,7 @@ const S = {
   segTimer: 0, segBusy: false,
   stream: null,          // the live stream object being followed
   streamTimer: 0, streamBusy: false, whepPlaying: false,
+  recClips: [], review: false, recEnded: false, recMuted: true,
   cardLimit: CARD_LIMIT, // 0 = every model of the family
 };
 
@@ -191,42 +195,23 @@ async function pollSegments() {
   playNextSegment();
   if (g.items.some((i) => !["succeeded", "failed"].includes(i.status))) scheduleSegPoll(POLL_MS);
 }
-// Two <video> elements: the one playing stays on screen while the next ready
-// segment is loaded into the other; on `ended` they swap.
-function segVideos() { const a = $("seg-video-a"), b = $("seg-video-b"); return a.hidden ? [b, a] : [a, b]; }
+// The segments play in one player: continuously as they are ready, a scrubber over every one made so far
+// (rewind to any), and Live for the newest (clipplayer.js, timeline.js).
+function segPlayer() {
+  if (!S.segPlayerCp) S.segPlayerCp = createClipPlayer($("seg-player"), { onClip: (c) => { if (S.seg) { S.seg.current = c.id; renderSegments(); } } });
+  return S.segPlayerCp;
+}
 function playNextSegment() {
   const g = S.seg; if (!g) return;
-  const [shown, other] = segVideos();
   const ready = g.items.filter((i) => i.status === "succeeded" && i.video_url);
-  if (!g.current) {
-    const first = ready[0]; if (!first) return;
-    g.current = first.id; shown.src = first.video_url; shown.hidden = false; other.hidden = true; shown.play?.().catch(() => {});
-    renderSegments(); return;
-  }
-  const at = ready.findIndex((i) => i.id === g.current);
-  const next = at >= 0 ? ready[at + 1] : null;
-  if (next && other.dataset.seg !== next.id) { other.src = next.video_url; other.dataset.seg = next.id; other.preload = "auto"; other.load?.(); }
-  if (next && g.waiting && shown.ended) { g.waiting = false; onSegmentEnded({ target: shown }); }
-}
-function onSegmentEnded(ev) {
-  const g = S.seg; if (!g) return;
-  const [shown, other] = segVideos();
-  if (ev.target !== shown) return;
-  const ready = g.items.filter((i) => i.status === "succeeded" && i.video_url);
-  const at = ready.findIndex((i) => i.id === g.current);
-  const next = at >= 0 ? ready[at + 1] : null;
-  if (!next) { g.waiting = true; return; }
-  if (other.dataset.seg !== next.id) { other.src = next.video_url; other.dataset.seg = next.id; }
-  g.current = next.id; other.hidden = false; shown.hidden = true; other.play?.().catch(() => {});
-  renderSegments();
-  playNextSegment();
+  segPlayer().setClips(ready.map((i) => ({ id: i.id, url: i.video_url, duration: i.duration_sec, index: i.index })), { live: true });
 }
 async function closeSegments() {
   const g = S.seg; if (!g || S.segBusy) return;
   S.segBusy = true; renderSegments();
   try { await api.closeSegmentStream(g.streamId); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showSegError(e.message); }
   clearTimeout(S.segTimer);
-  for (const v of [$("seg-video-a"), $("seg-video-b")]) { v.pause?.(); v.removeAttribute("src"); delete v.dataset.seg; }
+  segPlayer().reset();
   S.seg = null; S.segBusy = false; renderSegments(); updateGo();
 }
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
@@ -234,7 +219,6 @@ async function closeSegments() {
 // (fv-serve keeps its state: LTX continues the shot, a causal model is one rollout).
 function storyModelOk() { const m = S.model; return !!m && !m.hidden && !m.cli_only && (segModelOk() && m.engine === "h3" || (m.engine === "fastvideo" && (m.tasks || []).includes("t2v"))); }
 function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
-function storyVideos() { const a = $("story-video-a"), b = $("story-video-b"); return a.hidden ? [b, a] : [a, b]; }
 function renderStory() {
   const g = S.story, v = g?.view;
   $("story-text").textContent = storyText(v);
@@ -311,34 +295,20 @@ async function pollStory() {
   playNextStory();
   if (S.story && !["stopped", "ended"].includes(g.view?.state)) scheduleStoryPoll(POLL_MS + 500);
 }
-// Two <video> elements, as the Segments player: the next ready segment loads into the other while one plays.
+// The story plays in the same player as the segments; what it has played is what the pod is told (`ack`).
+function storyPlayer() {
+  if (!S.storyPlayerCp) {
+    S.storyPlayerCp = createClipPlayer($("story-player"), {
+      onClip: (c) => { if (S.story) { S.story.current = c.index; renderStory(); } },
+      onPlayed: (n) => { const g = S.story; if (!g) return; g.played = Math.max(g.played, n); api.ackStory(g.id, g.played).catch(() => {}); },
+    });
+  }
+  return S.storyPlayerCp;
+}
 function playNextStory() {
   const g = S.story; if (!g) return;
-  const [shown, other] = storyVideos();
-  const ready = storyPlayable(g.view);
-  if (g.current == null) {
-    const first = ready[0]; if (!first) return;
-    g.current = first.index; shown.src = first.video_url; shown.hidden = false; other.hidden = true; shown.play?.().catch(() => {});
-    renderStory(); return;
-  }
-  const at = ready.findIndex((i) => i.index === g.current);
-  const next = at >= 0 ? ready[at + 1] : null;
-  if (next && other.dataset.seg !== String(next.index)) { other.src = next.video_url; other.dataset.seg = String(next.index); other.preload = "auto"; other.load?.(); }
-  if (next && g.waiting && shown.ended) { g.waiting = false; onStoryEnded({ target: shown }); }
-}
-async function onStoryEnded(ev) {
-  const g = S.story; if (!g) return;
-  const [shown, other] = storyVideos();
-  if (ev.target !== shown) return;
-  g.played = Math.max(g.played, (g.view?.segments || []).filter((s) => s.index <= g.current && s.status === "succeeded").length);
-  api.ackStory(g.id, g.played).catch(() => {});
-  const ready = storyPlayable(g.view);
-  const at = ready.findIndex((i) => i.index === g.current);
-  const next = at >= 0 ? ready[at + 1] : null;
-  if (!next) { g.waiting = true; scheduleStoryPoll(300); return; }
-  if (other.dataset.seg !== String(next.index)) { other.src = next.video_url; other.dataset.seg = String(next.index); }
-  g.current = next.index; other.hidden = false; shown.hidden = true; other.play?.().catch(() => {});
-  renderStory(); playNextStory();
+  const ended = ["stopped", "ended"].includes(g.view?.state);
+  storyPlayer().setClips(storyPlayable(g.view).map((s) => ({ id: `s${s.index}`, url: s.video_url, duration: s.duration_sec, index: s.index })), { live: !ended });
 }
 async function steerStory() {
   const g = S.story, text = $("story-direction").value.trim(); if (!g || !text) return;
@@ -350,7 +320,7 @@ async function stopStory() {
   S.storyBusy = true; renderStory();
   try { await api.stopStory(g.id); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showStoryError(e.message); }
   clearTimeout(S.storyTimer); api.store(STORY_KEY, "");
-  for (const v of [$("story-video-a"), $("story-video-b")]) { v.pause?.(); v.removeAttribute("src"); delete v.dataset.seg; }
+  storyPlayer().reset();
   S.story = null; S.storyBusy = false; renderStory(); updateGo();
 }
 function liveModelOk() { return !!S.model && S.model.engine === "fastvideo"; }
@@ -374,6 +344,51 @@ function renderLive() {
   for (const id of ["live-steer", "live-pause", "live-resume", "live-reset", "live-stop"]) $(id).disabled = !live || S.streamBusy;
 }
 function showLiveError(m) { $("live-err").textContent = m || ""; $("live-err").hidden = !m; }
+// ---- the live stream's recording: rewind into what has aired, jump back to the live picture ----
+// (liverec.js records the WHEP stream in short chunks; clipplayer.js plays them.)
+const recChunkS = () => Number(api.store("studio.recChunkS")) > 0 ? Number(api.store("studio.recChunkS")) : 6;
+S.rec = createLiveRecorder({ chunkS: recChunkS(), onClips: (cl) => { S.recClips = cl; if (S.review) livePlayer().setClips(cl, { live: !S.recEnded }); renderRec(); } });
+function livePlayer() {
+  if (!S.livePlayerCp) S.livePlayerCp = createClipPlayer($("live-player"), { onGoLive: leaveReview, onCaughtUp: () => { if (S.stream && !isLiveTerminal(S.stream)) leaveReview(); } });
+  return S.livePlayerCp;
+}
+async function startRecording() {
+  if (!recSupported()) return;
+  const v = $("live-video");
+  for (let k = 0; k < 30 && !v.srcObject; k++) await new Promise((r) => setTimeout(r, 100));
+  if (v.srcObject && !S.rec.recording) S.rec.start(v.srcObject);
+  renderRec();
+}
+function endRecording() { S.rec.stop(); S.recEnded = true; if (S.review) livePlayer().setClips(S.recClips, { live: false }); renderRec(); }
+function renderRec() {
+  const n = S.recClips.length;
+  $("live-rec-bar").hidden = !recSupported() || (!n && !S.rec.recording);
+  const total = buildTimeline(S.recClips).total;
+  $("live-rewind").disabled = !n;
+  $("live-rewind").textContent = S.review ? (S.recEnded ? "✕ Close the recording" : "● Back to live") : S.recEnded ? "▶ Review the recording" : "⏪ Rewind";
+  $("live-rec-text").textContent = n ? `${n} clip${n === 1 ? "" : "s"} recorded in this tab (${fmtTime(total)})${S.recEnded ? "; the stream has ended" : ""}` : S.rec.recording ? "recording…" : "";
+}
+function enterReview() {
+  if (!S.recClips.length || S.review) return;
+  S.review = true;
+  const v = $("live-video");
+  S.recMuted = v.muted; v.muted = true; v.hidden = true; $("live-screen").hidden = true;
+  $("live-dvr").hidden = false;
+  const cp = livePlayer();
+  cp.setClips(S.recClips, { live: !S.recEnded });
+  // A few seconds before the newest, so there is something to rewind from.
+  cp.seekTo(Math.max(buildTimeline(S.recClips).total - 12, 0));
+  renderRec();
+}
+function leaveReview() {
+  if (!S.review) return;
+  S.review = false;
+  $("live-dvr").hidden = true; $("live-screen").hidden = false;
+  const v = $("live-video");
+  v.hidden = false; v.muted = S.recMuted; v.play?.().catch(() => {});
+  if (S.livePlayerCp) S.livePlayerCp.reset();
+  renderRec();
+}
 async function startStream() {
   if (S.streamBusy || !podReady() || !liveModelOk()) return;
   const prompt = $("prompt").value.trim();
@@ -385,6 +400,7 @@ async function startStream() {
   // A stream takes the canvas itself; a segment takes resolution + ratio.
   if (S.size) { body.width = S.size[0]; body.height = S.size[1]; }
   try {
+    leaveReview(); S.rec.clear(); S.recEnded = false;
     S.stream = await api.openStream(body);
     S.whepPlaying = false;
     $("steer").value = "";
@@ -412,10 +428,10 @@ async function pollStream() {
   const whep = s?.playback?.whep_url;
   if (!S.whepPlaying && whep && s?.status?.output_state === "publishing") {
     S.whepPlaying = true;
-    try { await playWhep($("live-video"), whep); showLiveError(""); }
+    try { await playWhep($("live-video"), whep); showLiveError(""); startRecording(); }
     catch (e) { S.whepPlaying = false; showLiveError(`WHEP playback: ${e.message}`); }
   }
-  if (isLiveTerminal(s)) { await stopPlayer($("live-video")); S.whepPlaying = false; renderLive(); updateGo(); return; }
+  if (isLiveTerminal(s)) { endRecording(); await stopPlayer($("live-video")); S.whepPlaying = false; renderLive(); updateGo(); return; }
   S.streamTimer = setTimeout(pollStream, LIVE_MS);
 }
 async function liveCommand(action) {
@@ -432,6 +448,7 @@ async function stopLive() {
   S.streamBusy = true; renderLive();
   try { await api.stopStream(s.id); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showLiveError(e.message); }
   clearTimeout(S.streamTimer);
+  endRecording();
   await stopPlayer($("live-video")); S.whepPlaying = false;
   S.stream = { ...s, status: { ...(s.status || {}), state: "closed", output_state: "ended" } };
   S.streamBusy = false; renderLive(); updateGo();
@@ -902,20 +919,13 @@ $("live-pause").onclick = () => liveCommand("pause");
 $("live-resume").onclick = () => liveCommand("resume");
 $("live-reset").onclick = () => liveCommand("reset");
 $("live-stop").onclick = stopLive;
+$("live-rewind").onclick = () => (S.review ? leaveReview() : enterReview());
 $("story-start").onclick = startStory;
 $("story-steer").onclick = steerStory;
 $("story-stop").onclick = stopStory;
 $("story-direction").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); steerStory(); } });
-$("story-video-a").addEventListener("ended", onStoryEnded);
-$("story-video-b").addEventListener("ended", onStoryEnded);
-$("story-video-a").addEventListener("loadeddata", () => { if (S.story?.waiting) { S.story.waiting = false; playNextStory(); } });
-$("story-video-b").addEventListener("loadeddata", () => { if (S.story?.waiting) { S.story.waiting = false; playNextStory(); } });
 $("seg-next").onclick = nextSegment;
 $("seg-close").onclick = closeSegments;
-$("seg-video-a").addEventListener("ended", onSegmentEnded);
-$("seg-video-b").addEventListener("ended", onSegmentEnded);
-$("seg-video-a").addEventListener("loadeddata", () => { if (S.seg?.waiting) { S.seg.waiting = false; playNextSegment(); } });
-$("seg-video-b").addEventListener("loadeddata", () => { if (S.seg?.waiting) { S.seg.waiting = false; playNextSegment(); } });
 $("pod-start").onclick = startPod;
 $("pod-stop").onclick = stopPod;
 $("pod-refresh").onclick = refreshPod;

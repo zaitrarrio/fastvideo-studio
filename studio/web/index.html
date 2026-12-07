@@ -113,8 +113,13 @@
 
       <section class="panel" id="live" aria-labelledby="live-h" hidden>
         <div class="controls"><h2 id="live-h" style="flex:1">Live</h2><span class="summary" id="live-summary" aria-live="polite"></span></div>
-        <div class="screen">
+        <div class="screen" id="live-screen">
           <video id="live-video" autoplay playsinline muted controls></video>
+        </div>
+        <div id="live-dvr" hidden><div id="live-player" aria-label="Recording of the live stream"></div></div>
+        <div class="cp-bar" id="live-rec-bar" hidden>
+          <button type="button" id="live-rewind" disabled title="Play what has aired; drag back to any point">⏪ Rewind</button>
+          <span id="live-rec-text" class="hint" aria-live="polite"></span>
         </div>
         <p class="hint" id="live-text" aria-live="polite">No stream.</p>
         <label class="field"><span class="label" id="steer-label">Next prompt</span>
@@ -134,10 +139,7 @@
 
       <section class="panel" id="segments" aria-labelledby="seg-h" hidden>
         <div class="controls"><h2 id="seg-h" style="flex:1">Segments</h2><span class="summary" id="seg-summary" aria-live="polite"></span></div>
-        <div class="screen">
-          <video id="seg-video-a" playsinline controls></video>
-          <video id="seg-video-b" playsinline controls hidden></video>
-        </div>
+        <div id="seg-player" aria-label="Segments player"></div>
         <p class="hint" id="seg-text" aria-live="polite">No stream. Pick a fastvideo-rs model, write the first segment's prompt and press Next segment: each segment continues the one before it, and they play back to back.</p>
         <div class="row">
           <label class="field"><span class="label">Segment length (s)</span><input id="seg-seconds" type="number" step="0.5" min="0.5" max="30" value="6"></label>
@@ -153,10 +155,7 @@
 
       <section class="panel" id="story" aria-labelledby="story-h" hidden>
         <div class="controls"><h2 id="story-h" style="flex:1">Story</h2><span class="summary" id="story-summary" aria-live="polite"></span></div>
-        <div class="screen">
-          <video id="story-video-a" playsinline controls></video>
-          <video id="story-video-b" playsinline controls hidden></video>
-        </div>
+        <div id="story-player" aria-label="Story player"></div>
         <p class="hint" id="story-text" aria-live="polite"></p>
         <div id="story-form">
           <label class="field" id="story-resume-row" hidden><span class="label">Resume a saved story (its world, cast and ledger go on; the first segment renders from text)</span><select id="story-resume"><option value="">A new story</option></select></label>

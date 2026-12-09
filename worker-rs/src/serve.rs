@@ -510,7 +510,44 @@ impl State {
             "segment_streams": self.seg_streams.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
             "image": self.worker.cfg.image,
             "sidecars": self.worker.sidecars.resident(),
+            "warming": self.warming_phases(),
+            "download": if self.worker.weights.downloading() { self.worker.weights.download_snapshot().unwrap_or(Value::Null) } else { Value::Null },
         })
+    }
+
+    /// The warm-ups in flight: model id → phase (`downloading` while an R2 fetch runs,
+    /// else the engine's stage: `staging` | `loading`).
+    fn warming_phases(&self) -> Value {
+        let downloading = self.worker.weights.downloading();
+        let w = self.warming.lock().unwrap();
+        Value::Object(
+            w.iter()
+                .filter(|(_, v)| v["state"] == "loading")
+                .map(|(id, v)| (id.clone(), json!(Self::phase_of(v, downloading))))
+                .collect(),
+        )
+    }
+
+    fn phase_of(v: &Value, downloading: bool) -> &'static str {
+        if downloading {
+            "downloading"
+        } else {
+            match v["progress"]["stage"].as_str() {
+                Some("staging") => "staging",
+                _ => "loading",
+            }
+        }
+    }
+
+    /// A warm-up entry as `GET /warm/<model>` reports it: while loading, its `phase` and the
+    /// R2 fetch's progress (`download`: files / bytes done, rate, eta) the page shows.
+    fn warm_view(&self, mut v: Value) -> Value {
+        if v["state"] == "loading" {
+            let downloading = self.worker.weights.downloading();
+            v["phase"] = json!(Self::phase_of(&v, downloading));
+            v["download"] = if downloading { self.worker.weights.download_snapshot().unwrap_or(Value::Null) } else { Value::Null };
+        }
+        v
     }
 
     fn recent(&self) -> Value {
@@ -2361,14 +2398,17 @@ pub fn stun_binding(server: &str, wait: Duration) -> Value {
 }
 
 /// `POST /warm {model}` starts staging the model's trees and starting its fv-serve on a thread
-/// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`.
+/// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`, while
+/// loading with `phase: downloading | staging | loading` and the R2 fetch's `download` progress.
+/// An h3 / fastwan model is warmed weights-only (`weights_only: true` when ready).
 /// Opening a live stream or a segment session on a cold model used to hold the request for the
 /// whole load, past RunPod's 120 s proxy limit (a 524, the Worker's 503).
 fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str) {
     if method == Method::Get {
         let id = path.strip_prefix("/warm/").unwrap_or("");
-        return match state.warming.lock().unwrap().get(id) {
-            Some(v) => reply(req, 200, v),
+        let cur = state.warming.lock().unwrap().get(id).cloned();
+        return match cur {
+            Some(v) => reply(req, 200, &state.warm_view(v)),
             None => reply(req, 404, &json!({"error": "no warm-up for this model"})),
         };
     }
@@ -2381,15 +2421,24 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
         Err(e) => return reply(req, 400, &json!({"error": e})),
     };
     let model_id = body.get("model").map(py_str).unwrap_or_default();
-    let Some(model) = state.worker.catalog.model("fastvideo", &model_id).cloned() else {
+    // A fastvideo-rs model is staged and its fv-serve started; an h3 / fastwan model has its
+    // weights fetched and staged only (its engine starts with the first job, segment or story,
+    // whose own flags decide the sidecar), so a cold pod shows the download before anything
+    // waits on it.
+    let Some((engine, model)) = ["fastvideo", "h3", "fastwan"]
+        .iter()
+        .find_map(|e| state.worker.catalog.model(e, &model_id).map(|m| (e.to_string(), m.clone())))
+    else {
         return reply(
             req,
             400,
-            &json!({"error": format!("unknown fastvideo model {}", crate::py::py_str_repr(&model_id))}),
+            &json!({"error": format!("unknown model {}", crate::py::py_str_repr(&model_id))}),
         );
     };
-    if let Some(c) = session_conflict(state, &model) {
-        return reply(req, 409, &c);
+    if engine == "fastvideo" {
+        if let Some(c) = session_conflict(state, &model) {
+            return reply(req, 409, &c);
+        }
     }
     {
         let mut w = state.warming.lock().unwrap();
@@ -2407,9 +2456,26 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
     let id = model.id.clone();
     let started = now_s();
     let spawned = std::thread::Builder::new().name("serve-warm".into()).spawn(move || {
-        let out = match st.worker.fastvideo_serve(&id, None) {
-            Ok((_, load_s)) => json!({
+        // The engine's progress records (`stage`: staging | loading, `detail`) land on the
+        // warm-up's entry, so `GET /warm/<model>` can say what the minutes are spent on.
+        let (st_p, id_p) = (Arc::clone(&st), id.clone());
+        let progress = move |v: &Value| {
+            if let Some(cur) = st_p.warming.lock().unwrap().get_mut(&id_p) {
+                cur["progress"] = json!({"stage": v["stage"], "detail": v["detail"], "elapsed_s": v["elapsed_s"]});
+            }
+        };
+        let result = if engine == "fastvideo" {
+            st.worker.fastvideo_serve(&id, Some(&progress)).map(|(_, load_s)| (load_s, false))
+        } else {
+            st.worker
+                .weights
+                .ensure_model(&model.trees, &model.stage, Some(&|d: &str| progress(&json!({"stage": "staging", "detail": d}))), Some(&|| st.worker.sidecars.stop_all()))
+                .map(|_| (0.0, true))
+        };
+        let out = match result {
+            Ok((load_s, weights_only)) => json!({
                 "model": id, "state": "ready", "load_s": crate::py::round_to(load_s, 1),
+                "weights_only": weights_only,
                 "elapsed_s": crate::py::round_to(now_s() - started, 1),
             }),
             Err(e) => {

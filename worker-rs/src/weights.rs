@@ -6,7 +6,12 @@
 //!   (`/runpod-volume/weights/<tree>`, `/runpod-volume/h3-rs/<sub>`). A path may
 //!   name a file inside a tree (`weights/auxiliary/tae/taeh3.safetensors`).
 //!   Missing from the volume, a `weights/<tree>` is fetched from the R2 weights
-//!   store (`fv-weights`, `weights/<dest>/<rev>/…` + `manifests/<dest>/<rev>.json`).
+//!   store (`fv-weights`, `weights/<dest>/<rev>/…` + `manifests/<dest>/<rev>.json`)
+//!   through weights-rs (`fetch_objects`: presigned GETs in 64 MiB ranges over
+//!   one pool, written in place and recorded so a rerun costs the missing
+//!   ranges, the manifest's SHA-256 checked before the rename, slow GETs cut);
+//!   [`WeightsResolver::download`] is the live progress the pod's `/warm` and
+//!   `/health` report.
 //! - `r2:<bucket>/<prefix>=<name>`: fetched to the stage dir on first use. A
 //!   prefix of the weights store resolves its `<rev>` through the manifest.
 //! - `https:<host>/<path>=<name>`: one file, fetched on first use.
@@ -25,13 +30,72 @@ use crate::{now_s, EnvMap, Log};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const STAGE_PARALLEL: usize = 8;
+/// Concurrent ranges of an R2 fetch (weights-rs measured `-j 32` filling a 5.4 Gb/s
+/// link, `-j 64` slower: `docs/runs/2026-11-25-vast-r2-curl-vs-weights` there).
+pub const FETCH_JOBS: usize = 32;
+/// Presigned GETs of a fetch live this long: a 130 GB tree at 0.1 GB/s is 22 minutes.
+pub const PRESIGN_S: u64 = 12 * 3600;
 pub const COMPLETE_MARKER: &str = ".complete";
 pub const REVISION_MARKER: &str = ".fv-revision";
 /// files this worker fetched (subset fetches)
 pub const STUDIO_FILES_MARKER: &str = ".studio-files";
+
+/// One R2 fetch in flight (or the last one), what `/warm/<model>` and `/health` show
+/// as the `downloading` phase: the tree, its files and bytes still to move when the
+/// fetch started, what has arrived since, the file being written. Bytes of ranges a
+/// previous attempt already recorded are not counted again, so a resumed fetch can
+/// finish short of `bytes` (`done` says it is over).
+#[derive(Debug)]
+pub struct Download {
+    pub tree: String,
+    pub files: usize,
+    pub bytes: u64,
+    pub files_done: AtomicUsize,
+    pub bytes_done: AtomicU64,
+    pub started: f64,
+    pub finished: Mutex<Option<f64>>,
+    pub file: Mutex<String>,
+    pub phase: Mutex<&'static str>,
+    pub error: Mutex<Option<String>>,
+}
+
+impl Download {
+    pub fn snapshot(&self) -> Value {
+        let now = now_s();
+        let finished = *self.finished.lock().unwrap();
+        let bytes_done = self.bytes_done.load(Ordering::Relaxed);
+        let elapsed = finished.unwrap_or(now) - self.started;
+        let rate = if elapsed > 0.0 { bytes_done as f64 / elapsed } else { 0.0 };
+        let left = self.bytes.saturating_sub(bytes_done);
+        json!({
+            "tree": self.tree,
+            "files": self.files,
+            "files_done": self.files_done.load(Ordering::Relaxed),
+            "bytes": self.bytes,
+            "bytes_done": bytes_done,
+            "file": *self.file.lock().unwrap(),
+            "phase": *self.phase.lock().unwrap(),
+            "elapsed_s": crate::py::round_to(elapsed, 1),
+            "rate_bps": rate.round(),
+            "eta_s": if finished.is_none() && rate > 0.0 { json!((left as f64 / rate).round()) } else { Value::Null },
+            "done": finished.is_some(),
+            "error": *self.error.lock().unwrap(),
+        })
+    }
+}
+
+/// One object to fetch: where it is, where it goes, its size and (when the
+/// manifest has one) its SHA-256.
+struct Fetch {
+    src: String,
+    dest: PathBuf,
+    size: u64,
+    sha256: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Roots {
@@ -219,6 +283,8 @@ pub struct WeightsResolver {
     pub disk_free: Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>,
     /// Bytes kept free after staging (`STAGE_RESERVE_BYTES`; tests: 0).
     pub stage_reserve: u64,
+    /// The R2 fetch in flight, or the last one (`download_snapshot`).
+    pub download: Arc<Mutex<Option<Arc<Download>>>>,
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -267,7 +333,22 @@ impl WeightsResolver {
             https_scheme: "https".into(),
             disk_free: Arc::new(disk_free_bytes),
             stage_reserve: STAGE_RESERVE_BYTES,
+            download: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// The fetch in flight (`done: false`) or the last one, for `/warm` and `/health`.
+    pub fn download_snapshot(&self) -> Option<Value> {
+        self.download.lock().unwrap().as_ref().map(|d| d.snapshot())
+    }
+
+    /// Whether an R2 fetch is running now.
+    pub fn downloading(&self) -> bool {
+        self.download
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|d| d.finished.lock().unwrap().is_none())
     }
 
     // ---- status ------------------------------------------------------------
@@ -940,44 +1021,20 @@ impl WeightsResolver {
         ));
         let prefix = format!("weights/{tree}/{rev}/");
         std::fs::create_dir_all(&tree_dst)?;
-        let fetched = Mutex::new(0usize);
-        let queue = Mutex::new(
-            files
-                .iter()
-                .cloned()
-                .collect::<std::collections::VecDeque<_>>(),
-        );
-        let errors: Mutex<Vec<anyhow::Error>> = Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..STAGE_PARALLEL.min(files.len().max(1)) {
-                scope.spawn(|| loop {
-                    let Some(f) = queue.lock().unwrap().pop_front() else {
-                        break;
-                    };
-                    let path = f["path"].as_str().unwrap_or("").to_string();
-                    let size = f["size"].as_f64().unwrap_or(-1.0) as i64;
-                    let p = tree_dst.join(&path);
-                    if p.is_file()
-                        && std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(-2) == size
-                    {
-                        continue;
-                    }
-                    match store.get_file(&self.weights_bucket, &format!("{prefix}{path}"), &p) {
-                        Ok(got) if got as i64 == size => *fetched.lock().unwrap() += 1,
-                        Ok(got) => errors.lock().unwrap().push(
-                            JobError::stage(format!(
-                                "{tree}/{path}: got {got} bytes, manifest says {size}"
-                            ))
-                            .into(),
-                        ),
-                        Err(e) => errors.lock().unwrap().push(e),
-                    }
-                });
-            }
-        });
-        if let Some(e) = errors.into_inner().unwrap().into_iter().next() {
-            return Err(e);
-        }
+        let plan: Vec<Fetch> = files
+            .iter()
+            .map(|f| {
+                let path = f["path"].as_str().unwrap_or("").to_string();
+                let size = f["size"].as_u64().unwrap_or(0);
+                Fetch {
+                    src: store.presign_get(&self.weights_bucket, &format!("{prefix}{path}"), PRESIGN_S),
+                    dest: tree_dst.join(&path),
+                    size,
+                    sha256: f["sha256"].as_str().filter(|h| weights::is_sha256(h)).map(str::to_string),
+                }
+            })
+            .collect();
+        let n = self.fetch_objects(&tree, plan)?;
         std::fs::write(tree_dst.join(REVISION_MARKER), format!("{rev}\n"))?;
         if only.is_some() {
             let marker = tree_dst.join(STUDIO_FILES_MARKER);
@@ -1011,8 +1068,107 @@ impl WeightsResolver {
                 ),
             )?;
         }
-        let n = *fetched.lock().unwrap();
         Ok(n > 0)
+    }
+
+    /// The objects of `plan` that are not already at their size, through
+    /// weights-rs: `FETCH_JOBS` ranges in flight over all files, each written in
+    /// place and recorded (a rerun fetches only the missing ranges), the SHA-256
+    /// checked before the rename when the plan has one, stragglers cut. Progress
+    /// goes to `self.download`. Returns how many files it moved.
+    fn fetch_objects(&self, tree: &str, plan: Vec<Fetch>) -> anyhow::Result<usize> {
+        let todo: Vec<Fetch> = plan
+            .into_iter()
+            .filter(|f| {
+                !(f.dest.is_file()
+                    && std::fs::metadata(&f.dest).map(|m| m.len()).unwrap_or(u64::MAX) == f.size)
+            })
+            .collect();
+        let dl = Arc::new(Download {
+            tree: tree.to_string(),
+            files: todo.len(),
+            bytes: todo.iter().map(|f| f.size).sum(),
+            files_done: AtomicUsize::new(0),
+            bytes_done: AtomicU64::new(0),
+            started: now_s(),
+            finished: Mutex::new(None),
+            file: Mutex::new(String::new()),
+            phase: Mutex::new("downloading"),
+            error: Mutex::new(None),
+        });
+        *self.download.lock().unwrap() = Some(Arc::clone(&dl));
+        if todo.is_empty() {
+            *dl.finished.lock().unwrap() = Some(now_s());
+            return Ok(0);
+        }
+        (self.log)(&format!(
+            "fetch {tree}: {} files, {:.1} GB",
+            todo.len(),
+            dl.bytes as f64 / 1e9
+        ));
+        let items: Vec<weights::Item> = todo
+            .iter()
+            .map(|f| {
+                // `LocalStore` presigns `file://<path>?…` (tests, local runs): a local copy.
+                let src = match f.src.strip_prefix("file://") {
+                    Some(rest) => weights::Source::Path(PathBuf::from(rest.split('?').next().unwrap_or(rest))),
+                    None => weights::Source::Url(f.src.clone()),
+                };
+                let mut it = weights::Item::new(src, f.dest.clone(), Some(f.size));
+                if let Some(h) = &f.sha256 {
+                    it = it.with_sha256(h.clone());
+                }
+                it
+            })
+            .collect();
+        let names: Vec<String> = todo
+            .iter()
+            .map(|f| f.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        let ev = Arc::clone(&dl);
+        let local = items.iter().all(|i| matches!(i.src, weights::Source::Path(_)));
+        let opts = weights::Options {
+            jobs: FETCH_JOBS,
+            progress_s: 0,
+            // A local copy (tests, a local store) has nothing transient to retry.
+            retries: if local { 1 } else { weights::Options::default().retries },
+            on_event: Some(Arc::new(move |e| match e {
+                weights::Event::Range { item, bytes } => {
+                    ev.bytes_done.fetch_add(bytes, Ordering::Relaxed);
+                    *ev.file.lock().unwrap() = names[item].clone();
+                    *ev.phase.lock().unwrap() = "downloading";
+                }
+                weights::Event::Verifying { item } => {
+                    *ev.file.lock().unwrap() = names[item].clone();
+                    *ev.phase.lock().unwrap() = "verifying";
+                }
+                weights::Event::Done { .. } => {
+                    ev.files_done.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            })),
+            ..weights::Options::default()
+        };
+        let res = weights::fetch(&items, &opts);
+        *dl.finished.lock().unwrap() = Some(now_s());
+        match res {
+            Ok(stats) => {
+                (self.log)(&format!(
+                    "fetch {tree}: {} files, {:.1} GB in {:.0} s ({:.2} GB/s), {} slow GETs cut",
+                    stats.files - stats.skipped,
+                    stats.moved_bytes as f64 / 1e9,
+                    stats.seconds,
+                    stats.rate_gbps(),
+                    stats.slow_restarts
+                ));
+                Ok(stats.files - stats.skipped)
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                *dl.error.lock().unwrap() = Some(msg.clone());
+                Err(JobError::stage(format!("fetch {tree}: {msg}")).into())
+            }
+        }
     }
 
     fn find_manifest(
@@ -1079,39 +1235,17 @@ impl WeightsResolver {
             return Err(JobError::stage(format!("r2:{bucket}/{prefix}: nothing there")).into());
         }
         std::fs::create_dir_all(dst)?;
-        let fetched = Mutex::new(0usize);
-        let queue = Mutex::new(
-            objs.iter()
-                .cloned()
-                .collect::<std::collections::VecDeque<_>>(),
-        );
-        let errors: Mutex<Vec<anyhow::Error>> = Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..STAGE_PARALLEL.min(objs.len()) {
-                scope.spawn(|| loop {
-                    let Some((k, n)) = queue.lock().unwrap().pop_front() else {
-                        break;
-                    };
-                    let rel = &k[base.len() + 1..];
-                    let p = dst.join(rel);
-                    if p.is_file()
-                        && std::fs::metadata(&p).map(|m| m.len()).unwrap_or(u64::MAX) == n
-                    {
-                        continue;
-                    }
-                    match store.get_file(bucket, &k, &p) {
-                        Ok(got) if got == n => *fetched.lock().unwrap() += 1,
-                        Ok(got) => errors.lock().unwrap().push(
-                            JobError::stage(format!("{k}: got {got} bytes, listed {n}")).into(),
-                        ),
-                        Err(e) => errors.lock().unwrap().push(e),
-                    }
-                });
-            }
-        });
-        if let Some(e) = errors.into_inner().unwrap().into_iter().next() {
-            return Err(e);
-        }
+        let plan: Vec<Fetch> = objs
+            .iter()
+            .map(|(k, n)| Fetch {
+                src: store.presign_get(bucket, k, PRESIGN_S),
+                dest: dst.join(&k[base.len() + 1..]),
+                size: *n,
+                sha256: None,
+            })
+            .collect();
+        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| base.clone());
+        let n = self.fetch_objects(&name, plan)?;
         std::fs::write(
             dst.join(COMPLETE_MARKER),
             format!(
@@ -1123,11 +1257,9 @@ impl WeightsResolver {
                 )
             ),
         )?;
-        let n = *fetched.lock().unwrap();
         Ok(n > 0)
     }
 
-    /// One file; the size is checked against Content-Length.
     /// One file; the size is checked against Content-Length and, when the
     /// entry carries one, the SHA-256 against its digest. A file already
     /// there is trusted (it was checked when it arrived).
@@ -1461,9 +1593,14 @@ mod tests {
         let mut m: Value = serde_json::from_slice(&std::fs::read(&mp).unwrap()).unwrap();
         m["files"][0]["size"] = json!(99);
         std::fs::write(&mp, m.to_string()).unwrap();
-        let w = resolver(r, Some(Arc::new(store)));
+        let w = resolver(r.clone(), Some(Arc::new(store)));
         let e = w.ensure_tree("weights/t").unwrap_err();
-        assert!(e.message.contains("manifest says 99"), "{}", e.message);
+        // weights-rs reads the manifest's size and stops short of it.
+        assert!(e.message.contains("3 of 99 bytes") && e.message.starts_with("fetch t:"), "{}", e.message);
+        assert!(!r.stage_dir.join("t/a.bin").exists(), "a short file must not be renamed into place");
+        let d = w.download_snapshot().unwrap();
+        assert_eq!((d["tree"].as_str(), d["files"].as_u64(), d["bytes"].as_u64(), d["done"].as_bool()), (Some("t"), Some(1), Some(99), Some(true)));
+        assert!(d["error"].as_str().unwrap_or("").contains("3 of 99 bytes"));
     }
 
     #[test]

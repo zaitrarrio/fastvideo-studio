@@ -57,6 +57,8 @@ studio/
 | `POST /api/jobs/:id/cancel` | RunPod `/cancel/:id` |
 | `POST /api/uploads` | raw body + `X-File-Name` (or multipart), ≤ 512 MiB, into R2 under `uploads/<yyyy-mm>/<random>-<name>`; `{r2, bytes, mime}` |
 | `POST /api/info` | RunPod `/runsync` with `{"input": {"op": "info"}}`, 60 s timeout |
+| `POST /api/pod/warm` | `{model}`: fetch and stage the model's weights on the pod (and start fv-serve for a fastvideo-rs model) on the pod's thread; 202 `{state: "loading"}` while it runs, the pod's state otherwise, `ready {legacy: true}` on an older pod image |
+| `GET /api/pod/warm/:model` | the warm-up: `{state: loading \| ready \| failed \| none, phase?: downloading \| staging \| loading, download?: {tree, files, files_done, bytes, bytes_done, rate_bps, eta_s}}`; the page shows "Downloading weights…" from it before a story, stream or segment session starts |
 | `GET /api/story/writers` | who writes the bible: `{available, provider?, model?, why}` from the Worker's own LLM keys |
 | `POST /api/story/bible` | `{premise, genre?, tone?, style?, provider?, model?}` → `{bible, provider, model, usage}`: title, logline, synopsis, style and cards for the cast, locations and props, written by the Worker's model (no pod); 503 without a key, 422 on a refusal |
 

@@ -186,6 +186,42 @@ takes minutes (2026-12-05: a stream on `ltx25-distill-sol` died at the proxy, th
 Worker calls it before `/streams` and `/segments` and polls every 4 s for up to 9 minutes; an older pod
 image answers 404 and the open call loads the model itself, as before.
 
+### Downloading weights is a state (2026-12-09)
+
+A pod without the volume fetches a model's trees from R2 on its first use: ~130 GB for the H3
+family. That used to happen inside the story's thread or the warm-up with nothing to show for it:
+the page's `POST /api/story` timed out at 70 s while the Worker waited on the warm-up, the story
+never existed, and the pod read "idle" for the whole download (2026-12-09, pod `16xwyybm1avfpw`,
+no volume, `fasth3-4step-vsa` fetching `h3-base`). Now:
+
+- **R2 fetches go through weights-rs** (`worker-rs/src/weights.rs` `fetch_objects`, the `weights`
+  crate pinned by rev in `Cargo.toml`, as longlive-studio's host does): every file of a tree is
+  one item with its manifest size and SHA-256, presigned for 12 h, fetched as ranges over 32
+  workers (`FETCH_JOBS`), written in place into `.part` and recorded in `.part.done` so a stopped
+  fetch resumes with the missing ranges, hashed before the rename, the straggler watchdog cutting
+  slow GETs. A file already at its size is kept. The old per-file `get_file` loop (8 threads, no
+  resume, size check only) is gone.
+- **The fetch's progress is visible.** `WeightsResolver::download` holds a `Download` the crate's
+  events feed (files / bytes done, rate, eta, the file in flight, the error); `GET /health` carries
+  `warming` (model → `downloading | staging | loading`) and `download`; `GET /warm/<model>` carries
+  `phase` and `download` while loading.
+- **Every engine's model is warmable.** `POST /warm` takes h3 / fastwan models too and fetches +
+  stages their weights (`weights_only: true` when ready; the sidecar starts with the first job,
+  whose flags decide it). A fastvideo-rs model is staged and its fv-serve started, as before.
+- **The Worker exposes it to the page**: `POST /api/pod/warm {model}` (202 while loading, the
+  pod's state otherwise; `ready {legacy: true}` on an older image) and `GET /api/pod/warm/<model>`
+  (`none` when the pod forgot it). `POST /api/story` takes one look at the warm-up first and
+  answers 503 naming the phase ("h3-plug4 is not ready yet: downloading weights (h3-base: 65 GB of
+  130 GB, 1.00 GB/s, about 1 min left); follow its warm-up …") instead of opening a story on a
+  model whose weights are not there; `/streams` and `/segments` keep the Worker-side poll.
+- **The page waits it out** (`web/js/warm.js`): Start story / Start stream / First segment first
+  POST the warm-up and poll it every 2 s, the panel showing "Downloading weights for h3-base: 40 GB
+  of 130 GB, 3 of 12 files, 1.10 GB/s, about 1 min left." and the button "Downloading weights…",
+  then "Staging weights…", then "Loading the model…"; only a ready warm-up opens the story, and only
+  then does the button say "Starting…". The pod line shows "downloading weights" (with the same
+  figures) whenever `/health` reports a fetch, whoever started it. `tests/screenshot.cjs --story`
+  drives the state against the mock (`docs/screenshot-downloading.png`).
+
 ## Host RAM
 
 RunPod gives a pod 94, 188 or 283 GB of host RAM depending on the host (`gpu.memory` in the pod

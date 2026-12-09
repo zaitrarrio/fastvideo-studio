@@ -11,6 +11,7 @@ import { createClipPlayer } from "./clipplayer.js";
 import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
+import { warmText, warmLabel, podDownloadText } from "./warm.js";
 
 const $ = (id) => document.getElementById(id);
 const FORM_KEY = "studio.form";
@@ -44,6 +45,7 @@ const S = {
   busy: false,
   backend: api.store(BACKEND_KEY) === "pod" ? "pod" : "serverless",
   pod: null,             // the last /api/pod summary
+  warm: null,            // the model warm-up a start is waiting on (web/js/warm.js)
   podTimer: 0, podBusy: false,
   podOptions: null,      // /api/pod/options: providers with a key, the RunPod GPU list, volume, defaults
   provider: "runpod",    // the provider tab for a new pod
@@ -104,6 +106,26 @@ function pickBackend(b) {
   updateGo(); if (!S.locked) refreshHealth();
 }
 function podReady() { return S.backend !== "pod" || (S.pod?.state === "running" && !!S.pod?.ready); }
+
+// Before a story, stream or segment session starts on a cold model, its weights are fetched onto the
+// pod (and a fastvideo-rs model's fv-serve started) on the pod's warm thread, and the page shows
+// each phase, downloading first, until the warm-up is ready: nothing says "starting" before that.
+// Throws on a failed warm-up (its cause) or when the pod goes away.
+const WARM_POLL_MS = 2000;
+async function warmModel(modelId, onState) {
+  let s = await api.warmModel(modelId);
+  for (;;) {
+    S.warm = s; onState?.(s);
+    if (s.state !== "loading") break;
+    await new Promise((r) => setTimeout(r, WARM_POLL_MS));
+    if (S.locked) break;
+    s = await api.getWarm(modelId);
+    if (s.state === "none") s = await api.warmModel(modelId); // the pod restarted: start it again
+  }
+  S.warm = null;
+  if (s.state === "failed") throw new Error(s.error ? `${modelId} failed to load: ${typeof s.error === "string" ? s.error : JSON.stringify(s.error)}` : `${modelId} failed to load`);
+  return s;
+}
 
 // ---- modes in the pod backend: clip jobs or a live stream --------------------------
 function pickMode(m) {
@@ -172,6 +194,7 @@ async function nextSegment() {
   if (S.size && g.index === 0) { body.resolution = `${Math.min(S.size[0], S.size[1])}p`; body.aspect_ratio = apiRatio(S.size[0], S.size[1]); }
   S.segBusy = true; renderSegments(); updateGo();
   try {
+    if (g.index === 0) await warmModel(g.model, () => { showSegError(""); $("seg-summary").textContent = warmText(S.warm); updateGo(); });
     const r = await api.nextSegment(body);
     g.index += 1;
     g.items.push({ id: r.id, index: body.segment_index, status: r.status || "queued", prompt, reset: !!body.reset, load_s: r.load_s, video_url: null, duration_sec: r.planned_duration_sec || null });
@@ -229,7 +252,7 @@ function storyModelOk() { const m = S.model; return !!m && !m.hidden && !m.cli_o
 function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
 function renderStory() {
   const g = S.story, v = g?.view;
-  $("story-text").textContent = storyText(v);
+  $("story-text").textContent = !g && S.storyBusy && S.warm ? warmText(S.warm) : storyText(v);
   $("story-summary").textContent = v ? `${v.model} · ${v.generation?.continuity}` : "";
   $("story-form").hidden = !!g;
   $("story-live").hidden = !g;
@@ -237,7 +260,7 @@ function renderStory() {
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
   renderWriters();
-  $("story-start").textContent = S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
   $("story-list").innerHTML = (v?.segments || []).map((it) => `<div class="item${it.index === g.current ? " current" : ""}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.cut ? " · cut" : ""}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.expanded_by === "fallback" ? " · as written" : ""}</span><span class="p">${esc(it.error ? `${it.error}` : (it.summary || it.prompt || "").slice(0, 90))}</span></div>`).join("");
@@ -403,6 +426,9 @@ async function startStory() {
   showStoryError("");
   S.storyBusy = true; renderStory(); updateGo();
   try {
+    // The weights first: downloading is a state the panel shows and waits out before the story starts.
+    const modelId = resume ? null : body.generation?.model;
+    if (modelId) await warmModel(modelId, () => { renderStory(); updateGo(); });
     const v = await api.openStory(body);
     S.story = { id: v.id, view: v, since: 0, log: [], current: null, played: 0 };
     api.store(STORY_KEY, v.id);
@@ -541,6 +567,7 @@ async function startStream() {
   // A stream takes the canvas itself; a segment takes resolution + ratio.
   if (S.size) { body.width = S.size[0]; body.height = S.size[1]; }
   try {
+    await warmModel(body.model, () => { $("live-text").textContent = warmText(S.warm); updateGo(); });
     leaveReview(); S.rec.clear(); S.recEnded = false;
     S.stream = await api.openStream(body);
     S.whepPlaying = false;
@@ -609,7 +636,7 @@ function renderPod(p) {
   let text;
   if (!live && p.id) text = `${who} is ${p.state}.`;
   else if (!live) text = "No pod. Pick a provider and a GPU below, then start one to run every engine warm: about a minute to boot, then the first job of a model stages its weights once.";
-  else if (p.state === "running" && p.ready) text = `${who} (${spec}) is ready: ${h.busy ? "running a job" : "idle"}, ${h.queued || 0} queued, ${h.jobs_done || 0} done, up ${fmt(h.uptime_s || 0)}; it stops itself after ${p.hours || h.pod_hours || "?"} h.`;
+  else if (p.state === "running" && p.ready) text = `${who} (${spec}) is ready: ${h.busy ? "running a job" : h.download && !h.download.done ? "downloading weights" : "idle"}, ${h.queued || 0} queued, ${h.jobs_done || 0} done, up ${fmt(h.uptime_s || 0)}; it stops itself after ${p.hours || h.pod_hours || "?"} h.${podDownloadText(h)}`;
   else if (p.state === "running" && !p.url_known) text = `${who} (${spec}) is running; waiting for its tunnel to announce itself${p.status_msg ? ` (${p.status_msg.slice(0, 80)})` : ""}.`;
   else if (p.state === "running") text = `${who} (${spec}) is running; its serve is not answering yet${p.health_error ? ` (${p.health_error})` : ""}.`;
   else text = `${who} is ${p.state}${p.status_msg ? ` (${p.status_msg.slice(0, 80)})` : p.error ? ` (${p.error})` : ""}…`;
@@ -819,20 +846,20 @@ function updateGo() {
     renderStory();
     const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk();
     $("go").disabled = !ok;
-    $("go").textContent = S.story ? "Story running" : S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
     return;
   }
   if (segMode()) {
     const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk());
     $("go").disabled = !ok;
-    $("go").textContent = S.segBusy ? "Asking…" : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs or H3 model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
+    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs or H3 model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
     return;
   }
   if (liveMode()) {
     const live = !!S.stream && !isLiveTerminal(S.stream);
     const ok = liveModelOk() && !S.locked && !S.streamBusy && podReady() && !live;
     $("go").disabled = !ok;
-    $("go").textContent = S.streamBusy ? "Starting…" : live ? "Stream running" : !podReady() ? "Start the pod first" : !liveModelOk() ? "Pick a fastvideo-rs model" : "Start stream";
+    $("go").textContent = S.streamBusy ? warmLabel(S.warm) : live ? "Stream running" : !podReady() ? "Start the pod first" : !liveModelOk() ? "Pick a fastvideo-rs model" : "Start stream";
     return;
   }
   const ok = !!S.model && !S.locked && !S.busy && podReady();

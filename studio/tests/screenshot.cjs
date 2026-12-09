@@ -97,6 +97,7 @@ function streamView(st, origin) {
 // A segment is planned every 1.2 s and ready 1.5 s later; a direction lands in the next planned one.
 const stories = new Map();
 const mockBibleCalls = [];
+const mockWarm = new Map(), mockWarmCalls = [];
 function storyView(st, now) {
   const t = now - st.t0, n = Math.min(Math.floor(t / 1200) + 1, st.max);
   const segments = [];
@@ -172,6 +173,15 @@ function startServer(media) {
       if (url.pathname === "/api/offers") return send(res, 200, url.searchParams.get("provider") === "vast"
         ? { provider: "vast", offers: [{ provider: "vast", offer_id: "77", gpu: "RTX 5090", label: "RTX 5090", fits: true, vram_gb: 32, price_per_hour: 0.55, where: "Norway", reliability: 0.995, driver: "580.65.06", cuda: 13, ram_gb: 192, vcpu: 24, inet_down_mbps: 1800 }] }
         : { provider: "runpod", offers: [{ provider: "runpod", gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", label: "RTX PRO 6000 Server", vram_gb: 96, measured: true, fits: true, price_per_hour: 3.69, stock: "High", volume_stock: "Low", volume_dc: "EU-RO-1" }, { provider: "runpod", gpu: "NVIDIA GeForce RTX 4090", label: "RTX 4090", vram_gb: 24, measured: false, fits: false, price_per_hour: 0.59, stock: "Medium", volume_stock: null, volume_dc: "EU-RO-1" }] });
+      // The warm-up: two polls of downloading weights (the page shows them), then ready.
+      if (url.pathname === "/api/pod/warm" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); mockWarm.set(b.model, 0); mockWarmCalls.push(b.model); return send(res, 202, { model: b.model, state: "loading", started_at: 1 }); }
+      const mw = url.pathname.match(/^\/api\/pod\/warm\/([^/]+)$/);
+      if (mw) {
+        if (!mockWarm.has(mw[1])) return send(res, 200, { model: mw[1], state: "none" });
+        const n = mockWarm.get(mw[1]) + 1; mockWarm.set(mw[1], n);
+        if (n <= 2) return send(res, 200, { model: mw[1], state: "loading", phase: "downloading", download: { tree: "h3-base", files: 12, files_done: n * 3, bytes: 130e9, bytes_done: n * 40e9, rate_bps: 1.1e9, eta_s: (130 - n * 40) / 1.1, done: false } });
+        return send(res, 200, { model: mw[1], state: "ready", load_s: 0, weights_only: true, elapsed_s: 4 });
+      }
       if (url.pathname === "/api/pod") return send(res, 200, process.env.MOCK_NO_POD ? { state: "none" } : { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
       if (url.pathname === "/api/streams" && req.method === "POST") { mockStream = { id: "mockstream", mode: "causal", started: Date.now(), stopped: false }; return send(res, 201, streamView(mockStream, origin)); }
       const ms = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
@@ -375,7 +385,16 @@ async function storyFlow(browser, base) {
   await page.locator("#story-bible").scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(DOCS, "screenshot-bible.png") });
   await page.click("#story-start");
-  await page.waitForSelector("#story-live:not([hidden])", { timeout: 5000 });
+  // Downloading weights is a state of its own: the panel shows the fetch's progress and the button
+  // says so until the warm-up is ready; only then does the story start.
+  await page.waitForFunction(() => /Downloading weights for h3-base: 40 GB of 130 GB, 3 of 12 files, 1.10 GB\/s, about 1 min left\./.test(document.getElementById("story-text").textContent), null, { timeout: 5000 });
+  const dlBtn = await page.$eval("#story-start", (b) => b.textContent);
+  if (dlBtn !== "Downloading weights…" || (await page.$eval("#go", (b) => b.textContent)) !== "Downloading weights…") throw new Error(`button while downloading: ${dlBtn}`);
+  if (stories.size) throw new Error("the story opened while the weights were downloading");
+  await page.screenshot({ path: path.join(DOCS, "screenshot-downloading.png") });
+  console.log(`  downloading weights: "${await page.$eval("#story-text", (b) => b.textContent)}"`);
+  await page.waitForSelector("#story-live:not([hidden])", { timeout: 15000 });
+  if (mockWarmCalls.join() !== "h3-plug4") throw new Error(`warm calls: ${mockWarmCalls}`);
   const sent = stories.get("story_mock1")?.body;
   const ids = (sent?.world?.entities || []).map((e) => `${e.kind}:${e.id}`).join(",");
   if (ids !== "character:mara,character:tom,location:harbor,character:gull,prop:the-knife" || !/yellow raincoat/.test(sent.world.entities[1].descriptor) || sent.title !== "Harbor Lights") throw new Error(`the pod got: ${JSON.stringify(sent?.world)} ${sent?.title}`);

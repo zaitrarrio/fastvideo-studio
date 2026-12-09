@@ -46,6 +46,10 @@ export const getOffers = (provider) => call(`/api/offers?provider=${encodeURICom
 // `body`: { provider, gpu | offer_id, volume, hours, label, … } as /api/pod takes it; {} starts the Worker's default pod.
 export const startPod = (body = {}) => call("/api/pod", { method: "POST", body, signal: AbortSignal.timeout(100_000) });
 export const stopPod = () => call("/api/pod", { method: "DELETE", signal: AbortSignal.timeout(70_000) });
+// A model's warm-up on the pod: fetch + stage (+ fv-serve for a fastvideo-rs model) on the pod's
+// thread; the page polls it and shows "downloading weights" until it is ready (web/js/warm.js).
+export const warmModel = (model) => call("/api/pod/warm", { method: "POST", body: { model }, signal: AbortSignal.timeout(40_000) });
+export const getWarm = (model) => call(`/api/pod/warm/${encodeURIComponent(model)}`, { signal: AbortSignal.timeout(40_000) });
 export const openStream = (body) => call("/api/streams", { method: "POST", body, signal: AbortSignal.timeout(620_000) });
 export const getStream = (id) => call(`/api/streams/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(40_000) });
 export const streamCommand = (id, cmd) => call(`/api/streams/${encodeURIComponent(id)}/commands`, { method: "POST", body: cmd, signal: AbortSignal.timeout(70_000) });

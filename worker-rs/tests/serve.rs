@@ -459,9 +459,32 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(last["state"], "ready", "{last}");
-    // a repeat is cheap and idempotent
-    let (code, _) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
-    assert!(code == 202 || code == 200);
+    // A repeat answers the finished warm-up (200 ready), never a new one: the Worker and the
+    // page ask before every story / stream / segment, and a restart here made every story
+    // start a 503 "not ready yet: loading the model" (2026-12-09).
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
+    // A sibling of the same process swaps in: the first model is no longer resident, so its
+    // next warm-up runs again (and ends ready, with the sibling swapped back out).
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-dense"})), true);
+    assert!(code == 202 || code == 200, "{code} {w}");
+    let wait_ready = |model: &str| {
+        for _ in 0..100 {
+            let (code, g) = pod.call("GET", &format!("/warm/{model}"), None, true);
+            assert_eq!(code, 200);
+            if g["state"] != "loading" {
+                return g;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{model} still loading");
+    };
+    assert_eq!(wait_ready("ltx25-distill-dense")["state"], "ready");
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert_eq!((code, w["state"].as_str()), (202, Some("loading")), "{w}");
+    assert_eq!(wait_ready("ltx25-distill-sol")["state"], "ready");
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
+    assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
 }
 
 #[test]

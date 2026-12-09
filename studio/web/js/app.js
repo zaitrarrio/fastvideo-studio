@@ -260,7 +260,7 @@ function renderStory() {
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
   renderWriters();
-  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick a fastvideo-rs model, or an H3 model that takes a first frame" : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
   $("story-list").innerHTML = (v?.segments || []).map((it) => `<div class="item${it.index === g.current ? " current" : ""}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.cut ? " · cut" : ""}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.expanded_by === "fallback" ? " · as written" : ""}</span><span class="p">${esc(it.error ? `${it.error}` : (it.summary || it.prompt || "").slice(0, 90))}</span></div>`).join("");
@@ -846,13 +846,13 @@ function updateGo() {
     renderStory();
     const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk();
     $("go").disabled = !ok;
-    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick a fastvideo-rs model, or an H3 model that takes a first frame" : "Start story";
     return;
   }
   if (segMode()) {
     const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk());
     $("go").disabled = !ok;
-    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs or H3 model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
+    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs model, or an H3 model that takes a first frame" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
     return;
   }
   if (liveMode()) {

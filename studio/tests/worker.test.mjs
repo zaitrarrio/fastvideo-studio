@@ -690,7 +690,25 @@ describe("live streams on the pod", () => {
     warm = { model: "h3-plug4", state: "ready", weights_only: true };
     r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
     assert.equal(r.status, 201);
-    assert.deepEqual(world.calls.filter((c) => c.path === "/story" || c.path === "/warm").slice(-2).map((c) => `${c.method} ${c.path}`), ["POST /warm", "POST /story"]);
+    assert.deepEqual(world.calls.filter((c) => c.path === "/story" || c.path.startsWith("/warm")).slice(-2).map((c) => `${c.method} ${c.path}`), ["GET /warm/h3-plug4", "POST /story"]);
+    // The look is a GET: a POST would start the warm-up again on a pod image whose /warm restarted a
+    // finished one, and every story start answered 503 "loading the model" (2026-12-09).
+    assert.ok(!world.calls.some((c) => c.path === "/warm" && c.method === "POST"), world.calls.map((c) => `${c.method} ${c.path}`).join(" | "));
+    // A pod with no warm-up for the model (a restart) gets one started, and the 503 names its first state.
+    const fresh = fakeWorld({ pod: {
+      "/warm/": () => new Response(JSON.stringify({ error: "no warm-up for this model" }), { status: 404 }),
+      "/warm": () => new Response(JSON.stringify({ model: "h3-plug4", state: "loading", started_at: 1, phase: "downloading" }), { status: 202, headers: { "Content-Type": "application/json" } }),
+    } });
+    globalThis.fetch = fresh;
+    r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 503);
+    assert.match((await r.json()).error, /^h3-plug4 is not ready yet: downloading weights; follow its warm-up/);
+    assert.deepEqual(fresh.calls.filter((c) => c.path.startsWith("/warm")).map((c) => `${c.method} ${c.path}`), ["GET /warm/h3-plug4", "POST /warm"]);
+    // An older pod image has no /warm at all: the story opens and loads the model itself, as before.
+    const legacy = fakeWorld({ pod: { "/warm": () => new Response("not found", { status: 404 }), "/story": () => new Response(JSON.stringify({ id: "story_y", state: "running" }), { status: 201, headers: { "Content-Type": "application/json" } }) } });
+    globalThis.fetch = legacy;
+    r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 201, await r.text());
   });
 
   test("a model that fails to load is reported by its warm-up, with the log line that names the cause", async () => {

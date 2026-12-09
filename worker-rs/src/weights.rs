@@ -353,6 +353,21 @@ impl WeightsResolver {
 
     // ---- status ------------------------------------------------------------
 
+    /// Every tree a model names (its `trees` and the trees of its `stage` entries) still
+    /// linked under the link root: no fetch, no copy, one `stat` per tree. A finished warm-up
+    /// stays ready while this holds; an evicted staged copy leaves a dangling link, so it
+    /// does not. A malformed entry is "not present" (the warm-up that follows reports it).
+    pub fn model_present(&self, trees: &[String], stage: &[String]) -> bool {
+        let linked = |name: &str| !name.is_empty() && exists(&self.roots.link_root.join(name));
+        trees.iter().all(|e| {
+            TreeEntry::parse(e)
+                .map(|t| linked(&t.name))
+                .unwrap_or(false)
+        }) && stage
+            .iter()
+            .all(|s| linked(s.split_once(':').map(|(t, _)| t).unwrap_or(s)))
+    }
+
     pub fn status(&self, entry: &str) -> Result<TreeStatus, String> {
         let t = TreeEntry::parse(entry)?;
         let mut st = TreeStatus {

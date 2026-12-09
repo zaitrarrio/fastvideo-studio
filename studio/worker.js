@@ -334,12 +334,19 @@ async function podWarmStatus(model, env) {
 
 // A story must not be opened on a model whose weights are still downloading or loading: the page
 // would wait on nothing it can see (and RunPod's proxy cuts the request at 120 s). One look at the
-// warm-up: ready (or an older image) goes on; loading is a 503 that names the phase, so the client
-// starts or follows the warm-up (POST /api/pod/warm) and comes back; failed carries the cause.
+// warm-up (GET: a POST restarted a finished warm-up on pod images before 2026-12-09, so every
+// story start answered "not ready yet: loading the model"): ready (or an older image) goes on;
+// loading is a 503 that names the phase, so the client follows the warm-up (GET /api/pod/warm/<model>)
+// and comes back; failed carries the cause. A pod with no warm-up for the model gets one started
+// (POST /warm) and its first state is what the 503 names.
 async function podWarmCheck(env, rec, model) {
   let s;
-  try { s = await pod(env, rec, "/warm", { method: "POST", body: { model }, timeoutMs: 30_000 }); }
-  catch (e) { if (e instanceof HttpError && e.status === 404) return; throw e; }
+  try { s = await pod(env, rec, `/warm/${encodeURIComponent(model)}`, { timeoutMs: 30_000 }); }
+  catch (e) {
+    if (!(e instanceof HttpError && e.status === 404)) throw e;
+    try { s = await pod(env, rec, "/warm", { method: "POST", body: { model }, timeoutMs: 30_000 }); }
+    catch (e2) { if (e2 instanceof HttpError && e2.status === 404) return; throw e2; } // an older image: /story loads the model itself
+  }
   if (s.state === "failed") throw warmFailure(s);
   if (s.state === "loading") throw new HttpError(503, `${model} is not ready yet: ${warmPhaseText(s)}; follow its warm-up (GET /api/pod/warm/${encodeURIComponent(model)}) and start the story when it is ready`);
 }

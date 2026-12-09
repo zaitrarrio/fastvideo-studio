@@ -2400,7 +2400,8 @@ pub fn stun_binding(server: &str, wait: Duration) -> Value {
 /// `POST /warm {model}` starts staging the model's trees and starting its fv-serve on a thread
 /// and answers at once; `GET /warm/<model>` reports `{state: loading | ready | failed, …}`, while
 /// loading with `phase: downloading | staging | loading` and the R2 fetch's `download` progress.
-/// An h3 / fastwan model is warmed weights-only (`weights_only: true` when ready).
+/// An h3 / fastwan model is warmed weights-only (`weights_only: true` when ready). A repeat on a
+/// warm-up that is loading, or ready and still holding, answers that entry (200): idempotent.
 /// Opening a live stream or a segment session on a cold model used to hold the request for the
 /// whole load, past RunPod's 120 s proxy limit (a 524, the Worker's 503).
 fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str) {
@@ -2444,6 +2445,14 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
         let mut w = state.warming.lock().unwrap();
         if let Some(cur) = w.get(&model.id) {
             if cur["state"] == "loading" {
+                return reply(req, 200, cur);
+            }
+            // A finished warm-up stays ready while what it made is still there (fv-serve
+            // holding the model; the weights linked). The Worker and the page ask again before
+            // every story, stream and segment, and restarting here turned a ready model back
+            // into `loading`: every story start answered "not ready yet: loading the model"
+            // (2026-12-09). A failed one, or a model fv-serve has since swapped out, is warmed again.
+            if cur["state"] == "ready" && warm_holds(state, &engine, &model) {
                 return reply(req, 200, cur);
             }
         }
@@ -2498,6 +2507,23 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
         202,
         &json!({"model": model.id, "state": "loading", "started_at": started}),
     )
+}
+
+/// Whether a ready warm-up still holds: a fastvideo-rs model resident in its fv-serve, an
+/// h3 / fastwan model's trees linked (`weights_only`).
+fn warm_holds(state: &Arc<State>, engine: &str, model: &crate::catalog::Model) -> bool {
+    if engine == "fastvideo" {
+        crate::engines::fastvideo::is_resident(
+            &state.worker.sidecars,
+            model,
+            state.worker.cfg.fv_fake,
+        )
+    } else {
+        state
+            .worker
+            .weights
+            .model_present(&model.trees, &model.stage)
+    }
 }
 
 fn session_conflict(state: &Arc<State>, model: &crate::catalog::Model) -> Option<Value> {

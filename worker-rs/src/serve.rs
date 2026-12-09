@@ -22,8 +22,19 @@
 //!
 //! Bearer `STUDIO_SERVE_TOKEN` on every route (`STUDIO_SERVE_NO_AUTH=1` for
 //! tests). `STUDIO_POD_HOURS` (default 4) is the wall-clock cap: at it the
-//! pod terminates itself through RunPod's REST API v2 (`RUNPOD_API_KEY` +
-//! `RUNPOD_POD_ID`) and the process exits, whatever the Studio does.
+//! pod terminates itself and the process exits, whatever the Studio does:
+//! a RunPod pod through RunPod's REST API v2 (`RUNPOD_API_KEY` +
+//! `RUNPOD_POD_ID`, the pod-scoped key RunPod injects), a Vast.ai box
+//! through `DELETE /api/v0/instances/{CONTAINER_ID}/` with the
+//! instance-scoped `CONTAINER_API_KEY` Vast injects (`STUDIO_PROVIDER`
+//! names the provider; without it the one whose variables are set).
+//!
+//! A box whose provider exposes only an IP and port (Vast; Workers cannot
+//! fetch bare IPs) runs with `STUDIO_TUNNEL=cloudflared`: a `cloudflared
+//! tunnel --url` quick tunnel in front of this server, its
+//! `https://*.trycloudflare.com` name announced to the Studio Worker
+//! (`POST $STUDIO_API/api/pod/announce` with this pod's `STUDIO_SERVE_TOKEN`
+//! as the bearer), restarted and re-announced if it dies.
 
 use crate::now_s;
 use crate::py::py_str;
@@ -41,14 +52,41 @@ pub const DEFAULT_BIND: &str = "0.0.0.0:8000";
 const KEEP_JOBS: usize = 64;
 const BODY_LIMIT: usize = 64 << 20;
 
+/// Who rents the box: decides how it terminates itself at the cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    Runpod,
+    Vast,
+    /// Neither provider's variables are set: the process exits and the box stays up.
+    None,
+}
+
+impl Provider {
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Runpod => "runpod",
+            Provider::Vast => "vast",
+            Provider::None => "none",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ServeConfig {
     pub bind: String,
     /// `None`: no auth (`STUDIO_SERVE_NO_AUTH=1`).
     pub token: Option<String>,
     pub pod_hours: f64,
+    pub provider: Provider,
     pub runpod_api_key: Option<String>,
     pub runpod_pod_id: Option<String>,
+    /// Vast's instance id and its instance-scoped key (`CONTAINER_ID`, `CONTAINER_API_KEY`).
+    pub vast_instance_id: Option<String>,
+    pub vast_api_key: Option<String>,
+    /// `STUDIO_TUNNEL=cloudflared`: run a quick tunnel and announce its name.
+    pub tunnel: bool,
+    /// `STUDIO_API`: the Studio Worker's origin the tunnel name is announced to.
+    pub api: Option<String>,
 }
 
 impl ServeConfig {
@@ -74,13 +112,59 @@ impl ServeConfig {
                 .map_err(|_| format!("serve: STUDIO_POD_HOURS={v:?} is not a number"))?,
             None => 4.0,
         };
+        let runpod_api_key = get("RUNPOD_API_KEY");
+        let runpod_pod_id = get("RUNPOD_POD_ID");
+        let vast_instance_id = get("CONTAINER_ID");
+        let vast_api_key = get("CONTAINER_API_KEY");
+        let provider = match get("STUDIO_PROVIDER").as_deref() {
+            Some("runpod") => Provider::Runpod,
+            Some("vast") => Provider::Vast,
+            Some(other) => {
+                return Err(format!(
+                    "serve: STUDIO_PROVIDER={other:?} is not runpod or vast"
+                ))
+            }
+            None if runpod_pod_id.is_some() => Provider::Runpod,
+            None if vast_instance_id.is_some() && vast_api_key.is_some() => Provider::Vast,
+            None => Provider::None,
+        };
+        let tunnel = match get("STUDIO_TUNNEL").as_deref() {
+            None | Some("") | Some("none") | Some("0") => false,
+            Some("cloudflared") => true,
+            Some(other) => {
+                return Err(format!(
+                    "serve: STUDIO_TUNNEL={other:?} is not cloudflared or none"
+                ))
+            }
+        };
+        let api = get("STUDIO_API").map(|a| a.trim_end_matches('/').to_string());
+        if tunnel && api.is_none() {
+            return Err("serve: STUDIO_TUNNEL needs STUDIO_API (the Studio Worker's origin to announce the tunnel to)".into());
+        }
+        if tunnel && token.is_none() {
+            return Err("serve: STUDIO_TUNNEL needs STUDIO_SERVE_TOKEN (the announce's bearer)".into());
+        }
         Ok(ServeConfig {
             bind: get("STUDIO_SERVE_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
             token: if no_auth { None } else { token },
             pod_hours,
-            runpod_api_key: get("RUNPOD_API_KEY"),
-            runpod_pod_id: get("RUNPOD_POD_ID"),
+            provider,
+            runpod_api_key,
+            runpod_pod_id,
+            vast_instance_id,
+            vast_api_key,
+            tunnel,
+            api,
         })
+    }
+
+    /// The provider's own id for this box.
+    pub fn box_id(&self) -> Option<&str> {
+        match self.provider {
+            Provider::Runpod => self.runpod_pod_id.as_deref(),
+            Provider::Vast => self.vast_instance_id.as_deref(),
+            Provider::None => None,
+        }
     }
 }
 
@@ -179,6 +263,8 @@ struct State {
     started: f64,
     log: Log,
     cfg: ServeConfig,
+    /// The quick tunnel's `https://*.trycloudflare.com` name once cloudflared printed it.
+    tunnel_url: Mutex<Option<String>>,
 }
 
 impl State {
@@ -416,7 +502,9 @@ impl State {
             "running": self.running.lock().unwrap().clone(),
             "queued": self.queue.lock().unwrap().len(),
             "jobs_done": self.jobs_done.load(Ordering::SeqCst),
-            "pod": self.cfg.runpod_pod_id,
+            "pod": self.cfg.box_id(),
+            "provider": self.cfg.provider.name(),
+            "tunnel": self.tunnel_url.lock().unwrap().clone(),
             "pod_hours": self.cfg.pod_hours,
             "streams": self.live.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
             "segment_streams": self.seg_streams.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
@@ -1907,17 +1995,34 @@ fn handle(state: &Arc<State>, mut req: Request) {
     }
 }
 
-/// Terminate this pod through RunPod's REST API v2 (`DELETE /v2/pods/{id}`),
-/// if the pod knows itself; errors are logged, never fatal.
+/// Terminate this box through its provider (RunPod's REST API v2 `DELETE
+/// /v2/pods/{id}`; Vast's `DELETE /api/v0/instances/{id}/`), if the box
+/// knows itself; errors are logged, never fatal.
 pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
-    let (Some(key), Some(pod)) = (&cfg.runpod_api_key, &cfg.runpod_pod_id) else {
-        log("serve: no RUNPOD_API_KEY / RUNPOD_POD_ID: the pod stays up (stop it from the Studio)");
-        return;
+    let (url, key, pod) = match cfg.provider {
+        Provider::Runpod => match (&cfg.runpod_api_key, &cfg.runpod_pod_id) {
+            (Some(key), Some(pod)) => (format!("https://api.runpod.io/v2/pods/{pod}"), key, pod),
+            _ => {
+                log("serve: no RUNPOD_API_KEY / RUNPOD_POD_ID: the pod stays up (stop it from the Studio)");
+                return;
+            }
+        },
+        Provider::Vast => match (&cfg.vast_api_key, &cfg.vast_instance_id) {
+            (Some(key), Some(id)) => (format!("https://console.vast.ai/api/v0/instances/{id}/"), key, id),
+            _ => {
+                log("serve: no CONTAINER_API_KEY / CONTAINER_ID: the Vast box stays up (stop it from the Studio)");
+                return;
+            }
+        },
+        Provider::None => {
+            log("serve: no provider variables: the box stays up (stop it from the Studio)");
+            return;
+        }
     };
-    let url = format!("https://api.runpod.io/v2/pods/{pod}");
     for attempt in 1..=3 {
         match ureq::delete(&url)
             .set("Authorization", &format!("Bearer {key}"))
+            .set("Accept", "application/json")
             .timeout(Duration::from_secs(30))
             .call()
         {
@@ -1931,6 +2036,111 @@ pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
             Err(e) => log(&format!("serve: terminate {pod}: {e} (attempt {attempt})")),
         }
         std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+/// `cloudflared tunnel --url`: a public https name for a box whose provider
+/// exposes only an IP and port (Workers cannot fetch bare IPs). Restarts the
+/// tunnel when it dies and announces each new URL to the Studio Worker.
+fn tunnel(state: Arc<State>, port: u16) {
+    std::thread::Builder::new()
+        .name("serve-tunnel".into())
+        .spawn(move || loop {
+            if state.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let child = std::process::Command::new("cloudflared")
+                .args([
+                    "tunnel",
+                    "--no-autoupdate",
+                    "--url",
+                    &format!("http://127.0.0.1:{port}"),
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            match child {
+                Ok(mut c) => {
+                    use std::io::BufRead;
+                    let err = c.stderr.take().expect("piped");
+                    for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+                        if let Some(url) = find_tunnel_url(&line) {
+                            (state.log)(&format!("serve: tunnel {url}"));
+                            *state.tunnel_url.lock().unwrap() = Some(url.clone());
+                            announce(&state.cfg, &state.log, json!({"url": url}));
+                        }
+                    }
+                    let _ = c.wait();
+                    (state.log)("serve: the tunnel exited; restarting");
+                }
+                Err(e) => (state.log)(&format!("serve: cloudflared: {e}")),
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        })
+        .expect("tunnel thread");
+}
+
+/// The `https://*.trycloudflare.com` name in a cloudflared banner line, if any.
+pub fn find_tunnel_url(line: &str) -> Option<String> {
+    let i = line.find("https://")?;
+    let rest = &line[i..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '|' || c == '"')
+        .unwrap_or(rest.len());
+    let url = &rest[..end];
+    url.ends_with(".trycloudflare.com").then(|| url.to_string())
+}
+
+/// Tell the Studio Worker this pod's tunnel name (`POST $STUDIO_API/api/pod/announce`, bearer
+/// `STUDIO_SERVE_TOKEN`). A few tries: the Worker records the pod before the box boots, but
+/// a request can still fail on the box's first network seconds. Best effort.
+pub fn announce(cfg: &ServeConfig, log: &Log, body: Value) {
+    let (Some(api), Some(token)) = (&cfg.api, &cfg.token) else {
+        log("serve: announce: no STUDIO_API / STUDIO_SERVE_TOKEN");
+        return;
+    };
+    let url = format!("{api}/api/pod/announce");
+    for attempt in 1..=5 {
+        match ureq::post(&url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("User-Agent", "fastvideo-studio-worker/1")
+            .set("Content-Type", "application/json")
+            .timeout(Duration::from_secs(20))
+            .send_string(&body.to_string())
+        {
+            Ok(r) => {
+                log(&format!("serve: announced to the Studio ({})", r.status()));
+                return;
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                log(&format!("serve: announce: HTTP {code} (attempt {attempt})"));
+                if code == 401 || code == 400 {
+                    return;
+                }
+            }
+            Err(e) => log(&format!("serve: announce: {e} (attempt {attempt})")),
+        }
+        std::thread::sleep(Duration::from_secs(3 * attempt));
+    }
+}
+
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+
+    #[test]
+    fn tunnel_urls_are_read_from_cloudflared_banners() {
+        let l = "2026-12-07T10:00:00Z INF |  https://quiet-fox-lake.trycloudflare.com                                 |";
+        assert_eq!(
+            find_tunnel_url(l).as_deref(),
+            Some("https://quiet-fox-lake.trycloudflare.com")
+        );
+        assert_eq!(
+            find_tunnel_url("INF Visit https://www.cloudflare.com/website-terms/"),
+            None
+        );
+        assert_eq!(find_tunnel_url("no url here"), None);
     }
 }
 
@@ -2294,7 +2504,11 @@ pub fn serve(
         started: now_s(),
         log: log.clone(),
         cfg: cfg.clone(),
+        tunnel_url: Mutex::new(None),
     });
+    if cfg.tunnel {
+        tunnel(Arc::clone(&state), bind_port.unwrap_or(8000));
+    }
     log(&format!(
         "serve: listening on {addr} ({} auth), pod cap {:.2} h",
         if cfg.token.is_some() { "token" } else { "no" },

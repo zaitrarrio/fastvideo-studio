@@ -34,6 +34,19 @@
       </div>
       <div class="podbox" id="podbox" hidden>
         <p class="hint" id="pod-text">Checking the pod…</p>
+        <div class="newpod" id="newpod" hidden>
+          <div class="tabs" role="tablist" id="prov-tabs" aria-label="Provider">
+            <button type="button" role="tab" data-p="runpod" aria-selected="true">RunPod</button>
+            <button type="button" role="tab" data-p="vast" aria-selected="false">Vast.ai</button>
+          </div>
+          <div class="offers" id="offers" aria-label="GPU offers"><p class="hint">Loading offers…</p></div>
+          <div class="controls">
+            <label class="check" id="pod-volume-box"><input type="checkbox" id="pod-volume" checked> Mount the EU weights volume</label>
+            <label class="inline">Cap <select id="pod-hours"></select></label>
+            <input type="text" id="pod-label" placeholder="label (optional)" maxlength="60" class="short">
+          </div>
+          <p class="hint" id="pod-pick"></p>
+        </div>
         <div class="controls">
           <button type="button" class="ghost small" id="pod-start">Start a pod</button>
           <button type="button" class="ghost small" id="pod-stop" hidden>Stop the pod</button>

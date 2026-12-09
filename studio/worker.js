@@ -8,9 +8,12 @@
 //   POST /api/jobs/:id/cancel   RunPod /cancel/:id
 //   POST /api/uploads           a file into R2 under uploads/<yyyy-mm>/…
 //   POST /api/info              RunPod /runsync with {"op": "info"}
-//   GET  /api/pod               the pod backend (docs/pod-mode.md): its record, RunPod state, health
-//   POST /api/pod               create the pod (RunPod REST v2 POST /v2/pods, the worker image in `serve` mode)
+//   GET  /api/pod               the pod backend (docs/pod-mode.md): its record, the provider's state, health
+//   POST /api/pod               create the pod: {provider: runpod | vast, gpu | offer_id, hours?, volume?} (the worker image in `serve` mode)
 //   DELETE /api/pod             terminate it
+//   GET  /api/pod/options       the providers with a key, the RunPod GPU list, the volume, the defaults
+//   GET  /api/offers?provider=  the GPUs on offer with prices (RunPod GraphQL gpuTypes; Vast bundles)
+//   POST /api/pod/announce      a Vast box's tunnel URL ({url}; bearer = the pod's own token, not the studio's)
 //   POST /api/streams           open a live stream on the pod ({model, prompt, max_seconds?, …}) → the stream object (playback.whep_url)
 //   GET  /api/streams/:id       its state; POST /api/streams/:id/commands {type, data}; DELETE /api/streams/:id stops it
 //   POST /api/segments          the next segment of a stream ({stream_id, segment_index, model, prompt, duration_sec, …}) → 202 segment
@@ -20,13 +23,17 @@
 // queue endpoint; its id is `pod_<id>` and status / cancel follow it.
 //
 // Secrets: RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID, STUDIO_TOKEN; for the pod
-// CF_ACCOUNT_ID + CF_STREAM_API_TOKEN (live streams). Vars: ENDPOINT_LABEL,
-// POD_IMAGE, POD_GPU, POD_DC, POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA, POD_MIN_RAM_GB,
+// CF_ACCOUNT_ID + CF_STREAM_API_TOKEN (live streams); VAST_API_KEY for Vast.ai
+// pods, which also need the R2 keys the RunPod secrets hold (FV_R2_* and
+// STUDIO_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY: a Vast box gets no RunPod
+// secret references). Vars: ENDPOINT_LABEL, POD_IMAGE, POD_GPU, POD_DC,
+// POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA, POD_MIN_RAM_GB,
 // STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
 import catalog from "../catalog/catalog.json" with { type: "json" };
+import { HttpError } from "./errors.js";
+import * as P from "./providers.js";
 
 const RUNPOD = "https://api.runpod.ai/v2";
-const RUNPOD_REST = "https://api.runpod.io/v2"; // REST v2 (v1 at rest.runpod.io is retired)
 const POD_RECORD = "studio/pod.json";
 const POD_DEFAULTS = { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", dc: "EU-RO-1", volume: "bz0ofkfx45", disk: 300, hours: 4, minCuda: "13.0", minRamGb: 150 };
 const POD_HEALTH_TIMEOUT_MS = 8_000;
@@ -48,9 +55,8 @@ export default {
   },
 };
 
-class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
-}
+// The providers' fetch, taken at call time so the tests' fake fetch is seen.
+const D = { fetch: (...a) => globalThis.fetch(...a) };
 
 // ---- routing ---------------------------------------------------------------
 async function handleApi(request, env, url) {
@@ -60,6 +66,8 @@ async function handleApi(request, env, url) {
   if (path === "/api/catalog") return method === "GET" ? json(catalog) : methodNotAllowed("GET");
   // A crowd channel is authenticated by its provider's signature, not the studio token.
   if (path === "/api/channels/twilio") return method === "POST" ? twilioWebhook(request, env, url) : methodNotAllowed("POST");
+  // A box announces its tunnel with the pod's own token (it never has the studio's).
+  if (path === "/api/pod/announce") return method === "POST" ? podAnnounce(request, env) : methodNotAllowed("POST");
   requireToken(request, env);
   if (method === "POST") requireSameOrigin(request, url);
 
@@ -73,6 +81,8 @@ async function handleApi(request, env, url) {
     if (method === "DELETE") return podDelete(env);
     return methodNotAllowed("GET, POST, DELETE");
   }
+  if (path === "/api/pod/options") return method === "GET" ? podOptions(env) : methodNotAllowed("GET");
+  if (path === "/api/offers") return method === "GET" ? offers(env, url) : methodNotAllowed("GET");
   const job = path.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)(\/cancel)?$/);
   if (job && !job[2]) return method === "GET" ? jobStatus(job[1], env) : methodNotAllowed("GET");
   if (job) return method === "POST" ? cancelJob(job[1], env) : methodNotAllowed("POST");
@@ -213,35 +223,14 @@ async function cancelJob(id, env) {
 }
 
 // ---- the pod backend (docs/pod-mode.md) -------------------------------------
-// One pod at a time, its record in the bucket. RunPod's REST v2 creates and
-// terminates it; the pod's own `serve` answers jobs with its per-pod token.
-async function runpodRest(env, path, { method = "GET", body, timeoutMs = 60_000 } = {}) {
-  if (!env.RUNPOD_API_KEY) throw new HttpError(503, "RUNPOD_API_KEY is not set on this Worker");
-  const init = { method, headers: { Authorization: `Bearer ${env.RUNPOD_API_KEY}`, Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) };
-  if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
-  let r;
-  try { r = await fetch(`${RUNPOD_REST}${path}`, init); }
-  catch (e) { throw new HttpError(502, `RunPod unreachable: ${e?.name === "TimeoutError" ? "timed out" : e?.message || e}`); }
-  const textBody = await r.text();
-  let data;
-  try { data = textBody ? JSON.parse(textBody) : {}; } catch { data = { raw: textBody }; }
-  if (!r.ok) throw new HttpError(r.status === 401 || r.status === 403 ? 502 : r.status, `RunPod ${method} ${path} answered ${r.status}: ${errText(data.error) || errText(data.message) || data.raw || textBody}`.slice(0, 400));
-  return data;
-}
-
-// fv-serve reports `{error: {message, type, param}}` and the pod relays it
-// verbatim, so an error field is not always a string (it printed as
-// "[object Object]" on the page, 2026-11-21).
-function errText(e) {
-  if (e == null) return "";
-  if (typeof e === "string") return e;
-  if (typeof e !== "object") return String(e);
-  const m = e.message || e.error || e.detail || e.msg;
-  const where = e.param ? ` (${e.param})` : "";
-  return m ? `${typeof m === "string" ? m : JSON.stringify(m)}${where}` : JSON.stringify(e);
-}
+// One pod at a time, its record in the bucket. RunPod's REST v2 or Vast's API
+// creates and terminates it; the pod's own `serve` answers jobs with its
+// per-pod token.
+const runpodRest = (env, path, opts) => P.runpodRest(env, D, path, opts);
+const errText = P.errText;
 
 async function pod(env, rec, path, { method = "GET", body, timeoutMs = 60_000 } = {}) {
+  if (!rec.url) throw new HttpError(409, `the ${rec.provider || "pod"} box has not announced its tunnel yet: wait for it to boot`);
   const init = { method, headers: { Authorization: `Bearer ${rec.token}`, Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) };
   if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
   let r;
@@ -305,6 +294,7 @@ export function podUrl(id) { return `https://${id}-8000.proxy.runpod.net`; }
 
 function podSettings(env) {
   return {
+    provider: "runpod",
     image: env.POD_IMAGE || "",
     gpu: env.POD_GPU || POD_DEFAULTS.gpu,
     dc: env.POD_DC || POD_DEFAULTS.dc,
@@ -317,31 +307,46 @@ function podSettings(env) {
   };
 }
 
+// The R2 keys a Vast box needs in its env: RunPod resolves `{{ RUNPOD_SECRET_… }}`
+// references from the account's secrets, Vast has no such store, so the Worker
+// holds the same keys as secrets and hands them over itself.
+export const VAST_R2_SECRETS = ["FV_R2_ENDPOINT", "FV_R2_ACCESS_KEY_ID", "FV_R2_SECRET_ACCESS_KEY", "FV_R2_BUCKET", "STUDIO_R2_ACCESS_KEY_ID", "STUDIO_R2_SECRET_ACCESS_KEY"];
+
 // The pod's env: the serverless endpoint's (the account's R2 secrets by
-// reference, the image), the per-pod serve token, the cap, the key the pod
-// terminates itself with, and Cloudflare Stream for live streams.
-export function podEnv(env, settings, token) {
-  const e = {
-    FV_R2_ENDPOINT: "{{ RUNPOD_SECRET_fv_r2_endpoint }}",
-    FV_R2_ACCESS_KEY_ID: "{{ RUNPOD_SECRET_fv_r2_access_key_id }}",
-    FV_R2_SECRET_ACCESS_KEY: "{{ RUNPOD_SECRET_fv_r2_secret_access_key }}",
-    FV_R2_BUCKET: "{{ RUNPOD_SECRET_fv_r2_bucket }}",
-    STUDIO_R2_ACCESS_KEY_ID: "{{ RUNPOD_SECRET_studio_r2_access_key_id }}",
-    STUDIO_R2_SECRET_ACCESS_KEY: "{{ RUNPOD_SECRET_studio_r2_secret_access_key }}",
+// reference on RunPod, the Worker's own copies on Vast; the image), the
+// per-pod serve token, the cap, the key the pod terminates itself with (RunPod;
+// a Vast box gets CONTAINER_API_KEY from Vast), the tunnel and the studio's
+// URL to announce it to (Vast), and Cloudflare Stream for live streams.
+export function podEnv(env, settings, token, { provider = "runpod", api } = {}) {
+  const e = provider === "vast"
+    ? Object.fromEntries(VAST_R2_SECRETS.map((k) => [k, env[k]]))
+    : {
+      FV_R2_ENDPOINT: "{{ RUNPOD_SECRET_fv_r2_endpoint }}",
+      FV_R2_ACCESS_KEY_ID: "{{ RUNPOD_SECRET_fv_r2_access_key_id }}",
+      FV_R2_SECRET_ACCESS_KEY: "{{ RUNPOD_SECRET_fv_r2_secret_access_key }}",
+      FV_R2_BUCKET: "{{ RUNPOD_SECRET_fv_r2_bucket }}",
+      STUDIO_R2_ACCESS_KEY_ID: "{{ RUNPOD_SECRET_studio_r2_access_key_id }}",
+      STUDIO_R2_SECRET_ACCESS_KEY: "{{ RUNPOD_SECRET_studio_r2_secret_access_key }}",
+    };
+  Object.assign(e, {
     STUDIO_R2_BUCKET: env.STUDIO_R2_BUCKET || "fastvideo-studio",
     STUDIO_IMAGE: settings.image,
     STUDIO_SERVE_TOKEN: token,
     STUDIO_POD_HOURS: String(settings.hours),
-    RUNPOD_API_KEY: env.RUNPOD_API_KEY,
-  };
+    STUDIO_PROVIDER: provider,
+  });
+  if (provider === "runpod") e.RUNPOD_API_KEY = env.RUNPOD_API_KEY;
+  if (provider === "vast") Object.assign(e, { STUDIO_TUNNEL: "cloudflared", STUDIO_API: api });
   if (env.STUDIO_R2_ENDPOINT) e.STUDIO_R2_ENDPOINT = env.STUDIO_R2_ENDPOINT;
   if (env.CF_ACCOUNT_ID && env.CF_STREAM_API_TOKEN) { e.FV_CF_ACCOUNT_ID = env.CF_ACCOUNT_ID; e.FV_CF_STREAM_API_TOKEN = env.CF_STREAM_API_TOKEN; }
   return e;
 }
 
-// RunPod REST v2 `POST /v2/pods` (CreatePodRequest).
+// RunPod REST v2 `POST /v2/pods` (CreatePodRequest). Without the volume
+// (`settings.volume` null) the pod may land in any data centre and the worker
+// fetches its trees from R2.
 export function podCreateBody(env, settings, token, name) {
-  return {
+  const body = {
     name,
     image: settings.image,
     cloud: "SECURE",
@@ -350,26 +355,31 @@ export function podCreateBody(env, settings, token, name) {
     ports: ["8000/http"],
     cmd: ["serve"],
     env: podEnv(env, settings, token),
-    mounts: { network: [{ volumeId: settings.volume, path: "/runpod-volume" }] },
-    dataCenterIds: [settings.dc],
   };
+  if (settings.volume) { body.mounts = { network: [{ volumeId: settings.volume, path: "/runpod-volume" }] }; body.dataCenterIds = [settings.dc]; }
+  return body;
 }
 
 async function podSummary(env) {
   const rec = await podRecord(env);
   if (!rec) return { state: "none" };
-  const out = { state: "unknown", id: rec.id, image: rec.image, created_at: rec.created_at, hours: rec.hours, gpu: rec.gpu };
-  try {
-    const p = await runpodRest(env, `/pods/${rec.id}`, { timeoutMs: 15_000 });
-    out.state = String(p.status || "unknown").toLowerCase();
-    out.cost = p.cost; out.dc = p.dataCenterId; out.gpu = p.gpu?.id || rec.gpu;
-  } catch (e) {
-    if (e instanceof HttpError && e.status === 404) out.state = "gone";
-    else out.error = e.message;
-  }
+  const provider = rec.provider || "runpod";
+  const out = { state: "unknown", provider, id: rec.id, image: rec.image, created_at: rec.created_at, hours: rec.hours, gpu: rec.gpu, dc: rec.dc, url_known: !!rec.url };
+  if (rec.price_per_hour != null) out.cost = rec.price_per_hour;
+  const st = await P.status(env, D, rec);
+  out.state = st.state;
+  if (st.error) out.error = st.error;
+  if (st.cost != null) out.cost = st.cost;
+  if (st.dc) out.dc = st.dc;
+  if (st.gpu) out.gpu = st.gpu;
+  if (st.where) out.where = st.where;
+  if (st.status_msg) out.status_msg = st.status_msg;
   if (out.state === "running") {
-    try { out.health = await pod(env, rec, "/health", { timeoutMs: POD_HEALTH_TIMEOUT_MS }); out.ready = true; }
-    catch (e) { out.ready = false; out.health_error = e.message; }
+    if (!rec.url) { out.ready = false; out.health_error = "waiting for the box to announce its tunnel"; }
+    else {
+      try { out.health = await pod(env, rec, "/health", { timeoutMs: POD_HEALTH_TIMEOUT_MS }); out.ready = true; }
+      catch (e) { out.ready = false; out.health_error = e.message; }
+    }
   }
   return out;
 }
@@ -378,30 +388,91 @@ async function podStatus(env) {
   return json(await podSummary(env));
 }
 
+// What the page needs to offer a pod: the providers with a key, the RunPod GPU
+// list, the volume and the defaults.
+function podOptions(env) {
+  const settings = podSettings(env);
+  return json({
+    providers: P.configured(env),
+    gpus: P.RUNPOD_GPUS,
+    volume: { id: settings.volume, dc: settings.dc },
+    defaults: { provider: "runpod", gpu: settings.gpu, hours: settings.hours, max_hours: 24, disk_gb: settings.disk, min_ram_gb: settings.minRamGb },
+    vast: { ...P.VAST_FLOORS, r2_secrets: VAST_R2_SECRETS.every((k) => !!env[k]) },
+  });
+}
+
+async function offers(env, url) {
+  const settings = podSettings(env);
+  const provider = url.searchParams.get("provider") || "runpod";
+  if (provider === "runpod") return json({ provider, offers: await P.runpodOffers(env, D, { dc: settings.dc }) });
+  if (provider === "vast") return json({ provider, offers: await P.vastOffers(env, D, { minRamGb: settings.minRamGb, diskGb: settings.disk }) });
+  throw new HttpError(400, "provider=runpod | vast");
+}
+
 async function podCreate(request, env) {
   const settings = podSettings(env);
   const body = (await readJson(request).catch(() => null)) || {};
+  const provider = body.provider || "runpod";
+  if (!["runpod", "vast"].includes(provider)) throw new HttpError(400, "provider: runpod | vast");
   if (body.hours != null) { const h = Number(body.hours); if (!(h > 0 && h <= 24)) throw new HttpError(400, "hours must be in (0, 24]"); settings.hours = h; }
   if (!settings.image) throw new HttpError(503, "POD_IMAGE is not set on this Worker");
   const existing = await podSummary(env);
   if (existing.state !== "none" && existing.state !== "gone" && existing.state !== "terminated") throw new HttpError(409, `a pod is already ${existing.state} (${existing.id}); stop it first`);
   const token = randomId() + randomId();
   const name = `studio-pod-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}`;
+  const label = String(body.label || "").slice(0, 60) || undefined;
+
+  if (provider === "vast") {
+    if (!env.VAST_API_KEY) throw new HttpError(503, "VAST_API_KEY is not set on this Worker");
+    const missing = VAST_R2_SECRETS.filter((k) => !env[k]);
+    if (missing.length) throw new HttpError(503, `a Vast pod needs the R2 keys as Worker secrets: ${missing.join(", ")} are not set`);
+    if (!body.offer_id) throw new HttpError(400, "a Vast pod needs offer_id (from /api/offers?provider=vast)");
+    const api = (env.PUBLIC_URL || new URL(request.url).origin).replace(/\/+$/, "");
+    const made = await P.vastCreate(env, D, String(body.offer_id), {
+      image: settings.image, env: podEnv(env, settings, token, { provider, api }), disk: settings.disk, label: label || name,
+    });
+    const rec = {
+      provider, id: made.id, url: null, token, image: settings.image, gpu: String(body.gpu || "").slice(0, 60) || null, dc: null,
+      price_per_hour: Number(body.price_per_hour) || null, hours: settings.hours, label, created_at: new Date().toISOString(),
+    };
+    await savePodRecord(env, rec);
+    return json({ state: "starting", provider, id: rec.id, image: rec.image, gpu: rec.gpu, hours: rec.hours, created_at: rec.created_at, cost: rec.price_per_hour, url_known: false }, 201);
+  }
+
+  if (body.gpu != null) {
+    const g = P.RUNPOD_GPUS.find((x) => x.id === body.gpu);
+    if (!g) throw new HttpError(400, `gpu must be one of ${P.RUNPOD_GPUS.map((x) => x.id).join(", ")}`);
+    settings.gpu = g.id;
+  }
+  if (body.volume === false) settings.volume = null;
   const p = await runpodRest(env, "/pods", { method: "POST", body: podCreateBody(env, settings, token, name), timeoutMs: 90_000 });
   if (!p.id) throw new HttpError(502, "RunPod gave the pod no id");
-  const rec = { id: p.id, url: podUrl(p.id), token, image: settings.image, gpu: settings.gpu, dc: settings.dc, hours: settings.hours, created_at: new Date().toISOString() };
+  const rec = { provider, id: p.id, url: podUrl(p.id), token, image: settings.image, gpu: settings.gpu, dc: settings.volume ? settings.dc : null, volume: !!settings.volume, hours: settings.hours, label, created_at: new Date().toISOString() };
   await savePodRecord(env, rec);
-  return json({ state: String(p.status || "provisioning").toLowerCase(), id: p.id, image: rec.image, gpu: rec.gpu, dc: rec.dc, hours: rec.hours, created_at: rec.created_at, cost: p.cost }, 201);
+  return json({ state: String(p.status || "provisioning").toLowerCase(), provider, id: p.id, image: rec.image, gpu: rec.gpu, dc: rec.dc, volume: rec.volume, hours: rec.hours, created_at: rec.created_at, cost: p.cost, url_known: true }, 201);
+}
+
+// A Vast box's `studio-worker serve` announces its cloudflared quick-tunnel
+// URL here with the pod's own token; only a trycloudflare name is taken.
+async function podAnnounce(request, env) {
+  const rec = await podRecord(env);
+  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!rec || !given || !sameSecret(given, rec.token)) throw new HttpError(401, "not this pod's token");
+  const body = await readJson(request);
+  const u = String(body?.url || "").replace(/\/+$/, "");
+  if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(u)) throw new HttpError(400, "url must be an https trycloudflare.com name");
+  rec.url = u;
+  if (body.gpu && typeof body.gpu === "string") rec.gpu = body.gpu.slice(0, 60);
+  await savePodRecord(env, rec);
+  return json({ ok: true, id: rec.id });
 }
 
 async function podDelete(env) {
   const rec = await podRecord(env);
   if (!rec) throw new HttpError(404, "no pod is running");
-  let state = "terminated";
-  try { await runpodRest(env, `/pods/${rec.id}`, { method: "DELETE", timeoutMs: 60_000 }); }
-  catch (e) { if (!(e instanceof HttpError && e.status === 404)) throw e; state = "gone"; }
+  const state = await P.destroy(env, D, rec);
   await env.UPLOADS.delete(POD_RECORD);
-  return json({ state, id: rec.id });
+  return json({ state, provider: rec.provider || "runpod", id: rec.id });
 }
 
 async function info(env) {

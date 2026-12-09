@@ -44,6 +44,9 @@ const S = {
   backend: api.store(BACKEND_KEY) === "pod" ? "pod" : "serverless",
   pod: null,             // the last /api/pod summary
   podTimer: 0, podBusy: false,
+  podOptions: null,      // /api/pod/options: providers with a key, the RunPod GPU list, volume, defaults
+  provider: "runpod",    // the provider tab for a new pod
+  offers: [], picked: null, offersBusy: false,
   mode: ["live", "segments", "story"].includes(api.store(MODE_KEY)) ? api.store(MODE_KEY) : "clip",
   story: null,           // the story stream followed: {id, view, since, log: [], current, played}
   storyTimer: 0, storyBusy: false,
@@ -454,20 +457,119 @@ async function stopLive() {
   S.streamBusy = false; renderLive(); updateGo();
 }
 function podLive(p) { return !!p?.state && !["none", "gone", "terminated"].includes(p.state); }
+const providerName = (p) => (p === "vast" ? "Vast.ai" : "RunPod");
+const money = (x) => `$${(+x).toFixed(2)}`;
 function renderPod(p) {
   S.pod = p;
   const live = podLive(p);
   $("pod-start").hidden = live; $("pod-stop").hidden = !live;
+  $("newpod").hidden = live;
+  if (!live && !S.podOptions && !S.podBusy) loadPodOptions();
   const h = p.health || {};
+  const who = `${providerName(p.provider)} pod ${p.id || ""}`.trim();
+  const spec = [p.gpu || "GPU", p.dc, p.where, p.cost ? `${money(p.cost)}/h` : ""].filter(Boolean).join(", ");
   let text;
-  if (!live && p.id) text = `Pod ${p.id} is ${p.state}.`;
-  else if (!live) text = "No pod. Start one to run every engine warm: about a minute to boot, then the first job of a model stages its weights once.";
-  else if (p.state === "running" && p.ready) text = `Pod ${p.id} (${p.gpu || "GPU"}${p.dc ? `, ${p.dc}` : ""}${p.cost ? `, $${p.cost}/h` : ""}) is ready: ${h.busy ? "running a job" : "idle"}, ${h.queued || 0} queued, ${h.jobs_done || 0} done, up ${fmt(h.uptime_s || 0)}; it stops itself after ${p.hours || h.pod_hours || "?"} h.`;
-  else if (p.state === "running") text = `Pod ${p.id} is running; its serve is not answering yet${p.health_error ? ` (${p.health_error})` : ""}.`;
-  else text = `Pod ${p.id} is ${p.state}${p.error ? ` (${p.error})` : ""}…`;
+  if (!live && p.id) text = `${who} is ${p.state}.`;
+  else if (!live) text = "No pod. Pick a provider and a GPU below, then start one to run every engine warm: about a minute to boot, then the first job of a model stages its weights once.";
+  else if (p.state === "running" && p.ready) text = `${who} (${spec}) is ready: ${h.busy ? "running a job" : "idle"}, ${h.queued || 0} queued, ${h.jobs_done || 0} done, up ${fmt(h.uptime_s || 0)}; it stops itself after ${p.hours || h.pod_hours || "?"} h.`;
+  else if (p.state === "running" && !p.url_known) text = `${who} (${spec}) is running; waiting for its tunnel to announce itself${p.status_msg ? ` (${p.status_msg.slice(0, 80)})` : ""}.`;
+  else if (p.state === "running") text = `${who} (${spec}) is running; its serve is not answering yet${p.health_error ? ` (${p.health_error})` : ""}.`;
+  else text = `${who} is ${p.state}${p.status_msg ? ` (${p.status_msg.slice(0, 80)})` : p.error ? ` (${p.error})` : ""}…`;
   $("pod-text").textContent = text;
   updateGo();
   if (storyMode() && !S.story) resumeStory();
+}
+
+// ---- choosing a new pod: provider tab, GPU offer, volume, cap -----------------------
+async function loadPodOptions() {
+  if (S.podOptions || S.offersBusy) return;
+  try { S.podOptions = await api.getPodOptions(); }
+  catch (e) { $("offers").replaceChildren(hintEl(`Pod options failed: ${e.message}`)); return; }
+  const o = S.podOptions;
+  for (const b of $("prov-tabs").children) {
+    const has = !!o.providers[b.dataset.p];
+    b.disabled = !has;
+    b.title = has ? "" : `No ${providerName(b.dataset.p)} key on the Worker`;
+    if (b.dataset.p === "vast" && has && !o.vast?.r2_secrets) { b.disabled = true; b.title = "The Worker has no R2 keys to hand a Vast box (see docs/pod-mode.md)"; }
+  }
+  if (!o.providers[S.provider] || (S.provider === "vast" && !o.vast?.r2_secrets)) S.provider = o.providers.runpod ? "runpod" : "vast";
+  for (const b of $("prov-tabs").children) b.setAttribute("aria-selected", b.dataset.p === S.provider);
+  const hours = $("pod-hours");
+  hours.replaceChildren(...[1, 2, 4, 8, 12, 24].filter((h) => h <= (o.defaults.max_hours || 24)).map((h) => Object.assign(document.createElement("option"), { value: h, textContent: `${h} h` })));
+  hours.value = String(o.defaults.hours || 4);
+  $("pod-volume-box").hidden = !o.volume?.id;
+  syncProvider();
+  loadOffers();
+}
+function hintEl(text) { const p = document.createElement("p"); p.className = "hint"; p.textContent = text; return p; }
+function syncProvider() {
+  $("pod-volume-box").hidden = S.provider !== "runpod" || !S.podOptions?.volume?.id;
+  syncPick();
+}
+async function loadOffers() {
+  if (S.offersBusy) return;
+  S.offersBusy = true; S.offers = []; S.picked = null;
+  const box = $("offers");
+  box.replaceChildren(hintEl(`Asking ${providerName(S.provider)} for offers…`));
+  try {
+    const { offers } = await api.getOffers(S.provider);
+    S.offers = offers;
+    if (!offers.length) box.replaceChildren(hintEl("No offer fits right now."));
+    else {
+      box.replaceChildren(...offers.map(offerButton));
+      // Preselect the default GPU on RunPod, the cheapest offer on Vast.
+      const def = S.provider === "runpod" ? offers.find((o) => o.gpu === S.podOptions?.defaults?.gpu && offerUsable(o)) : offers.find(offerUsable);
+      if (def) pick(def);
+    }
+  } catch (e) { box.replaceChildren(hintEl(`Offers failed: ${e.message}`)); }
+  S.offersBusy = false;
+  syncPick();
+}
+function offerUsable(o) {
+  if (o.fits === false) return false;
+  if (S.provider !== "runpod") return true;
+  const vol = !$("pod-volume-box").hidden && $("pod-volume").checked;
+  return !!(vol ? o.volume_stock : o.stock);
+}
+function offerButton(o) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "offer";
+  const name = document.createElement("span"); name.textContent = `${o.label}${o.measured ? " · measured" : ""}`;
+  const price = document.createElement("span"); price.className = "p"; price.textContent = o.price_per_hour != null ? `${money(o.price_per_hour)}/h` : "–";
+  const sub = document.createElement("span"); sub.className = "s";
+  const vol = S.provider === "runpod" && !$("pod-volume-box").hidden && $("pod-volume").checked;
+  const stock = vol ? o.volume_stock : o.stock;
+  sub.textContent = S.provider === "runpod"
+    ? `${o.vram_gb} GB · ${stock ? `stock ${String(stock).toLowerCase()}` : vol ? `none in ${o.volume_dc}` : "no stock"}${o.fits ? "" : " · below the catalog's VRAM floor"}`
+    : `${o.vram_gb} GB · ${o.where || "?"} · ${o.ram_gb} GB RAM · ${o.vcpu ?? "?"} vCPU · driver ${o.driver || "?"} · ${Math.round((o.reliability || 0) * 1000) / 10} % reliable`;
+  b.append(name, price, sub);
+  b.disabled = !offerUsable(o);
+  b.dataset.key = o.offer_id ?? o.gpu;
+  b.setAttribute("aria-pressed", String(!!S.picked && offerKey(S.picked) === offerKey(o)));
+  b.onclick = () => pick(o);
+  return b;
+}
+const offerKey = (o) => o.offer_id ?? o.gpu;
+function pick(o) {
+  S.picked = o;
+  for (const x of $("offers").children) x.setAttribute("aria-pressed", String(x.dataset.key === offerKey(o)));
+  syncPick();
+}
+function syncPick() {
+  const o = S.picked, hours = +$("pod-hours").value || 0;
+  $("pod-start").disabled = S.podBusy || (!!S.podOptions && !o);
+  if (!S.podOptions) { $("pod-pick").textContent = ""; return; }
+  if (!o) { $("pod-pick").textContent = `Pick a GPU${S.provider === "runpod" ? " with stock" : ""}.`; return; }
+  const vol = S.provider === "runpod" && !$("pod-volume-box").hidden && $("pod-volume").checked;
+  const rate = o.price_per_hour != null ? `${money(o.price_per_hour)}/h, at most ${money(o.price_per_hour * hours)} for the ${hours} h cap` : `no price listed, ${hours} h cap`;
+  $("pod-pick").textContent = `${providerName(S.provider)}: ${o.label} at ${rate}. ${vol ? `The EU weights volume is mounted (${S.podOptions.volume.dc}); the first job of a model copies its weights from it.` : "No volume: the first job of a model fetches its weights from R2 onto the box's disk."}${S.provider === "vast" ? " The box opens a tunnel to the studio; its first minute shows as waiting for the tunnel." : ""}`;
+}
+function podCreateBody() {
+  const o = S.picked;
+  const body = { provider: S.provider, hours: +$("pod-hours").value || undefined, label: $("pod-label").value.trim() || undefined };
+  if (!o) return body;
+  if (S.provider === "runpod") Object.assign(body, { gpu: o.gpu, volume: !$("pod-volume-box").hidden && $("pod-volume").checked });
+  else Object.assign(body, { offer_id: o.offer_id, gpu: o.label, price_per_hour: o.price_per_hour });
+  return body;
 }
 async function refreshPod() {
   clearTimeout(S.podTimer);
@@ -480,10 +582,11 @@ async function refreshPod() {
 }
 async function startPod() {
   if (S.podBusy) return;
-  S.podBusy = true; $("pod-start").disabled = true; $("pod-text").textContent = "Asking RunPod for a pod…";
-  try { renderPod(await api.startPod()); clearTimeout(S.podTimer); S.podTimer = setTimeout(refreshPod, POD_MS); }
+  S.podBusy = true; $("pod-start").disabled = true; $("pod-text").textContent = `Asking ${providerName(S.provider)} for a pod…`;
+  try { renderPod(await api.startPod(podCreateBody())); clearTimeout(S.podTimer); S.podTimer = setTimeout(refreshPod, POD_MS); }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else $("pod-text").textContent = `Start failed: ${e.message}`; }
   S.podBusy = false; $("pod-start").disabled = false;
+  syncPick();
 }
 async function stopPod() {
   if (S.podBusy || !confirm("Stop the pod? Its resident engines and any running job are lost.")) return;
@@ -928,7 +1031,15 @@ $("seg-next").onclick = nextSegment;
 $("seg-close").onclick = closeSegments;
 $("pod-start").onclick = startPod;
 $("pod-stop").onclick = stopPod;
-$("pod-refresh").onclick = refreshPod;
+$("pod-refresh").onclick = () => { refreshPod(); if (!podLive(S.pod) && S.podOptions) loadOffers(); };
+for (const b of $("prov-tabs").children) b.onclick = () => {
+  if (b.disabled || S.provider === b.dataset.p) return;
+  S.provider = b.dataset.p;
+  for (const x of $("prov-tabs").children) x.setAttribute("aria-selected", String(x === b));
+  syncProvider(); loadOffers();
+};
+$("pod-volume").onchange = () => { if (S.offers.length) { $("offers").replaceChildren(...S.offers.map(offerButton)); if (S.picked && !offerUsable(S.picked)) S.picked = null; } syncPick(); };
+$("pod-hours").onchange = syncPick;
 
 $("families").onclick = (e) => { const f = e.target.closest("[data-family]")?.dataset.family; if (f) pickFamily(f); };
 $("models").onclick = (e) => {

@@ -167,7 +167,11 @@ function startServer(media) {
         if (m[2]) { job.cancelled = true; return send(res, 200, { id: job.id, status: "CANCELLED" }); }
         return send(res, 200, jobView(job, Date.now(), origin));
       }
-      if (url.pathname === "/api/pod") return send(res, 200, { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
+      if (url.pathname === "/api/pod/options") return send(res, 200, { providers: { runpod: true, vast: true }, gpus: [], volume: { id: "vol", dc: "EU-RO-1" }, defaults: { provider: "runpod", gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", hours: 4, max_hours: 24, disk_gb: 300, min_ram_gb: 150 }, vast: { r2_secrets: true } });
+      if (url.pathname === "/api/offers") return send(res, 200, url.searchParams.get("provider") === "vast"
+        ? { provider: "vast", offers: [{ provider: "vast", offer_id: "77", gpu: "RTX 5090", label: "RTX 5090", fits: true, vram_gb: 32, price_per_hour: 0.55, where: "Norway", reliability: 0.995, driver: "580.65.06", cuda: 13, ram_gb: 192, vcpu: 24, inet_down_mbps: 1800 }] }
+        : { provider: "runpod", offers: [{ provider: "runpod", gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", label: "RTX PRO 6000 Server", vram_gb: 96, measured: true, fits: true, price_per_hour: 3.69, stock: "High", volume_stock: "Low", volume_dc: "EU-RO-1" }, { provider: "runpod", gpu: "NVIDIA GeForce RTX 4090", label: "RTX 4090", vram_gb: 24, measured: false, fits: false, price_per_hour: 0.59, stock: "Medium", volume_stock: null, volume_dc: "EU-RO-1" }] });
+      if (url.pathname === "/api/pod") return send(res, 200, process.env.MOCK_NO_POD ? { state: "none" } : { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
       if (url.pathname === "/api/streams" && req.method === "POST") { mockStream = { id: "mockstream", mode: "causal", started: Date.now(), stopped: false }; return send(res, 201, streamView(mockStream, origin)); }
       const ms = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
       if (ms && mockStream) { if (req.method === "DELETE") { mockStream.stopped = true; return send(res, 200, { id: mockStream.id, state: "closed" }); } return send(res, 200, streamView(mockStream, origin)); }

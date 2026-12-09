@@ -14,7 +14,8 @@
 #            sidecars; rustls, no OpenSSL): a binary that needs only libc in
 #            the final image.
 #   final    ubuntu:22.04 (no Python: the worker is the `studio-worker` binary)
-#            + the four codec libraries + the files above, and llama-server
+#            + the four codec libraries + the files above, cloudflared (the
+#            quick tunnel a Vast.ai box needs), and llama-server
 #            (llama.cpp, CUDA 13, +82 MB) for prompt expansion with
 #            Qwen3-VL-4B-Instruct fetched from R2 on first use. Not copied:
 #            fv-boot, perl, apt lists, the Python reference tree (worker/).
@@ -81,6 +82,16 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
  && mkdir -p /out && cp target/release/studio-worker /out/studio-worker \
  && strip /out/studio-worker && /out/studio-worker --help >/dev/null && ls -l /out
 
+# ---- stage 1c: cloudflared (a public https name for a Vast.ai box, docs/pod-mode.md) ----
+# Vast exposes a box as an IP and a port, which a Worker cannot fetch: `studio-worker serve`
+# runs a cloudflared quick tunnel in front of itself when STUDIO_TUNNEL=cloudflared and
+# announces the `*.trycloudflare.com` name to the Studio. Pinned by release and checksum.
+FROM ubuntu:22.04 AS cloudflared
+ARG CLOUDFLARED_VERSION=2026.12.0
+ARG CLOUDFLARED_SHA256=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef
+ADD --checksum=sha256:${CLOUDFLARED_SHA256} \
+    https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64 /out/cloudflared
+
 # ---- stage 2: the file source --------------------------------------------------
 FROM ${FV_SERVE_IMAGE} AS fv
 # cuDNN's libraries are symlink chains (libcudnn_graph.so.9 → .so.9.26.0); a
@@ -117,6 +128,7 @@ RUN for f in /opt/studio/bin/h3 /opt/studio/bin/fastwan; do \
 COPY catalog/catalog.json /opt/studio/catalog/catalog.json
 COPY worker/configs/fastvideo.toml /opt/studio/configs/fastvideo.toml
 COPY --from=studio /out/studio-worker /opt/studio/bin/studio-worker
+COPY --from=cloudflared --chmod=0755 /out/cloudflared /usr/local/bin/cloudflared
 # The worker loads and checks the catalog at start: a local job with an unknown
 # op exits 1 with "unknown op" once the catalog parsed (2 when it did not).
 RUN if ldd /opt/studio/bin/studio-worker | grep 'not found'; then echo "unresolved: studio-worker"; exit 1; fi \

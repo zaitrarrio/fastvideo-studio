@@ -41,7 +41,10 @@ export const getJob = (id) => call(`/api/jobs/${encodeURIComponent(id)}`);
 export const cancelJob = (id) => call(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 export const getInfo = () => call("/api/info", { method: "POST", signal: AbortSignal.timeout(70_000) });
 export const getPod = () => call("/api/pod", { signal: AbortSignal.timeout(30_000) });
-export const startPod = (hours) => call("/api/pod", { method: "POST", body: hours ? { hours } : {}, signal: AbortSignal.timeout(100_000) });
+export const getPodOptions = () => call("/api/pod/options", { signal: AbortSignal.timeout(30_000) });
+export const getOffers = (provider) => call(`/api/offers?provider=${encodeURIComponent(provider)}`, { signal: AbortSignal.timeout(45_000) });
+// `body`: { provider, gpu | offer_id, volume, hours, label, … } as /api/pod takes it; {} starts the Worker's default pod.
+export const startPod = (body = {}) => call("/api/pod", { method: "POST", body, signal: AbortSignal.timeout(100_000) });
 export const stopPod = () => call("/api/pod", { method: "DELETE", signal: AbortSignal.timeout(70_000) });
 export const openStream = (body) => call("/api/streams", { method: "POST", body, signal: AbortSignal.timeout(620_000) });
 export const getStream = (id) => call(`/api/streams/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(40_000) });

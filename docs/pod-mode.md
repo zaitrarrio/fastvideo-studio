@@ -22,23 +22,57 @@ per page (the choice persists in the browser).
   entrypoint is the same binary with no arguments). Same engines, same
   catalog, same R2 staging; the sidecars (`h3 serve`, `fastwan serve`, one
   `fv-serve` per process group) stay resident for the pod's life.
-- **Created by the Studio Worker** (Cloudflare) through RunPod's REST API v2
-  (`POST /v2/pods`): `image`, `cloud: SECURE`, `gpu {id, count: 1}` from
-  `POD_GPU` (default the RTX PRO 6000 Blackwell Server Edition), `disk`
-  (`POD_DISK_GB`, 300: the staged trees), `ports ["8000/http"]`, the EU
-  weights volume (`POD_VOLUME`, `bz0ofkfx45`) at `/runpod-volume` in its data
-  centre (`POD_DC`, EU-RO-1), `cmd ["serve"]`, and the env of the serverless
-  endpoint (the `{{ RUNPOD_SECRET_… }}` R2 references, `STUDIO_IMAGE`) plus
-  `STUDIO_SERVE_TOKEN` (a per-pod random bearer token the Worker mints),
-  `STUDIO_POD_HOURS` (the wall-clock cap), `RUNPOD_API_KEY` + `RUNPOD_POD_ID`
-  (so the pod can terminate itself at the cap), and for streams
-  `FV_CF_ACCOUNT_ID` / `FV_CF_STREAM_API_TOKEN` (Cloudflare Stream, Worker
-  secrets `CF_ACCOUNT_ID` / `CF_STREAM_API_TOKEN`).
+- **Created by the Studio Worker** (Cloudflare) on the provider and GPU the
+  page picks (`studio/providers.js`; LongLive Studio's chooser):
+  - **RunPod**, through its REST API v2 (`POST /v2/pods`): `image`, `cloud:
+    SECURE`, `gpu {id, count: 1}` (the request's `gpu`, one of
+    `RUNPOD_GPUS`; default `POD_GPU`, the RTX PRO 6000 Blackwell Server
+    Edition), `disk` (`POD_DISK_GB`, 300: the staged trees), `ports
+    ["8000/http"]`, with the EU weights volume (`POD_VOLUME`, `bz0ofkfx45`)
+    at `/runpod-volume` in its data centre (`POD_DC`, EU-RO-1) unless the
+    request says `volume: false` (then any data centre, the weights fetched
+    from R2 onto the disk), `cmd ["serve"]`, and the env of the serverless
+    endpoint (the `{{ RUNPOD_SECRET_… }}` R2 references, `STUDIO_IMAGE`) plus
+    `STUDIO_SERVE_TOKEN` (a per-pod random bearer token the Worker mints),
+    `STUDIO_POD_HOURS` (the wall-clock cap), `STUDIO_PROVIDER=runpod`,
+    `RUNPOD_API_KEY` + `RUNPOD_POD_ID` (so the pod can terminate itself at
+    the cap), and for streams `FV_CF_ACCOUNT_ID` / `FV_CF_STREAM_API_TOKEN`
+    (Cloudflare Stream, Worker secrets `CF_ACCOUNT_ID` / `CF_STREAM_API_TOKEN`).
+    Offers (`GET /api/offers?provider=runpod`) are the GPU list priced by
+    RunPod's `gpuTypes` GraphQL query, with the stock overall and at the
+    volume's data centre.
+  - **Vast.ai**, through its REST API (`GET /bundles/` with the floors
+    `VAST_FLOORS`: compute capability ≥ 8.0, CUDA ≥ 13, ≥ 16 vCPU, ≥
+    `POD_MIN_RAM_GB` RAM, `POD_DISK_GB` of disk, ≥ 500 Mb/s down, reliability
+    ≥ 0.98, one GPU, on-demand; `PUT /asks/{offer_id}/` with `runtype:
+    "args", args: ["serve"]`). A Vast box gets no `{{ RUNPOD_SECRET_… }}`
+    references: the Worker hands it the **real R2 keys from its own
+    secrets** (`VAST_R2_SECRETS`: `FV_R2_ENDPOINT`, `FV_R2_ACCESS_KEY_ID`,
+    `FV_R2_SECRET_ACCESS_KEY`, `FV_R2_BUCKET`, `STUDIO_R2_ACCESS_KEY_ID`,
+    `STUDIO_R2_SECRET_ACCESS_KEY`; `POST /api/pod` is 503 naming the missing
+    ones), `STUDIO_PROVIDER=vast`, `STUDIO_TUNNEL=cloudflared` and
+    `STUDIO_API` (the Worker's origin, `PUBLIC_URL` or the request's). Vast
+    exposes a box as an IP and a port, which a Worker cannot fetch, so
+    `studio-worker serve` runs a `cloudflared tunnel --url` quick tunnel in
+    front of itself and announces its `https://*.trycloudflare.com` name to
+    `POST /api/pod/announce` with the pod token as the bearer (the Worker
+    accepts only that token and only a trycloudflare name); until then the
+    pod shows as *waiting for its tunnel* and jobs are 409. At the cap the box
+    deletes itself with the instance-scoped `CONTAINER_API_KEY` Vast injects
+    (`DELETE /api/v0/instances/{CONTAINER_ID}/`). No volume on Vast: the
+    first job of a model fetches its weights from R2.
+  - `GET /api/pod/options` tells the page which providers have a key on the
+    Worker (`RUNPOD_API_KEY`, `VAST_API_KEY`; for Vast also whether the R2
+    secrets are there), the RunPod GPU list, the volume and the defaults
+    (GPU, hours, max hours 24, disk, RAM floor).
 - **Reached at** `https://<pod>-8000.proxy.runpod.net` (RunPod's HTTPS
-  proxy), only from the Worker, with the pod token. The page never holds it.
+  proxy) or the announced tunnel name (Vast), only from the Worker, with the
+  pod token. The page never holds it.
 - **Record**: the Worker keeps the one current pod in the R2 bucket at
-  `studio/pod.json` (`id`, `url`, `token`, `image`, `created_at`); `GET
-  /api/pod` joins it with RunPod's pod status and the pod's `/health`.
+  `studio/pod.json` (`provider`, `id`, `url` (null until a Vast box
+  announces its tunnel), `token`, `image`, `gpu`, `dc`, `volume`, `hours`,
+  `label`, `created_at`); `GET /api/pod` joins it with the provider's status
+  and the pod's `/health`.
 - **Lifetime**: the Worker starts and stops it on request (`POST` / `DELETE
   /api/pod`); the pod exits and terminates itself at `STUDIO_POD_HOURS`
   (default 4) whatever the Worker does, the serverless scripts' backstop
@@ -101,7 +135,11 @@ live stream").
   `cancel` route to the pod. `GET /api/pod`, `POST /api/pod`, `DELETE
   /api/pod` manage the pod. `/api/health` adds the pod's summary.
 - The page gets a **Run on** switch (Serverless queue | Pod) with the pod's
-  state and Start / Stop. In pod mode the form is unchanged for clip jobs
+  state and Start / Stop; with no pod, a chooser: provider tabs (RunPod |
+  Vast.ai, a tab disabled when the Worker has no key for it), the offers
+  with price and stock (RunPod: the GPU list, stock at the volume's data
+  centre when the volume box is ticked; Vast: the matching boxes, cheapest
+  first), the volume checkbox (RunPod), the hours cap and a label. In pod mode the form is unchanged for clip jobs
   (warm), and two more modes appear: **Live** (model, opening prompt,
   Start; a WHEP player; a steer box with Switch / Enqueue, Pause, Resume,
   Reset, Stop; the stream's state line) and **Segments** (a prompt per

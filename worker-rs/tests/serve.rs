@@ -249,6 +249,46 @@ fn serve_config_needs_a_token_unless_told_not_to() {
 }
 
 #[test]
+fn serve_config_names_the_provider_and_the_tunnel() {
+    use fvstudio::serve::Provider;
+    let mut e: HashMap<String, String> = HashMap::new();
+    e.insert("STUDIO_SERVE_TOKEN".into(), "t".into());
+    // No provider variables: nothing to terminate, no tunnel.
+    let c = ServeConfig::from_env(&e).unwrap();
+    assert_eq!(c.provider, Provider::None);
+    assert!(!c.tunnel && c.api.is_none() && c.box_id().is_none());
+    // RunPod's injected variables pick RunPod.
+    e.insert("RUNPOD_POD_ID".into(), "p1".into());
+    e.insert("RUNPOD_API_KEY".into(), "k".into());
+    let c = ServeConfig::from_env(&e).unwrap();
+    assert_eq!(c.provider, Provider::Runpod);
+    assert_eq!(c.box_id(), Some("p1"));
+    // Vast's instance variables pick Vast; STUDIO_PROVIDER decides when both are there.
+    e.remove("RUNPOD_POD_ID");
+    e.insert("CONTAINER_ID".into(), "9001".into());
+    e.insert("CONTAINER_API_KEY".into(), "ck".into());
+    let c = ServeConfig::from_env(&e).unwrap();
+    assert_eq!(c.provider, Provider::Vast);
+    assert_eq!(c.box_id(), Some("9001"));
+    e.insert("STUDIO_PROVIDER".into(), "runpod".into());
+    assert_eq!(ServeConfig::from_env(&e).unwrap().provider, Provider::Runpod);
+    e.insert("STUDIO_PROVIDER".into(), "aws".into());
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_PROVIDER"));
+    e.insert("STUDIO_PROVIDER".into(), "vast".into());
+    // The tunnel needs the Worker's origin to announce to; a trailing slash is dropped.
+    e.insert("STUDIO_TUNNEL".into(), "cloudflared".into());
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_API"));
+    e.insert("STUDIO_API".into(), "https://studio.example.test/".into());
+    let c = ServeConfig::from_env(&e).unwrap();
+    assert!(c.tunnel);
+    assert_eq!(c.api.as_deref(), Some("https://studio.example.test"));
+    e.insert("STUDIO_TUNNEL".into(), "ngrok".into());
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_TUNNEL"));
+    e.insert("STUDIO_TUNNEL".into(), "none".into());
+    assert!(!ServeConfig::from_env(&e).unwrap().tunnel);
+}
+
+#[test]
 fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     let dir = fvstudio::tempdir("serve-streams");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);

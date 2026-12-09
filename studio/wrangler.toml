@@ -50,6 +50,14 @@ STUDIO_R2_BUCKET = "fastvideo-studio"
 #   STUDIO_TOKEN         the shared secret the page sends as a bearer token
 #   CF_ACCOUNT_ID        Cloudflare account id and a Stream token (Account > Stream > Edit):
 #   CF_STREAM_API_TOKEN  the pod's live streams publish to Cloudflare Stream with them.
+#   VAST_API_KEY         a Vast.ai account key: enables the Vast.ai provider tab of the pod
+#                        chooser (offers, create, status, destroy). Boxes never get it.
+#   FV_R2_ENDPOINT, FV_R2_ACCESS_KEY_ID, FV_R2_SECRET_ACCESS_KEY, FV_R2_BUCKET,
+#   STUDIO_R2_ACCESS_KEY_ID, STUDIO_R2_SECRET_ACCESS_KEY
+#                        the same R2 keys the RunPod endpoint holds as RunPod secrets: a
+#                        Vast.ai box has no `{{ RUNPOD_SECRET_… }}`, so the Worker hands
+#                        it these from its own secrets (docs/pod-mode.md §1). Without all
+#                        six, a Vast pod is refused (503) and the tab is disabled.
 #                        Add them as secrets (the command above, or the dashboard's
 #                        Secret type), not as dashboard variables.
 

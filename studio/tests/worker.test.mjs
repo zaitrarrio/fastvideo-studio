@@ -2,7 +2,8 @@
 // RunPod is a fake fetch; R2 is an in-memory stub.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import worker, { normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl } from "../worker.js";
+import worker, { normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl, VAST_R2_SECRETS } from "../worker.js";
+import { RUNPOD_GPUS, vastQuery } from "../providers.js";
 import catalog from "../../catalog/catalog.json" with { type: "json" };
 
 const ORIGIN = "https://studio.example.test";
@@ -270,9 +271,11 @@ describe("uploads", () => {
 });
 
 // ---- the pod backend ---------------------------------------------------------------
-// A fetch that answers RunPod's queue API (api.runpod.ai), its REST v2
-// (api.runpod.io) and the pod itself (<id>-8000.proxy.runpod.net).
-function fakeWorld({ queue = {}, rest = {}, pod = {} } = {}) {
+// A fetch that answers RunPod's queue API (api.runpod.ai), its REST v2 and
+// GraphQL (api.runpod.io: `/graphql` is a `rest` route), Vast.ai
+// (console.vast.ai) and the pod itself (<id>-8000.proxy.runpod.net, or a
+// trycloudflare tunnel).
+function fakeWorld({ queue = {}, rest = {}, pod = {}, vast = {} } = {}) {
   const calls = [];
   const fn = async (url, init = {}) => {
     const u = new URL(url);
@@ -280,9 +283,10 @@ function fakeWorld({ queue = {}, rest = {}, pod = {} } = {}) {
     let table, path;
     if (u.origin === "https://api.runpod.ai") { assert.equal(auth, "Bearer rp_key"); table = queue; path = u.pathname.replace("/v2/ep123", ""); }
     else if (u.origin === "https://api.runpod.io") { assert.equal(auth, "Bearer rp_key"); table = rest; path = u.pathname.replace("/v2", ""); }
-    else if (/-8000\.proxy\.runpod\.net$/.test(u.host)) { table = pod; path = u.pathname; }
+    else if (u.origin === "https://console.vast.ai") { assert.equal(auth, "Bearer vast_key"); table = vast; path = u.pathname.replace("/api/v0", ""); }
+    else if (/-8000\.proxy\.runpod\.net$|\.trycloudflare\.com$/.test(u.host)) { table = pod; path = u.pathname; }
     else throw new Error("unexpected host " + u.host);
-    const call = { host: u.host, path, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined, auth };
+    const call = { host: u.host, path, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined, auth, query: u.searchParams.get("q") ? JSON.parse(u.searchParams.get("q")) : undefined };
     calls.push(call);
     const hit = Object.entries(table).find(([p]) => path === p || path.startsWith(p));
     if (!hit) return new Response(JSON.stringify({ error: "no route " + path }), { status: 404 });
@@ -363,8 +367,166 @@ describe("pod backend", () => {
     // Delete.
     globalThis.fetch = world;
     r = await worker.fetch(req("/api/pod", { method: "DELETE" }), e);
-    assert.deepEqual(await r.json(), { state: "terminated", id: "p1" });
+    assert.deepEqual(await r.json(), { state: "terminated", provider: "runpod", id: "p1" });
     assert.equal(e.UPLOADS.objects.has("studio/pod.json"), false);
+  });
+
+  test("options name the providers with a key, the RunPod GPU list, the volume and the defaults", async () => {
+    let r = await worker.fetch(req("/api/pod/options"), env(podEnvVars));
+    let o = await r.json();
+    assert.deepEqual(o.providers, { runpod: true, vast: false });
+    assert.deepEqual(o.gpus, RUNPOD_GPUS);
+    assert.equal(o.gpus[0].measured, true);
+    assert.deepEqual(o.volume, { id: "bz0ofkfx45", dc: "EU-RO-1" });
+    assert.equal(o.defaults.gpu, "NVIDIA RTX PRO 6000 Blackwell Server Edition");
+    assert.equal(o.defaults.hours, 4); assert.equal(o.defaults.max_hours, 24); assert.equal(o.defaults.min_ram_gb, 150);
+    assert.equal(o.vast.r2_secrets, false);
+    r = await worker.fetch(req("/api/pod/options"), env({ ...podEnvVars, VAST_API_KEY: "vast_key", ...Object.fromEntries(VAST_R2_SECRETS.map((k) => [k, "x"])) }));
+    o = await r.json();
+    assert.deepEqual(o.providers, { runpod: true, vast: true }); assert.equal(o.vast.r2_secrets, true);
+  });
+
+  test("RunPod offers: the GPU list priced by RunPod's gpuTypes, with the stock at the volume's data centre", async () => {
+    const e = env(podEnvVars);
+    const world = fakeWorld({
+      rest: {
+        "/graphql": (c) => {
+          assert.match(c.body.query, /gpuTypes/); assert.match(c.body.query, /dataCenterId: "EU-RO-1"/);
+          return { data: { gpuTypes: [
+            { id: "NVIDIA RTX PRO 6000 Blackwell Server Edition", memoryInGb: 96, securePrice: 3.9, s: { uninterruptablePrice: 3.69, stockStatus: "High" }, v: { uninterruptablePrice: 3.69, stockStatus: "Low" } },
+            { id: "NVIDIA GeForce RTX 4090", memoryInGb: 24, securePrice: 0.69, s: { uninterruptablePrice: 0.59, stockStatus: "Medium" }, v: null },
+            { id: "NVIDIA A40", memoryInGb: 48, securePrice: 0.4, s: null, v: null },
+          ] } };
+        },
+      },
+    });
+    globalThis.fetch = world;
+    const r = await worker.fetch(req("/api/offers?provider=runpod"), e);
+    const { provider, offers } = await r.json();
+    assert.equal(provider, "runpod");
+    assert.equal(offers.length, RUNPOD_GPUS.length, "every catalog GPU is listed, priced or not");
+    const six = offers.find((o) => o.gpu === "NVIDIA RTX PRO 6000 Blackwell Server Edition");
+    assert.equal(six.price_per_hour, 3.69); assert.equal(six.stock, "High"); assert.equal(six.volume_stock, "Low"); assert.equal(six.volume_dc, "EU-RO-1"); assert.equal(six.measured, true); assert.equal(six.fits, true);
+    const k = offers.find((o) => o.gpu === "NVIDIA GeForce RTX 4090");
+    assert.equal(k.price_per_hour, 0.59); assert.equal(k.volume_stock, null);
+    const h = offers.find((o) => o.gpu === "NVIDIA H200");
+    assert.equal(h.price_per_hour, null); assert.equal(h.stock, null); assert.equal(h.vram_gb, 141);
+    assert.equal(offers.some((o) => o.gpu === "NVIDIA A40"), false, "a GPU not in the list is not offered");
+    // An unknown provider is a 400; a GraphQL error is a 502 with its message.
+    assert.equal((await worker.fetch(req("/api/offers?provider=aws"), e)).status, 400);
+    globalThis.fetch = fakeWorld({ rest: { "/graphql": { errors: [{ message: "Unauthorized" }] } } });
+    const bad = await worker.fetch(req("/api/offers?provider=runpod"), e);
+    assert.equal(bad.status, 502); assert.match((await bad.json()).error, /Unauthorized/);
+  });
+
+  test("a RunPod pod on a chosen GPU without the volume: no mount, no data centre; an unknown GPU is a 400", async () => {
+    const e = env(podEnvVars);
+    const world = fakeWorld({ rest: { "/pods": (c) => { assert.equal(c.method, "POST"); return { id: "p2", status: "PROVISIONING", cost: 0.59 }; } } });
+    globalThis.fetch = world;
+    let r = await worker.fetch(req("/api/pod", { method: "POST", body: { provider: "runpod", gpu: "NVIDIA GeForce RTX 4090", volume: false, hours: 1, label: "kitchen 4090" } }), e);
+    const created = await r.json();
+    assert.equal(r.status, 201, JSON.stringify(created));
+    assert.equal(created.provider, "runpod"); assert.equal(created.gpu, "NVIDIA GeForce RTX 4090"); assert.equal(created.volume, false); assert.equal(created.dc, null); assert.equal(created.url_known, true);
+    const create = world.calls.find((c) => c.path === "/pods" && c.method === "POST");
+    assert.equal(create.body.gpu.id, "NVIDIA GeForce RTX 4090");
+    assert.equal(create.body.mounts, undefined); assert.equal(create.body.dataCenterIds, undefined);
+    assert.equal(create.body.env.STUDIO_PROVIDER, "runpod"); assert.equal(create.body.env.STUDIO_TUNNEL, undefined);
+    assert.equal(create.body.env.FV_R2_ACCESS_KEY_ID, "{{ RUNPOD_SECRET_fv_r2_access_key_id }}");
+    const rec = JSON.parse(new TextDecoder().decode(e.UPLOADS.objects.get("studio/pod.json").body));
+    assert.equal(rec.provider, "runpod"); assert.equal(rec.volume, false); assert.equal(rec.label, "kitchen 4090"); assert.equal(rec.url, "https://p2-8000.proxy.runpod.net");
+    // With the volume (the default) the body is as before.
+    const withVol = podCreateBody(e, { image: "img", gpu: "G", dc: "EU-RO-1", volume: "vol1", disk: 300, hours: 4, minCuda: "13.0", minRamGb: 150 }, "t", "n");
+    assert.deepEqual(withVol.dataCenterIds, ["EU-RO-1"]);
+    await e.UPLOADS.delete("studio/pod.json");
+    r = await worker.fetch(req("/api/pod", { method: "POST", body: { gpu: "NVIDIA Tesla V100" } }), e);
+    assert.equal(r.status, 400); assert.match((await r.json()).error, /gpu must be one of/);
+    r = await worker.fetch(req("/api/pod", { method: "POST", body: { provider: "lambda" } }), e);
+    assert.equal(r.status, 400);
+  });
+
+  test("a Vast pod: offers, create, the tunnel announced with the pod token, jobs through it, destroy", async () => {
+    const r2 = Object.fromEntries(VAST_R2_SECRETS.map((k) => [k, `${k.toLowerCase()}-value`]));
+    const noVast = env(podEnvVars);
+    globalThis.fetch = fakeWorld();
+    let r = await worker.fetch(req("/api/pod", { method: "POST", body: { provider: "vast", offer_id: "77" } }), noVast);
+    assert.equal(r.status, 503); assert.match((await r.json()).error, /VAST_API_KEY/);
+    r = await worker.fetch(req("/api/offers?provider=vast"), noVast);
+    assert.equal(r.status, 503);
+    const noKeys = env({ ...podEnvVars, VAST_API_KEY: "vast_key" });
+    r = await worker.fetch(req("/api/pod", { method: "POST", body: { provider: "vast", offer_id: "77" } }), noKeys);
+    assert.equal(r.status, 503); assert.match((await r.json()).error, /FV_R2_ACCESS_KEY_ID/);
+
+    const e = env({ ...podEnvVars, VAST_API_KEY: "vast_key", PUBLIC_URL: "https://studio.example.test/", ...r2 });
+    let instance = { id: 9001, actual_status: "loading", gpu_name: "RTX 5090", dph_total: 0.55, geolocation: "Norway" };
+    const world = fakeWorld({
+      vast: {
+        "/bundles/": (c) => {
+          assert.equal(c.query.num_gpus.eq, 1); assert.equal(c.query.cuda_max_good.gte, 13); assert.equal(c.query.cpu_ram.gte, 150000); assert.equal(c.query.disk_space.gte, 300);
+          return { offers: [{ ask_contract_id: 77, gpu_name: "RTX 5090", gpu_ram: 32768, dph_total: 0.55, geolocation: "Norway", reliability2: 0.995, cuda_max_good: 13.0, cpu_ram: 196608, cpu_cores_effective: 24, inet_down: 1800 }] };
+        },
+        "/asks/77/": (c) => {
+          assert.equal(c.method, "PUT");
+          assert.deepEqual(c.body.args, ["serve"]); assert.equal(c.body.runtype, "args"); assert.equal(c.body.image, "ghcr.io/x/studio:sha-1"); assert.equal(c.body.disk, 300);
+          assert.equal(c.body.env.STUDIO_TUNNEL, "cloudflared"); assert.equal(c.body.env.STUDIO_API, "https://studio.example.test"); assert.equal(c.body.env.STUDIO_PROVIDER, "vast");
+          assert.equal(c.body.env.FV_R2_ACCESS_KEY_ID, "fv_r2_access_key_id-value"); assert.equal(c.body.env.RUNPOD_API_KEY, undefined);
+          assert.equal(c.body.env.FV_CF_STREAM_API_TOKEN, "cf-tok");
+          return { success: true, new_contract: 9001 };
+        },
+        "/instances/9001/": (c) => c.method === "DELETE" ? { success: true } : { instances: instance },
+      },
+      pod: { "/health": { ok: true, busy: false, queued: 0, jobs_done: 1 }, "/jobs": { id: "v1", status: "IN_QUEUE" } },
+    });
+    globalThis.fetch = world;
+    r = await worker.fetch(req("/api/offers?provider=vast"), e);
+    const { offers } = await r.json();
+    assert.equal(offers.length, 1); assert.equal(offers[0].offer_id, "77"); assert.equal(offers[0].vram_gb, 32); assert.equal(offers[0].price_per_hour, 0.55); assert.equal(offers[0].where, "Norway");
+    r = await worker.fetch(req("/api/pod", { method: "POST", body: { provider: "vast", offer_id: 77, gpu: "RTX 5090", price_per_hour: 0.55, hours: 3 } }), e);
+    const created = await r.json();
+    assert.equal(r.status, 201, JSON.stringify(created));
+    assert.equal(created.provider, "vast"); assert.equal(created.id, "9001"); assert.equal(created.state, "starting"); assert.equal(created.url_known, false); assert.equal(created.cost, 0.55);
+    const rec = JSON.parse(new TextDecoder().decode(e.UPLOADS.objects.get("studio/pod.json").body));
+    assert.equal(rec.url, null); assert.equal(rec.provider, "vast"); assert.equal(rec.token.length, 32);
+    // Starting: not ready, no health asked; jobs are 409 until the tunnel is known.
+    r = await worker.fetch(req("/api/pod"), e);
+    let st = await r.json();
+    assert.equal(st.state, "starting"); assert.equal(st.provider, "vast"); assert.equal(st.ready, undefined); assert.equal(st.url_known, false);
+    instance = { ...instance, actual_status: "running" };
+    r = await worker.fetch(req("/api/pod"), e);
+    st = await r.json();
+    assert.equal(st.state, "running"); assert.equal(st.ready, false); assert.match(st.health_error, /tunnel/);
+    r = await worker.fetch(req("/api/jobs", { method: "POST", body: { backend: "pod", engine: "h3", model: catalog.models[0].id, prompt: "a fox" } }), e);
+    assert.equal(r.status, 409);
+    // The announce: the pod's token, an https trycloudflare name.
+    r = await worker.fetch(req("/api/pod/announce", { method: "POST", body: { url: "https://quiet-fox.trycloudflare.com" }, auth: false, origin: null, headers: { Authorization: "Bearer wrong" } }), e);
+    assert.equal(r.status, 401);
+    r = await worker.fetch(req("/api/pod/announce", { method: "POST", body: { url: "http://1.2.3.4:8000" }, auth: false, origin: null, headers: { Authorization: `Bearer ${rec.token}` } }), e);
+    assert.equal(r.status, 400);
+    r = await worker.fetch(req("/api/pod/announce", { method: "POST", body: { url: "https://quiet-fox.trycloudflare.com/", gpu: "NVIDIA GeForce RTX 5090" }, auth: false, origin: null, headers: { Authorization: `Bearer ${rec.token}` } }), e);
+    assert.equal(r.status, 200, await r.text());
+    r = await worker.fetch(req("/api/pod"), e);
+    st = await r.json();
+    assert.equal(st.ready, true); assert.equal(st.health.jobs_done, 1); assert.equal(st.gpu, "RTX 5090", "the provider's name wins"); assert.equal(st.where, "Norway");
+    assert.equal(world.calls.find((c) => c.path === "/health").host, "quiet-fox.trycloudflare.com");
+    r = await worker.fetch(req("/api/jobs", { method: "POST", body: { backend: "pod", engine: "h3", model: catalog.models[0].id, prompt: "a fox" } }), e);
+    assert.deepEqual(await r.json(), { id: "pod_v1", status: "IN_QUEUE", backend: "pod" });
+    assert.equal(world.calls.at(-1).host, "quiet-fox.trycloudflare.com"); assert.equal(world.calls.at(-1).auth, `Bearer ${rec.token}`);
+    // Destroy goes to Vast.
+    r = await worker.fetch(req("/api/pod", { method: "DELETE" }), e);
+    assert.deepEqual(await r.json(), { state: "terminated", provider: "vast", id: "9001" });
+    assert.equal(world.calls.at(-1).method, "DELETE"); assert.equal(world.calls.at(-1).host, "console.vast.ai");
+    // No pod: an announce is 401 too (nothing to match the token against).
+    r = await worker.fetch(req("/api/pod/announce", { method: "POST", body: { url: "https://x.trycloudflare.com" }, auth: false, origin: null, headers: { Authorization: `Bearer ${rec.token}` } }), e);
+    assert.equal(r.status, 401);
+  });
+
+  test("the Vast offer query carries the floors; podEnv for Vast holds the Worker's R2 keys and the tunnel", () => {
+    const q = vastQuery({ minRamGb: 150, diskGb: 300 });
+    assert.deepEqual(q.compute_cap, { gte: 800 }); assert.deepEqual(q.cuda_max_good, { gte: 13 }); assert.equal(q.type, "on-demand"); assert.deepEqual(q.order, [["dph_total", "asc"]]);
+    const r2 = Object.fromEntries(VAST_R2_SECRETS.map((k) => [k, `v-${k}`]));
+    const e = podEnv(env({ ...r2 }), { image: "i", hours: 2 }, "t", { provider: "vast", api: "https://studio.example.test" });
+    for (const k of VAST_R2_SECRETS) assert.equal(e[k], `v-${k}`);
+    assert.equal(e.RUNPOD_API_KEY, undefined); assert.equal(e.STUDIO_TUNNEL, "cloudflared"); assert.equal(e.STUDIO_API, "https://studio.example.test"); assert.equal(e.STUDIO_PROVIDER, "vast");
+    assert.equal(e.STUDIO_SERVE_TOKEN, "t"); assert.equal(e.STUDIO_POD_HOURS, "2");
   });
 
   test("pod jobs go to the pod with its token; ids are pod_…; status and cancel follow", async () => {

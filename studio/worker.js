@@ -12,6 +12,8 @@
 //   POST /api/pod               create the pod: {provider: runpod | vast, gpu | offer_id, hours?, volume?} (the worker image in `serve` mode)
 //   DELETE /api/pod             terminate it
 //   GET  /api/pod/options       the providers with a key, the RunPod GPU list, the volume, the defaults
+//   POST /api/pod/warm          {model}: fetch, stage and (fastvideo-rs) load a model on the pod's thread; answers its warm-up state
+//   GET  /api/pod/warm/<model>  the warm-up: {state: loading | ready | failed | none, phase?: downloading | staging | loading, download?}
 //   GET  /api/offers?provider=  the GPUs on offer with prices (RunPod GraphQL gpuTypes; Vast bundles)
 //   POST /api/pod/announce      a Vast box's tunnel URL ({url}; bearer = the pod's own token, not the studio's)
 //   POST /api/streams           open a live stream on the pod ({model, prompt, max_seconds?, …}) → the stream object (playback.whep_url)
@@ -83,6 +85,9 @@ async function handleApi(request, env, url) {
     return methodNotAllowed("GET, POST, DELETE");
   }
   if (path === "/api/pod/options") return method === "GET" ? podOptions(env) : methodNotAllowed("GET");
+  if (path === "/api/pod/warm") return method === "POST" ? podWarmStart(request, env) : methodNotAllowed("POST");
+  const warm = path.match(/^\/api\/pod\/warm\/([A-Za-z0-9_.-]+)$/);
+  if (warm) return method === "GET" ? podWarmStatus(warm[1], env) : methodNotAllowed("GET");
   if (path === "/api/offers") return method === "GET" ? offers(env, url) : methodNotAllowed("GET");
   const job = path.match(/^\/api\/jobs\/([A-Za-z0-9_-]+)(\/cancel)?$/);
   if (job && !job[2]) return method === "GET" ? jobStatus(job[1], env) : methodNotAllowed("GET");
@@ -277,10 +282,66 @@ async function podWarm(env, rec, model, { pollMs = 4000, maxMs = 540_000 } = {})
     await sleep(pollMs);
     s = await pod(env, rec, `/warm/${encodeURIComponent(model)}`, { timeoutMs: 30_000 });
   }
-  if (s.state === "failed") {
-    const why = podWhy(s);
-    throw new HttpError(503, `${errText(s.error) || "the model failed to load"}${why ? ` (${why})` : ""}`.slice(0, 600));
+  if (s.state === "failed") throw warmFailure(s);
+}
+
+function warmFailure(s) {
+  const why = podWhy(s);
+  return new HttpError(503, `${errText(s.error) || "the model failed to load"}${why ? ` (${why})` : ""}`.slice(0, 600));
+}
+
+// What a warm-up is doing, for an error or a button: "downloading weights (12.3 of 130 GB, 0.8 GB/s)".
+export function warmPhaseText(s) {
+  const d = s?.download;
+  if (s?.phase === "downloading" && d) {
+    const gb = (b) => `${(b / 1e9).toFixed(d.bytes >= 1e11 ? 0 : 1)} GB`;
+    const rate = d.rate_bps ? `, ${(d.rate_bps / 1e9).toFixed(2)} GB/s` : "";
+    const eta = d.eta_s != null && d.eta_s > 0 ? `, about ${Math.max(1, Math.round(d.eta_s / 60))} min left` : "";
+    return `downloading weights (${d.tree ? `${d.tree}: ` : ""}${gb(d.bytes_done || 0)} of ${gb(d.bytes || 0)}${rate}${eta})`;
   }
+  if (s?.phase === "downloading") return "downloading weights";
+  if (s?.phase === "staging") return `staging weights${s.progress?.detail ? ` (${String(s.progress.detail).slice(0, 80)})` : ""}`;
+  return `loading the model${s?.progress?.detail ? ` (${String(s.progress.detail).slice(0, 80)})` : ""}`;
+}
+
+// Every model the pod can warm: a fastvideo-rs one is staged and its fv-serve started; an h3 /
+// fastwan one has its weights fetched and staged (its engine starts with the first job).
+function warmable(id) {
+  return catalog.models.find((m) => m.id === id && ["fastvideo", "h3", "fastwan"].includes(m.engine) && !m.hidden);
+}
+
+// The page's warm-up: `POST /api/pod/warm {model}` starts it and answers its state at once (202
+// while loading); `GET /api/pod/warm/<model>` polls it. A pod shows `phase: downloading | staging |
+// loading` and the R2 fetch's `download` progress, so "downloading weights" is a state the page
+// shows and waits out before anything says "starting". An older pod image (no /warm) answers
+// `ready {legacy: true}`: the open call then loads the model itself.
+async function podWarmStart(request, env) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
+  if (!warmable(body.model)) throw new HttpError(400, `unknown or unwarmable model ${JSON.stringify(body.model)}`);
+  const rec = await podRequired(env);
+  let s;
+  try { s = await pod(env, rec, "/warm", { method: "POST", body: { model: body.model }, timeoutMs: 30_000 }); }
+  catch (e) { if (e instanceof HttpError && e.status === 404) return json({ model: body.model, state: "ready", legacy: true }); throw e; }
+  return json(s, s.state === "loading" ? 202 : 200);
+}
+
+async function podWarmStatus(model, env) {
+  const rec = await podRequired(env);
+  try { return json(await pod(env, rec, `/warm/${encodeURIComponent(model)}`, { timeoutMs: 30_000 })); }
+  catch (e) { if (e instanceof HttpError && e.status === 404) return json({ model, state: "none" }); throw e; }
+}
+
+// A story must not be opened on a model whose weights are still downloading or loading: the page
+// would wait on nothing it can see (and RunPod's proxy cuts the request at 120 s). One look at the
+// warm-up: ready (or an older image) goes on; loading is a 503 that names the phase, so the client
+// starts or follows the warm-up (POST /api/pod/warm) and comes back; failed carries the cause.
+async function podWarmCheck(env, rec, model) {
+  let s;
+  try { s = await pod(env, rec, "/warm", { method: "POST", body: { model }, timeoutMs: 30_000 }); }
+  catch (e) { if (e instanceof HttpError && e.status === 404) return; throw e; }
+  if (s.state === "failed") throw warmFailure(s);
+  if (s.state === "loading") throw new HttpError(503, `${model} is not ready yet: ${warmPhaseText(s)}; follow its warm-up (GET /api/pod/warm/${encodeURIComponent(model)}) and start the story when it is ready`);
 }
 
 async function podRecord(env) {
@@ -612,8 +673,9 @@ async function storyOpen(request, env) {
   if (!model) throw new HttpError(400, `generation.model ${JSON.stringify(body.generation?.model)}: an h3-engine model that does text to video and first-frame to video, or a fastvideo-rs model that does text to video`);
   if (body.title != null && (typeof body.title !== "string" || body.title.length > 200)) throw new HttpError(400, "title must be a string of at most 200 characters");
   const rec = await podRequired(env);
-  // The story's thread loads the model itself (no request waits on it), but a cold fastvideo-rs model is staged first like a segment session.
-  if (model.engine === "fastvideo") await podWarm(env, rec, model.id, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
+  // The weights must be on the pod (and a fastvideo-rs model's fv-serve up) before the story starts: a
+  // cold model is a 503 that names what the pod is doing, never a story that sits idle while it downloads.
+  await podWarmCheck(env, rec, model.id);
   return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
 }
 

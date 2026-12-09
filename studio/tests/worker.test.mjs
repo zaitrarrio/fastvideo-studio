@@ -2,7 +2,7 @@
 // RunPod is a fake fetch; R2 is an in-memory stub.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import worker, { normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl, VAST_R2_SECRETS } from "../worker.js";
+import worker, { normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl, VAST_R2_SECRETS, warmPhaseText } from "../worker.js";
 import { RUNPOD_GPUS, vastQuery } from "../providers.js";
 import catalog from "../../catalog/catalog.json" with { type: "json" };
 
@@ -630,6 +630,67 @@ describe("live streams on the pod", () => {
     assert.equal(order[0], `POST /warm`);
     assert.equal(order[order.length - 1], "POST /streams");
     assert.ok(order.filter((o) => o.startsWith("GET /warm/")).length >= 2, order.join(" | "));
+  });
+
+  test("the page's warm-up: POST /api/pod/warm starts it, GET /api/pod/warm/<model> follows its phase and download", async () => {
+    const e = env(podEnvVars);
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const dl = { tree: "h3-base", files: 12, files_done: 3, bytes: 130e9, bytes_done: 12.3e9, rate_bps: 0.81e9, eta_s: 145, done: false };
+    let polls = 0;
+    const world = fakeWorld({
+      pod: {
+        "/warm/": () => (++polls < 2 ? { model: "h3-plug4", state: "loading", phase: "downloading", download: dl } : { model: "h3-plug4", state: "ready", load_s: 0, weights_only: true }),
+        "/warm": (c) => { assert.equal(c.body.model, "h3-plug4"); return new Response(JSON.stringify({ model: "h3-plug4", state: "loading", started_at: 1 }), { status: 202, headers: { "Content-Type": "application/json" } }); },
+      },
+    });
+    globalThis.fetch = world;
+    let r = await worker.fetch(req("/api/pod/warm", { method: "POST", body: { model: "h3-plug4" } }), e);
+    assert.equal(r.status, 202);
+    assert.equal((await r.json()).state, "loading");
+    r = await worker.fetch(req("/api/pod/warm/h3-plug4"), e);
+    assert.equal(r.status, 200);
+    let v = await r.json();
+    assert.equal(v.phase, "downloading");
+    assert.equal(v.download.bytes_done, 12.3e9);
+    assert.equal(warmPhaseText(v), "downloading weights (h3-base: 12 GB of 130 GB, 0.81 GB/s, about 2 min left)");
+    v = await (await worker.fetch(req("/api/pod/warm/h3-plug4"), e)).json();
+    assert.equal(v.state, "ready");
+    assert.equal(v.weights_only, true);
+    // Unknown or hidden models never reach the pod; a pod that forgot the warm-up says so.
+    assert.equal((await worker.fetch(req("/api/pod/warm", { method: "POST", body: { model: "nope" } }), e)).status, 400);
+    globalThis.fetch = fakeWorld({ pod: { "/warm/nope": () => new Response(JSON.stringify({ error: "no warm-up for this model" }), { status: 404 }) } });
+    assert.deepEqual(await (await worker.fetch(req("/api/pod/warm/nope"), e)).json(), { model: "nope", state: "none" });
+    globalThis.fetch = world;
+    assert.equal((await worker.fetch(req("/api/pod/warm/h3-plug4", { method: "POST", body: {} }), e)).status, 405);
+    assert.ok(world.calls.every((c) => c.auth === "Bearer podtok"));
+    // An older pod image (no /warm) is ready as far as the page is concerned: the open call loads the model itself.
+    globalThis.fetch = fakeWorld({ pod: {} });
+    v = await (await worker.fetch(req("/api/pod/warm", { method: "POST", body: { model: fvModel } }), e)).json();
+    assert.deepEqual(v, { model: fvModel, state: "ready", legacy: true });
+  });
+
+  test("a story is not opened on a model still downloading or loading: a 503 that names the phase, and no /story call", async () => {
+    const e = env(podEnvVars);
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const open = { world: { premise: "A lighthouse keeper on a stormy island." }, generation: { model: "h3-plug4" } };
+    let warm = { model: "h3-plug4", state: "loading", phase: "downloading", download: { tree: "h3-base", bytes: 130e9, bytes_done: 65e9, rate_bps: 1e9, eta_s: 65, done: false } };
+    const world = fakeWorld({ pod: { "/warm": () => warm, "/story": () => new Response(JSON.stringify({ id: "story_x", state: "running" }), { status: 201, headers: { "Content-Type": "application/json" } }) } });
+    globalThis.fetch = world;
+    let r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 503);
+    assert.match((await r.json()).error, /^h3-plug4 is not ready yet: downloading weights \(h3-base: 65 GB of 130 GB, 1.00 GB\/s, about 1 min left\); follow its warm-up/);
+    warm = { model: "h3-plug4", state: "loading", phase: "staging", progress: { stage: "staging", detail: "h3-base 3/12" } };
+    assert.match((await (await worker.fetch(req("/api/story", { method: "POST", body: open }), e)).json()).error, /staging weights \(h3-base 3\/12\)/);
+    warm = { model: "h3-plug4", state: "failed", error: "fetch h3-base: short read", log_tail: ["2026 ERROR studio_worker: fetch h3-base: short read: 3 of 99 bytes"] };
+    r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 503);
+    assert.match((await r.json()).error, /short read: 3 of 99 bytes\)$/);
+    assert.ok(!world.calls.some((c) => c.path === "/story"), "no story while the weights are not there");
+    // Ready: the story opens, with one look at the warm-up first.
+    warm = { model: "h3-plug4", state: "ready", weights_only: true };
+    r = await worker.fetch(req("/api/story", { method: "POST", body: open }), e);
+    assert.equal(r.status, 201);
+    assert.deepEqual(world.calls.filter((c) => c.path === "/story" || c.path === "/warm").slice(-2).map((c) => `${c.method} ${c.path}`), ["POST /warm", "POST /story"]);
   });
 
   test("a model that fails to load is reported by its warm-up, with the log line that names the cause", async () => {

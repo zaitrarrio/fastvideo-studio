@@ -27,6 +27,10 @@ sha1 = "0.10"
 sha2 = "0.10"
 thiserror = "2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# Model trees missing from the volume are fetched from R2 through weights-rs (ranged, resumable,
+# parallel, SHA-256 from the manifest, straggler watchdog), the downloader every repo uses when
+# no volume is mounted.
+weights = { git = "https://github.com/zaitrarrio/weights-rs", rev = "8084e3a8a9f64661eee791c5c486ec74780539a6" }
 # The pod mode's HTTP server (`studio-worker serve`, docs/pod-mode.md), blocking like the rest.
 tiny_http = "0.12"
 

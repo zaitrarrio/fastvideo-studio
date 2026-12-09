@@ -48,6 +48,13 @@ POST   /story/{id}/ack             {watched: N}   segments the page has played
 DELETE /story/{id}                 stop; the stream and its segments are dropped
 ```
 
+The weights come first. On the Worker, `POST /api/story` looks at the model's warm-up
+(`POST /warm` on the pod) and answers 503 naming the phase while the weights are still
+downloading, staging or loading, so a story is never opened on a cold model to sit idle through a
+130 GB fetch; the page starts the warm-up itself (`POST /api/pod/warm`, polled through
+`GET /api/pod/warm/<model>`) and shows "Downloading weights for h3-base: 40 GB of 130 GB, …" until
+it is ready, and only then "Starting…" (`docs/pod-mode.md` "Downloading weights is a state").
+
 ```json
 {
   "title": "Harbor Lights",

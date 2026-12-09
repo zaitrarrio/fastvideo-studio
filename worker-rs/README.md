@@ -82,7 +82,7 @@ synthetic, image, URL TTL, ESRGAN / TAEH3 weights, `STUDIO_R2_LOCAL_DIR`,
 | `src/worker.rs` | `fvstudio/worker.py` | `Config`, `Worker::{handle, generate, info, warm, r2check, check, expand_prompt}`, `_finish`, `_redact_input` |
 | `src/catalog.rs` | `fvstudio/catalog.py` | `Catalog::validate` and the same messages; `Job`, `Knob::coerce`, `FrameGrid`, `Media`; base64 |
 | `src/flags.rs` | `fvstudio/flags.py` | `parse_flags` / `emit` / `knob_overlay`, the h3 / fastwan argv builders, `fastvideo_body`, `command_line` (`shlex.join`) |
-| `src/weights.rs` | `fvstudio/weights.py` | `Roots`, `TreeEntry`, `WeightsResolver` (volume link → R2 manifest fetch → `stage TREE[:SUB,…]` with 8 parallel `cp --update=none`, size-verified, add-only) |
+| `src/weights.rs` | `fvstudio/weights.py` | `Roots`, `TreeEntry`, `WeightsResolver` (volume link → R2 manifest fetch through the weights-rs crate: ranged, resumable, SHA-256-verified, 32 workers, progress in `Download` for `/health` and `/warm` → `stage TREE[:SUB,…]` with 8 parallel `cp --update=none`, size-verified, add-only) |
 | `src/sidecar.rs` | `fvstudio/sidecar.py` | `Sidecar` (process group, log ring, probes), `SidecarManager::{ensure, make_room, stop_all, resident}` |
 | `src/engines/{common,h3,fastwan,fastvideo}.rs` | `fvstudio/engines/*.py` | the serve job loop (`/api/generate`, `/api/jobs/<id>`, `/frames`, `/audio`, `/hd`), the CLI runner (`step i/n`, `block b:` lines), the three drivers |
 | `src/frames.rs`, `src/mux.rs`, `src/media.rs` | `frames.py`, `mux.py`, `media.py` | frame stream → raw RGB → y4m through ffmpeg; mux / thumbnail / probe / to_y4m / to_wav; job media → files |

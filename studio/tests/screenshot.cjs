@@ -96,6 +96,7 @@ function streamView(st, origin) {
 // ---- the mock story stream (the pod's /story, as the Worker proxies it) ----------------
 // A segment is planned every 1.2 s and ready 1.5 s later; a direction lands in the next planned one.
 const stories = new Map();
+const mockBibleCalls = [];
 function storyView(st, now) {
   const t = now - st.t0, n = Math.min(Math.floor(t / 1200) + 1, st.max);
   const segments = [];
@@ -179,6 +180,18 @@ function startServer(media) {
       const sg = url.pathname.match(/^\/api\/segments\/(mockseg_\d+)$/);
       if (sg && mockSegs.has(sg[1])) { const m = mockSegs.get(sg[1]), done = Date.now() - m.t0 > 800; return send(res, 200, done ? { id: sg[1], status: "succeeded", video_url: origin + "/mock/video.mp4", duration_sec: 5.2 } : { id: sg[1], status: "running" }); }
       if (url.pathname.startsWith("/api/segments/streams/")) return send(res, 200, { stream_id: "x", state: "closed" });
+      if (url.pathname === "/api/story/writers") return send(res, 200, process.env.MOCK_NO_WRITER ? { available: false, why: "no writer has a key (ANTHROPIC_API_KEY, OPENAI_API_KEY or GROQ_API_KEY)" } : { available: true, provider: "anthropic", model: "claude-opus-5-5", why: "auto → anthropic" });
+      if (url.pathname === "/api/story/bible" && req.method === "POST") {
+        const b = JSON.parse(body.toString() || "{}");
+        if (!b.premise) return send(res, 400, { error: "premise is required" });
+        mockBibleCalls.push(b);
+        return send(res, 200, { provider: "anthropic", model: "claude-opus-5-5", bible: {
+          title: "Harbor Lights", logline: "One night to get her brother out of a port that wants him dead.", synopsis: "Mara, a smuggler, has until dawn.\n\nThe port is closing.", style: "35mm film, anamorphic, sodium-vapour light, heavy rain",
+          cast: [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman in her thirties, cropped silver hair, oil-stained green flight jacket", notes: "The smuggler." }, { id: "tom", kind: "character", name: "Tom", descriptor: "a gaunt young man, shaved head, a grey blanket over his shoulders", notes: "Her brother." }],
+          locations: [{ id: "harbor", kind: "location", name: "the harbor", descriptor: "a rain-slick stone harbor at night, fishing boats knocking together", notes: "" }],
+          props: [{ id: "ledger", kind: "prop", name: "the ledger", descriptor: "a water-stained red ledger, its spine taped", notes: "What the port wants back." }],
+        } });
+      }
       if (url.pathname.startsWith("/api/story")) return storyRoute(req, res, url, body, origin, send);
       if (url.pathname === "/api/uploads") return send(res, 201, { r2: `uploads/2026-11/mock-${decodeURIComponent(req.headers["x-file-name"] || "file")}`, bytes: body.length, mime: req.headers["content-type"] });
       if (url.pathname === "/api/info") return send(res, 200, { gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition", driver: "580.65.06", image: "sha-mock", catalog_version: catalog.version, versions: { h3: "0.9.0", fastwan: "0.8.1", "fv-serve": "1.4.0" }, sidecars: ["h3 fasth3-v2 (ready)"], staged: ["h3-8step-mxfp8", "h3-8step"], volume: ["h3-base", "h3-ref2va", "h3-8step", "ltx25"] });
@@ -329,11 +342,45 @@ async function storyFlow(browser, base) {
   console.log(`  resume list: ${opts[1].slice(0, 60)}`);
   const e1 = await page.$eval("#story-err", (e) => e.textContent);
   if (!/premise/i.test(e1)) throw new Error(`no premise error: ${e1}`);
+  // The writers' room: the button waits for a premise, then develops it into cards the page edits.
+  if (!(await page.$eval("#story-develop", (b) => b.disabled))) throw new Error("develop enabled without a premise");
   await page.fill("#story-premise", "Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port.");
-  await page.fill("#story-style", "35mm film, sodium-vapour light");
-  await page.fill("#story-cast", "mara | character | Mara | a wiry woman, silver hair\nharbor | location | the harbor | a rain-slick stone harbor");
+  await page.fill("#story-genre", "noir");
+  await page.waitForFunction(() => !document.getElementById("story-develop").disabled, null, { timeout: 5000 });
+  await page.click("#story-develop");
+  await page.waitForFunction(() => document.querySelectorAll("#story-bible .ecard").length === 4, null, { timeout: 5000 });
+  const dev = await page.evaluate(() => ({ title: document.getElementById("story-title").value, style: document.getElementById("story-style").value, logline: document.getElementById("story-logline").textContent, hint: document.getElementById("story-writers-hint").textContent, cast: document.querySelectorAll("#story-cards-character .ecard").length, loc: document.querySelectorAll("#story-cards-location .ecard").length, props: document.querySelectorAll("#story-cards-prop .ecard").length }));
+  if (dev.title !== "Harbor Lights" || !/35mm/.test(dev.style) || !/One night/.test(dev.logline) || dev.cast !== 2 || dev.loc !== 1 || dev.props !== 1) throw new Error(`development did not fill the form: ${JSON.stringify(dev)}`);
+  if (!/Developed by claude-opus-5-5: 2 in the cast, 1 location, 1 prop/.test(dev.hint)) throw new Error(`hint: ${dev.hint}`);
+  if (mockBibleCalls.length !== 1 || mockBibleCalls[0].genre !== "noir") throw new Error(`bible request: ${JSON.stringify(mockBibleCalls)}`);
+  console.log(`  developed: "${dev.title}", ${dev.cast} cast, ${dev.loc} location, ${dev.props} prop; ${dev.hint.slice(0, 70)}`);
+  // A card edited by hand: Tom's descriptor changes; one removed; one added from text.
+  await page.fill('#story-cards-character .ecard:nth-child(2) [data-field="descriptor"]', "a gaunt young man, shaved head, a torn yellow raincoat");
+  await page.click('#story-cards-prop .ecard button');
+  await page.click("#story-bible details summary");
+  await page.fill("#story-cast", "gull | character | the gull | a one-legged herring gull");
+  await page.click("#story-cast-import");
+  await page.waitForFunction(() => document.querySelectorAll("#story-bible .ecard").length === 4, null, { timeout: 5000 });
+  await page.click('#story-bible [data-add="prop"]');
+  await page.fill('#story-cards-prop .ecard [data-field="name"]', "The Knife");
+  await page.fill('#story-cards-prop .ecard [data-field="descriptor"]', "a short fish knife with a cracked bone handle");
+  await page.$eval('#story-cards-prop .ecard [data-field="name"]', (i) => i.blur());
+  const knifeId = await page.$eval('#story-cards-prop .ecard [data-field="id"]', (i) => i.value);
+  if (knifeId !== "the-knife") throw new Error(`id from the name: ${knifeId}`);
+  // The cards survive a reload (localStorage), then the story starts with them as the engine's entities.
+  await page.reload();
+  await page.waitForSelector("#story:not([hidden])");
+  await page.waitForFunction(() => document.querySelectorAll("#story-bible .ecard").length === 5, null, { timeout: 5000 });
+  console.log("  cards edited, removed, added by hand and from text; 5 after a reload");
+  await page.locator("#story-bible").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(DOCS, "screenshot-bible.png") });
   await page.click("#story-start");
   await page.waitForSelector("#story-live:not([hidden])", { timeout: 5000 });
+  const sent = stories.get("story_mock1")?.body;
+  const ids = (sent?.world?.entities || []).map((e) => `${e.kind}:${e.id}`).join(",");
+  if (ids !== "character:mara,character:tom,location:harbor,character:gull,prop:the-knife" || !/yellow raincoat/.test(sent.world.entities[1].descriptor) || sent.title !== "Harbor Lights") throw new Error(`the pod got: ${JSON.stringify(sent?.world)} ${sent?.title}`);
+  if ("notes" in (sent.world.entities[0] || {})) throw new Error("notes reached the engine");
+  console.log(`  the pod got the cards as entities: ${ids}`);
   await page.waitForFunction(() => document.querySelectorAll("#story-list .item").length >= 2, null, { timeout: 15000 });
   await page.waitForFunction(() => { const a = document.querySelector("#story-player .cp-a"); return a && a.src && a.readyState >= 2; }, null, { timeout: 15000 });
   // The player: the clips as one video; rewind to any made so far; Live jumps to the newest.

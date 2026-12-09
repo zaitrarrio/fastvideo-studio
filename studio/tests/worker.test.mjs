@@ -773,6 +773,40 @@ describe("segments on the pod", () => {
     assert.ok(!world.calls.some((c) => /\/warm/.test(c.url || c.path || "")), "an h3 segment is a job: nothing to warm");
   });
 
+  test("the writers' room: who writes, and a bible from a premise on the Worker's own keys, no pod", async () => {
+    const e = env(podEnvVars);
+    // No key: the page learns it, a request is refused with 503.
+    let r = await worker.fetch(req("/api/story/writers"), e);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { available: false, why: "no writer has a key (ANTHROPIC_API_KEY, OPENAI_API_KEY or GROQ_API_KEY)" });
+    assert.equal((await worker.fetch(req("/api/story/bible", { method: "POST", body: { premise: "Noir." } }), e)).status, 503);
+    const ek = env({ ...podEnvVars, OPENAI_API_KEY: "sk-o" });
+    assert.deepEqual(await (await worker.fetch(req("/api/story/writers"), ek)).json(), { available: true, provider: "openai", model: "gpt-6.2-sol", why: "auto → openai" });
+    // Bad requests never reach the model.
+    const seen = [];
+    globalThis.fetch = async (url, init) => {
+      seen.push(String(url));
+      const dev = { title: "Harbor Lights", logline: "L", synopsis: "S", style: "35mm", cast: [{ id: "mara", name: "Mara", descriptor: "a wiry woman", notes: "" }], locations: [], props: [] };
+      return new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(dev) } }], usage: {} }), { status: 200 });
+    };
+    for (const bad of [{ premise: "" }, { premise: "x", genre: 7 }, { premise: "x", provider: "bing" }, [1]]) {
+      assert.equal((await worker.fetch(req("/api/story/bible", { method: "POST", body: bad }), ek)).status, 400, JSON.stringify(bad));
+    }
+    assert.equal((await worker.fetch(req("/api/story/bible"), ek)).status, 405);
+    assert.equal(seen.length, 0);
+    r = await worker.fetch(req("/api/story/bible", { method: "POST", body: { premise: "Noir thriller.", tone: "dry" } }), ek);
+    assert.equal(r.status, 200);
+    const v = await r.json();
+    assert.equal(v.provider, "openai");
+    assert.deepEqual(v.bible.cast, [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman", notes: "" }]);
+    assert.deepEqual(seen, ["https://api.openai.com/v1/chat/completions"]);
+    // The model's failure keeps its status and names the provider.
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "quota" } }), { status: 429 });
+    r = await worker.fetch(req("/api/story/bible", { method: "POST", body: { premise: "Noir." } }), ek);
+    assert.equal(r.status, 429);
+    assert.match((await r.json()).error, /OpenAI answered 429: quota/);
+  });
+
   test("a story stream: validated here, then every call goes to the pod with its token", async () => {
     const e = env(podEnvVars);
     const world = { premise: "A lighthouse keeper on a stormy island.", style: "35mm film", entities: [] };

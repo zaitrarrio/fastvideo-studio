@@ -7,7 +7,7 @@ holds the RunPod key and proxies the jobs API.
 
 ```
 studio/
-  worker.js          the Worker: static assets + /api/* (no framework, no npm runtime deps)
+  worker.js          the Worker: static assets + /api/* (no framework; one npm dependency, the Anthropic SDK for the writers' room)
   wrangler.toml      bindings: assets (web/), R2 bucket UPLOADS, vars
   web/               the page: index.html, studio.css, js/{catalog,api,form,player,session,app}.js
   tests/             node --test unit tests, the Playwright screenshot check, the mock server
@@ -57,6 +57,8 @@ studio/
 | `POST /api/jobs/:id/cancel` | RunPod `/cancel/:id` |
 | `POST /api/uploads` | raw body + `X-File-Name` (or multipart), ≤ 512 MiB, into R2 under `uploads/<yyyy-mm>/<random>-<name>`; `{r2, bytes, mime}` |
 | `POST /api/info` | RunPod `/runsync` with `{"input": {"op": "info"}}`, 60 s timeout |
+| `GET /api/story/writers` | who writes the bible: `{available, provider?, model?, why}` from the Worker's own LLM keys |
+| `POST /api/story/bible` | `{premise, genre?, tone?, style?, provider?, model?}` → `{bible, provider, model, usage}`: title, logline, synopsis, style and cards for the cast, locations and props, written by the Worker's model (no pod); 503 without a key, 422 on a refusal |
 
 Every route but the catalog needs `Authorization: Bearer <STUDIO_TOKEN>`;
 POSTs with a foreign `Origin` are refused (403); API responses carry

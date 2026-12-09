@@ -31,6 +31,7 @@
 // STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
 import catalog from "../catalog/catalog.json" with { type: "json" };
 import { HttpError } from "./errors.js";
+import * as bible from "./bible.js";
 import * as P from "./providers.js";
 
 const RUNPOD = "https://api.runpod.ai/v2";
@@ -101,6 +102,9 @@ async function handleApi(request, env, url) {
     return methodNotAllowed("GET, POST");
   }
   if (path === "/api/story/snapshots") return method === "GET" ? storySnapshots(env) : methodNotAllowed("GET");
+  // The writers' room: a bible from a premise, on the Worker's own model keys (no pod needed).
+  if (path === "/api/story/writers") return method === "GET" ? json(bible.writers(env)) : methodNotAllowed("GET");
+  if (path === "/api/story/bible") return method === "POST" ? storyBible(request, env) : methodNotAllowed("POST");
   const story = path.match(/^\/api\/story\/([A-Za-z0-9_-]{1,64})(?:\/(events|directions|ack))?$/);
   if (story) {
     const [, id, sub] = story;
@@ -611,6 +615,20 @@ async function storyOpen(request, env) {
   // The story's thread loads the model itself (no request waits on it), but a cold fastvideo-rs model is staged first like a segment session.
   if (model.engine === "fastvideo") await podWarm(env, rec, model.id, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
   return json(await pod(env, rec, "/story", { method: "POST", body, timeoutMs: 60_000 }), 201);
+}
+
+// A bible from a premise (docs/story-streams.md "Developing the bible"): the hosted writer
+// returns title, logline, synopsis, style and the cards; the page edits them and sends the
+// engine `world.entities`. An LLMError keeps its status (503 no key, 422 declined, 502 failed).
+async function storyBible(request, env) {
+  const body = await readJson(request);
+  try {
+    const req = bible.checkDevelopBody(body);
+    return json(await bible.develop(env, req));
+  } catch (e) {
+    if (e instanceof bible.LLMError) throw new HttpError(e.status, e.message);
+    throw e;
+  }
 }
 
 async function storySnapshots(env) {

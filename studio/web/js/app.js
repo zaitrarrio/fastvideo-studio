@@ -10,7 +10,7 @@ import { playWhep, stopPlayer, liveText, isLiveTerminal, commandFor } from "./li
 import { createClipPlayer } from "./clipplayer.js";
 import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
-import { storyBody, playable as storyPlayable, storyText, eventLine } from "./story.js";
+import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
 
 const $ = (id) => document.getElementById(id);
 const FORM_KEY = "studio.form";
@@ -18,6 +18,7 @@ const INFO_KEY = "studio.info";
 const BACKEND_KEY = "studio.backend";
 const MODE_KEY = "studio.mode";
 const STORY_KEY = "studio.story";
+const BIBLE_KEY = "studio.story.bible";
 const LIVE_MS = 2000;
 const POD_MS = 10000;
 const POLL_MS = 2000;
@@ -50,6 +51,10 @@ const S = {
   mode: ["live", "segments", "story"].includes(api.store(MODE_KEY)) ? api.store(MODE_KEY) : "clip",
   story: null,           // the story stream followed: {id, view, since, log: [], current, played}
   storyTimer: 0, storyBusy: false,
+  bible: loadBible(),     // the story form's world: {title, premise, genre, tone, style, logline, synopsis, cards: [{id, kind, name, descriptor, notes}]}
+  bibleUndo: null,        // the form before the last development, for Undo
+  writers: null,          // GET /api/story/writers: {available, provider, model, why}
+  developBusy: false,
   seg: null,             // the segment stream: {streamId, index, model, items: [...], current}
   segTimer: 0, segBusy: false,
   stream: null,          // the live stream object being followed
@@ -125,7 +130,7 @@ function renderMode() {
   $("steps-hint").hidden = special;
   if (liveMode()) renderLive();
   if (segMode()) renderSegments();
-  if (storyMode()) { renderStory(); if (!S.story) resumeStory(); }
+  if (storyMode()) { renderStory(); loadWriters(); if (!S.story) resumeStory(); }
 }
 
 // ---- segments: one stream, a prompt per segment, played back to back -----------
@@ -231,6 +236,7 @@ function renderStory() {
   if (!g && podReady() && !S.locked) loadSnapshots();
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
+  renderWriters();
   $("story-start").textContent = S.storyBusy ? "Starting…" : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
@@ -239,12 +245,144 @@ function renderStory() {
 }
 function storyFormState() {
   return {
-    title: $("story-title").value, premise: $("story-premise").value, style: $("story-style").value, cast: $("story-cast").value,
+    title: $("story-title").value, premise: $("story-premise").value, style: $("story-style").value, cast: S.bible.cards,
     model: S.model?.id, engine: S.model?.engine, seconds: $("story-seconds").value, lookahead: $("story-lookahead").value, buffer: $("story-buffer").value,
     upsample: !!$("story-upsample").value, script: $("story-script").value, onEnd: $("story-onend").value,
     resolution: $("story-res").value, aspect: $("story-aspect").value, seed: $("seed").value,
   };
 }
+// ---- the bible: the writers' room and the cards (docs/story-streams.md "Developing the bible") ----
+// The form is kept in localStorage so a reload, or the next story, starts from the last world.
+function loadBible() {
+  let b = null;
+  try { b = JSON.parse(api.store(BIBLE_KEY) || "null"); } catch { b = null; }
+  const cards = Array.isArray(b?.cards) ? b.cards.filter((c) => c && typeof c === "object").map((c) => ({ id: String(c.id || ""), kind: ["character", "location", "prop"].includes(c.kind) ? c.kind : "character", name: String(c.name || ""), descriptor: String(c.descriptor || ""), notes: String(c.notes || "") })) : [];
+  return { title: String(b?.title || ""), premise: String(b?.premise || ""), genre: String(b?.genre || ""), tone: String(b?.tone || ""), style: String(b?.style || ""), logline: String(b?.logline || ""), synopsis: String(b?.synopsis || ""), cards };
+}
+function saveBible() {
+  const b = S.bible;
+  b.title = $("story-title").value; b.premise = $("story-premise").value; b.genre = $("story-genre").value; b.tone = $("story-tone").value; b.style = $("story-style").value;
+  api.store(BIBLE_KEY, JSON.stringify(b));
+}
+function fillBibleForm() {
+  const b = S.bible;
+  $("story-title").value = b.title; $("story-premise").value = b.premise; $("story-genre").value = b.genre; $("story-tone").value = b.tone; $("story-style").value = b.style;
+  renderBibleOut();
+  renderCards();
+}
+function renderBibleOut() {
+  const b = S.bible;
+  $("story-bible-out").hidden = !b.logline && !b.synopsis;
+  $("story-logline").textContent = b.logline;
+  $("story-synopsis").textContent = b.synopsis;
+  $("story-synopsis-add").hidden = !b.synopsis;
+  $("story-synopsis-add").disabled = !!b.synopsis && $("story-premise").value.includes(b.synopsis.trim());
+  $("story-undo").hidden = !S.bibleUndo;
+}
+const CARD_FIELDS = {
+  character: { descriptor: "Descriptor: what the video model sees, word for word (age, build, face, hair, wardrobe, signature features)", notes: "Notes: who they are to the story (never reaches the video model)" },
+  location: { descriptor: "Descriptor: architecture, materials, time of day, light", notes: "Notes: what the place means to the story" },
+  prop: { descriptor: "Descriptor: what it looks like and its state", notes: "Notes: what it is for in the story" },
+};
+// One editable card. Edits write straight into S.bible.cards (no re-render per keystroke, so focus stays).
+function cardEl(c, i) {
+  const d = document.createElement("div");
+  d.className = "ecard"; d.dataset.index = String(i);
+  const field = (name, label, tag, cls = "") => {
+    const l = document.createElement("label"); l.className = `field ${cls}`.trim();
+    const sp = document.createElement("span"); sp.className = "label"; sp.textContent = label;
+    const inp = document.createElement(tag); inp.value = c[name] || ""; inp.dataset.field = name;
+    if (tag === "input") { inp.type = "text"; inp.maxLength = name === "id" ? 40 : 80; if (name === "id") inp.spellcheck = false; }
+    else inp.maxLength = 600;
+    inp.addEventListener("input", () => { c[name] = inp.value; d.classList.remove("bad"); saveBible(); });
+    if (name === "name") inp.addEventListener("blur", () => { if (!c.id.trim() && c.name.trim()) { c.id = idFor(c.name, S.bible.cards.filter((x) => x !== c).map((x) => x.id)); d.querySelector('[data-field="id"]').value = c.id; saveBible(); } });
+    l.append(sp, inp); return l;
+  };
+  d.append(field("name", "Name (as written in prompts)", "input"), field("id", "Id (a-z 0-9 _ -; the prompt model refers to it)", "input"), field("descriptor", CARD_FIELDS[c.kind].descriptor, "textarea", "wide"), field("notes", CARD_FIELDS[c.kind].notes, "textarea", "wide"));
+  const foot = document.createElement("div"); foot.className = "foot";
+  const hint = document.createElement("span"); hint.className = "hint"; hint.textContent = c.kind;
+  const rm = document.createElement("button"); rm.type = "button"; rm.className = "ghost small"; rm.textContent = "Remove";
+  rm.onclick = () => { S.bible.cards.splice(S.bible.cards.indexOf(c), 1); saveBible(); renderCards(); };
+  foot.append(hint, rm); d.append(foot);
+  return d;
+}
+function renderCards() {
+  for (const kind of ["character", "location", "prop"]) {
+    const box = $(`story-cards-${kind}`);
+    box.replaceChildren(...S.bible.cards.map((c, i) => [c, i]).filter(([c]) => c.kind === kind).map(([c, i]) => cardEl(c, i)));
+  }
+}
+function addCard(kind, card = null) {
+  const c = card || { id: "", kind, name: "", descriptor: "", notes: "" };
+  S.bible.cards.push(c); saveBible(); renderCards();
+  if (!card) $(`story-cards-${kind}`).lastElementChild?.querySelector('[data-field="name"]')?.focus();
+}
+// `id | kind | name | descriptor` lines become cards (ids made unique against the ones there).
+function importCastText() {
+  const r = parseCast($("story-cast").value);
+  if (r.error) { $("story-cast-hint").textContent = r.error; return; }
+  if (!r.entities.length) { $("story-cast-hint").textContent = "Nothing to add."; return; }
+  for (const e of r.entities) S.bible.cards.push({ ...e, id: idFor(e.id, S.bible.cards.map((x) => x.id)), notes: "" });
+  $("story-cast").value = ""; $("story-cast-hint").textContent = `${r.entities.length} card${r.entities.length === 1 ? "" : "s"} added.`;
+  saveBible(); renderCards();
+}
+// Who writes, asked once the Story mode is open; the button follows it.
+async function loadWriters() {
+  if (S.writers || S.writersBusy || S.locked) return;
+  S.writersBusy = true;
+  try { S.writers = await api.getStoryWriters(); }
+  catch (e) { S.writers = { available: false, why: e instanceof api.AuthError ? "the studio token was refused" : e.message, error: true }; }
+  S.writersBusy = false;
+  renderWriters();
+}
+function renderWriters() {
+  const w = S.writers, premise = $("story-premise").value.trim();
+  const b = $("story-develop");
+  b.disabled = S.developBusy || !w?.available || !premise;
+  b.textContent = S.developBusy ? "Developing…" : "Develop the bible";
+  if (S.developBusy) $("story-writers-hint").textContent = `${w.provider === "anthropic" ? "Claude" : w.provider === "openai" ? "OpenAI" : "Groq"} (${w.model}) is developing the premise: title, logline, synopsis, style and the cards. Usually under a minute.`;
+  else if (!w) $("story-writers-hint").textContent = S.writersBusy ? "Asking the studio who writes…" : "The writers' room turns the premise into a title, logline, synopsis, style line and the cards below. You can edit every card after.";
+  else if (!w.available) $("story-writers-hint").textContent = w.error ? `The writers' room could not be reached: ${w.why}.` : `No writer on this studio: ${w.why}. Set ANTHROPIC_API_KEY (or OPENAI_API_KEY / GROQ_API_KEY) on the Worker, or write the cards yourself below.`;
+  else if (!premise) $("story-writers-hint").textContent = `Write the premise, then develop it with ${w.model}: a title, logline, synopsis, style line and the cards below, all editable after.`;
+  else if (!S.developedNote) $("story-writers-hint").textContent = `Develops the premise with ${w.model}: a title, logline, synopsis, style line and the cards below, all editable after.`;
+  else $("story-writers-hint").textContent = S.developedNote;
+}
+async function developBible() {
+  const premise = $("story-premise").value.trim();
+  if (S.developBusy || !S.writers?.available || !premise) return;
+  S.developBusy = true; S.developedNote = ""; showStoryError(""); renderWriters();
+  try {
+    const out = await api.developBible({ premise, genre: $("story-genre").value.trim() || undefined, tone: $("story-tone").value.trim() || undefined, style: $("story-style").value.trim() || undefined });
+    const b = out.bible;
+    S.bibleUndo = { ...S.bible, cards: S.bible.cards.map((c) => ({ ...c })), title: $("story-title").value, style: $("story-style").value };
+    S.bible.cards = cardsOf(b);
+    S.bible.logline = b.logline; S.bible.synopsis = b.synopsis;
+    if (b.style) $("story-style").value = b.style;
+    if (b.title && !$("story-title").value.trim()) $("story-title").value = b.title;
+    saveBible(); renderBibleOut(); renderCards();
+    const n = S.bible.cards.length, replaced = S.bibleUndo.cards.length;
+    S.developedNote = `Developed by ${out.model}: ${b.cast.length} in the cast, ${b.locations.length} location${b.locations.length === 1 ? "" : "s"}, ${b.props.length} prop${b.props.length === 1 ? "" : "s"}${replaced ? ` (${replaced} card${replaced === 1 ? "" : "s"} replaced; Undo is under the synopsis)` : ""}. Edit any card, then start the story.`;
+    if (!n) S.developedNote = "The writer returned no cards; try again or rephrase the premise.";
+  } catch (e) {
+    if (e instanceof api.AuthError) lock("The studio token was refused.");
+    else showStoryError(`The writers' room failed: ${e.message}`);
+  }
+  S.developBusy = false; renderWriters();
+}
+function undoBible() {
+  const u = S.bibleUndo; if (!u) return;
+  S.bibleUndo = null; S.developedNote = "";
+  S.bible = { ...S.bible, cards: u.cards, logline: u.logline, synopsis: u.synopsis };
+  $("story-title").value = u.title; $("story-style").value = u.style;
+  saveBible(); fillBibleForm(); renderWriters();
+}
+function addSynopsisToPremise() {
+  const syn = S.bible.synopsis.trim(); if (!syn) return;
+  const p = $("story-premise");
+  if (!p.value.includes(syn)) p.value = `${p.value.trim()}\n\n${syn}`.slice(0, 50_000);
+  saveBible(); renderBibleOut(); renderWriters();
+}
+
 // The stories the pod's bucket holds: a saved one can be resumed.
 async function loadSnapshots() {
   if (S.snapsAt && Date.now() - S.snapsAt < 30_000) return;
@@ -1024,6 +1162,13 @@ $("live-reset").onclick = () => liveCommand("reset");
 $("live-stop").onclick = stopLive;
 $("live-rewind").onclick = () => (S.review ? leaveReview() : enterReview());
 $("story-start").onclick = startStory;
+$("story-develop").onclick = developBible;
+$("story-undo").onclick = undoBible;
+$("story-synopsis-add").onclick = addSynopsisToPremise;
+$("story-cast-import").onclick = importCastText;
+$("story-bible").onclick = (e) => { const k = e.target.closest("[data-add]")?.dataset.add; if (k) addCard(k); };
+for (const id of ["story-title", "story-premise", "story-genre", "story-tone", "story-style"]) $(id).addEventListener("input", () => { saveBible(); if (id === "story-premise") { renderBibleOut(); renderWriters(); } });
+fillBibleForm();
 $("story-steer").onclick = steerStory;
 $("story-stop").onclick = stopStory;
 $("story-direction").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); steerStory(); } });

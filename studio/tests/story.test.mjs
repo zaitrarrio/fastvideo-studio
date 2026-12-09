@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { parseCast, parseScript, storyBody, playable, storyText, eventLine } from "../web/js/story.js";
+import { parseCast, parseScript, storyBody, playable, storyText, eventLine, castFromCards, cardsOf, idFor } from "../web/js/story.js";
 
 describe("story form helpers", () => {
   test("the cast: four fields, three fields for a character, comments, errors by line", () => {
@@ -13,6 +13,29 @@ describe("story form helpers", () => {
     assert.match(parseCast("a | character | A | x\na | prop | B | y").error, /line 2.*used twice/);
     assert.match(parseCast("a | character").error, /id \| kind \| name \| descriptor/);
     assert.deepEqual(parseCast("").entities, []);
+  });
+
+  test("the cards: the engine's four fields, empty cards skipped, errors name the card", () => {
+    const cards = [
+      { id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman", notes: "the smuggler" },
+      { id: "", kind: "prop", name: "", descriptor: "", notes: "" },
+      { id: "harbor", kind: "location", name: "the harbor", descriptor: " a rain-slick stone harbor ", notes: "" },
+    ];
+    assert.deepEqual(castFromCards(cards), { entities: [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman" }, { id: "harbor", kind: "location", name: "the harbor", descriptor: "a rain-slick stone harbor" }], error: "" });
+    assert.match(castFromCards([{ id: "Mara", kind: "character", name: "Mara", descriptor: "x" }]).error, /^Character 1 \(Mara\): the id is 1 to 40/);
+    assert.match(castFromCards([{ id: "a", kind: "ghost", name: "A", descriptor: "x" }]).error, /Card 1 \(A\): the kind/);
+    assert.match(castFromCards([{ id: "a", kind: "prop", name: "", descriptor: "x" }]).error, /^Prop 1: a name is required/);
+    assert.match(castFromCards([{ id: "a", kind: "prop", name: "A", descriptor: "" }]).error, /descriptor is required/);
+    assert.match(castFromCards([{ id: "a", kind: "prop", name: "A", descriptor: "x".repeat(601) }]).error, /over 600/);
+    assert.match(castFromCards([cards[0], { ...cards[0], kind: "prop" }]).error, /Prop 2 \(Mara\): the id mara is used twice/);
+    assert.deepEqual(castFromCards(null), { entities: [], error: "" });
+    // A developed bible's cards, in cast / locations / props order, with notes kept.
+    const b = { cast: [{ id: "mara", kind: "character", name: "Mara", descriptor: "d", notes: "n" }], locations: [{ id: "h", kind: "location", name: "H", descriptor: "d2" }], props: [] };
+    assert.deepEqual(cardsOf(b), [{ id: "mara", kind: "character", name: "Mara", descriptor: "d", notes: "n" }, { id: "h", kind: "location", name: "H", descriptor: "d2", notes: "" }]);
+    assert.equal(idFor("The Harbor!"), "the-harbor");
+    assert.equal(idFor("Zoë"), "zoe");
+    assert.equal(idFor("mara", ["mara", "mara-2"]), "mara-3");
+    assert.equal(idFor("???"), "card");
   });
 
   test("the script: one beat a line, `! ` for a prompt as written", () => {
@@ -32,6 +55,10 @@ describe("story form helpers", () => {
     assert.equal(storyBody({ ...f, script: "one\ntwo", onEnd: "loop" }).onScriptEnd, "loop");
     assert.match(storyBody({ ...f, premise: " " }).error, /premise/);
     assert.match(storyBody({ ...f, cast: "x" }).error, /Cast line 1/);
+    // The cast as cards, as the page sends it.
+    const cards = storyBody({ ...f, cast: [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman", notes: "kept on the page" }] });
+    assert.deepEqual(cards.world.entities, [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman" }]);
+    assert.match(storyBody({ ...f, cast: [{ id: "", kind: "character", name: "Mara", descriptor: "x" }] }).error, /Character 1 \(Mara\): the id/);
   });
 
   test("playable segments are the finished ones with a video, in order; the texts", () => {

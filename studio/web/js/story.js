@@ -26,6 +26,42 @@ export function parseCast(text) {
   return { entities, error: "" };
 }
 
+// The bible's cards (the writers' room's answer, or hand-written): `{id, kind, name, descriptor,
+// notes?}` each. The engine takes the first four (`world.entities`); `notes` stays on the page.
+// Returns {entities, error}, with the same rules as the text form, the error naming the card.
+export function castFromCards(cards) {
+  const entities = [];
+  const seen = new Set();
+  for (const [n, c] of (Array.isArray(cards) ? cards : []).entries()) {
+    const who = `${KIND_LABEL[c?.kind] || "Card"} ${n + 1}${c?.name ? ` (${c.name})` : ""}`;
+    const id = String(c?.id || "").trim(), name = String(c?.name || "").trim(), descriptor = String(c?.descriptor || "").trim();
+    if (!id && !name && !descriptor) continue; // an empty card is skipped
+    if (!/^[a-z0-9_-]{1,40}$/.test(id)) return { entities: [], error: `${who}: the id is 1 to 40 of a-z 0-9 _ -` };
+    if (!KINDS.includes(c.kind)) return { entities: [], error: `${who}: the kind is character, location or prop` };
+    if (!name) return { entities: [], error: `${who}: a name is required` };
+    if (!descriptor) return { entities: [], error: `${who}: a descriptor is required (what the video model sees)` };
+    if (descriptor.length > 600) return { entities: [], error: `${who}: the descriptor is over 600 characters` };
+    if (seen.has(id)) return { entities: [], error: `${who}: the id ${id} is used twice` };
+    seen.add(id);
+    entities.push({ id, kind: c.kind, name, descriptor });
+  }
+  return { entities, error: "" };
+}
+const KIND_LABEL = { character: "Character", location: "Location", prop: "Prop" };
+
+// The cards of a developed bible (`POST /api/story/bible`'s answer), cast then locations then props.
+export function cardsOf(bible) {
+  return [...(bible?.cast || []), ...(bible?.locations || []), ...(bible?.props || [])].map((c) => ({ id: c.id, kind: c.kind, name: c.name, descriptor: c.descriptor, notes: c.notes || "" }));
+}
+
+// An id for a card from its name: lowercase, `-` between words, unique among `taken`.
+export function idFor(name, taken = []) {
+  const base = String(name || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "card";
+  let id = base, k = 2;
+  while (taken.includes(id)) id = `${base}-${k++}`;
+  return id;
+}
+
 // Script beats, one per line; a leading `! ` marks a beat used as the prompt as written.
 export function parseScript(text) {
   return String(text || "").split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.startsWith("! ") ? { text: l.slice(2).trim(), upsample: false } : { text: l }));
@@ -35,7 +71,8 @@ export function parseScript(text) {
 export function storyBody(f) {
   const premise = String(f.premise || "").trim();
   if (!premise) return { error: "Write the premise (the world bible) first." };
-  const cast = parseCast(f.cast);
+  // The cast as cards (the page), or as `id | kind | name | descriptor` lines.
+  const cast = Array.isArray(f.cast) ? castFromCards(f.cast) : parseCast(f.cast);
   if (cast.error) return { error: cast.error };
   const body = {
     title: String(f.title || "").trim() || undefined,
@@ -60,7 +97,7 @@ export function playable(view) {
 }
 
 export function storyText(v) {
-  if (!v) return "No story. Write the premise, list the cast and press Start story: the next segment is planned while the last renders, and each one continues the last frame.";
+  if (!v) return "No story. Write the premise, develop the bible (or write the cards yourself) and press Start story: the next segment is planned while the last renders, and each one continues the last frame.";
   const n = v.segments?.length || 0, ready = v.ready || 0, failed = (v.segments || []).filter((s) => s.status === "failed").length;
   const state = { running: "running", paused: "paused (play what is ready and it goes on)", stopped: "stopped", ended: "ended" }[v.state] || v.state;
   return `${v.title || v.id} · ${v.mode} · ${state}: ${n} segment${n === 1 ? "" : "s"}, ${ready} ready${failed ? `, ${failed} failed` : ""}${v.queued ? `, ${v.queued} direction${v.queued === 1 ? "" : "s"} waiting` : ""}.`;

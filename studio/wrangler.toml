@@ -60,6 +60,11 @@ STUDIO_R2_BUCKET = "fastvideo-studio"
 #                        six, a Vast pod is refused (503) and the tab is disabled.
 #                        Add them as secrets (the command above, or the dashboard's
 #                        Secret type), not as dashboard variables.
+#   ANTHROPIC_API_KEY    the writers' room (Story mode's "Develop the bible" from a premise,
+#   OPENAI_API_KEY       `POST /api/story/bible`): the first key set in this order writes;
+#   GROQ_API_KEY         without any, `GET /api/story/writers` says so and the button is off.
+#                        Optional dashboard variables WRITER_PROVIDER (anthropic | openai |
+#                        groq) and WRITER_MODEL pick the default; a request may name its own.
 
 [observability]
 enabled = true

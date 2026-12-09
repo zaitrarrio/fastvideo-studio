@@ -205,3 +205,19 @@ dl.kv dd { margin: 0; font: 0.85rem/1.45 var(--f-mono); overflow-wrap: anywhere;
 .cp-live.live { color: #ff4d4d; border-color: #ff4d4d; }
 .cp-live.behind { color: var(--accent); border-color: var(--accent); }
 @media (max-width: 520px) { .cp-bar { flex-wrap: wrap; } .cp-track { order: 9; flex-basis: 100%; } }
+
+/* Story mode: the writers' room and the bible's cards */
+.writers { display: grid; gap: 8px; }
+.writers .logline { margin: 0; font: 500 0.95rem/1.4 var(--f-body); }
+.writers .synopsis { margin: 0 0 8px; white-space: pre-wrap; font-size: 0.9rem; line-height: 1.5; color: var(--muted); }
+.bible { display: grid; gap: 12px; }
+.bible .group { display: grid; gap: 8px; justify-items: start; }
+.bible .group > h3 { font-size: 0.8rem; color: var(--muted); }
+.ecards { display: grid; gap: 8px; width: 100%; }
+.ecards:empty { display: none; }
+.ecard { border: 1px solid var(--rule); border-radius: 4px; padding: 10px 12px; display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); min-width: 0; }
+.ecard .wide { grid-column: 1 / -1; }
+.ecard textarea { min-height: 56px; }
+.ecard .foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.ecard .foot .hint { font: 0.75rem var(--f-mono); color: var(--muted); }
+.ecard.bad { border-color: var(--bad); }

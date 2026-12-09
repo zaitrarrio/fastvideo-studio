@@ -78,6 +78,37 @@ Models: an h3-engine model that does text to video and first-frame to video (`h3
 rendered tens of seconds each, slower than playback: `lookahead` and `bufferSegments` hide it
 only once the stream is ahead.
 
+## Developing the bible (the Worker, no pod)
+
+The Story form can write the world from a premise. `GET /api/story/writers` says who writes:
+`{available, provider, model, why}`, from the Worker's own keys (`ANTHROPIC_API_KEY`, then
+`OPENAI_API_KEY`, then `GROQ_API_KEY`; the variables `WRITER_PROVIDER` / `WRITER_MODEL` pick the
+default, a request may name its own `provider` / `model`). Without a key the button is off and
+the route answers 503.
+
+```http
+GET  /api/story/writers              {available, provider?, model?, why}
+POST /api/story/bible                {premise (≤ 50 000), genre?, tone?, style?, provider?, model?}
+                                     → {bible: {title, logline, synopsis, style, cards: [...]}, provider, model, usage}
+```
+
+A card is `{id, kind: character | location | prop, name, descriptor, notes}`. The model is told
+what the engine does with it (`studio/bible.js` `DEVELOP_SYSTEM`): the descriptor is spliced after
+the name word for word into every segment prompt, so it is 15–40 words of what the camera sees;
+`notes` (backstory, arc) are for the writers and never reach the pod; the synopsis never reaches
+the video model either. Ids are slugged and unique across kinds, empty descriptors are dropped,
+every text is bounded (`LIMITS`), and a bible with no cast is a 502. The model's refusal is a 422,
+a cut-off answer a 502, the provider's own status otherwise.
+
+On the page (`studio/web/js/app.js`): premise, genre and tone, **Develop the bible**, then the
+logline, the synopsis (foldable, **Add to the premise**), the style, and one editor per card
+(name, id, descriptor, notes, Remove) grouped as Cast / Locations / Props with an **Add** per
+group; development replaces the cards (**Undo** brings the previous set back). Cards can also be
+pasted as `id | kind | name | descriptor` lines. Everything is kept in localStorage
+(`studio.story.bible`) and sent to the pod as `world.entities` (four fields, no notes) when the
+story starts. The headless flow (`screenshot.cjs --story`) develops a mock bible, edits, removes,
+adds and imports cards, reloads, and checks what the mock pod received.
+
 ## Also built
 
 - **The premise digest** (`director::digest_premise`, fastvideo-rs's series-bible condensation): a premise over

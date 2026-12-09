@@ -60,6 +60,9 @@ export const getStory = (id) => call(`/api/story/${encodeURIComponent(id)}`, { s
 export const getStoryEvents = (id, since) => call(`/api/story/${encodeURIComponent(id)}/events?since=${since | 0}`, { signal: AbortSignal.timeout(40_000) });
 export const steerStory = (id, text) => call(`/api/story/${encodeURIComponent(id)}/directions`, { method: "POST", body: { text, channel: "api" }, signal: AbortSignal.timeout(40_000) });
 export const ackStory = (id, watched) => call(`/api/story/${encodeURIComponent(id)}/ack`, { method: "POST", body: { watched }, signal: AbortSignal.timeout(40_000) });
+// The writers' room on the Worker: who writes, and a bible from a premise (no pod needed).
+export const getStoryWriters = () => call("/api/story/writers", { signal: AbortSignal.timeout(20_000) });
+export const developBible = (body) => call("/api/story/bible", { method: "POST", body, signal: AbortSignal.timeout(200_000) });
 export const stopStory = (id) => call(`/api/story/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
 
 // A file into the R2 bucket: raw body with its name and type.

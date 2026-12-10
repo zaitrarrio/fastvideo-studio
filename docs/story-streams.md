@@ -83,7 +83,12 @@ in script mode). Events: `stream.started`, `direction.queued`, `direction.reject
 `continuity.reanchor`, `stream.paused`, `stream.resumed`, `stream.ended`, `stream.stopped`.
 
 Models: an h3-engine model that does text to video and first-frame to video (`h3-plug4`,
-`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`). A segment is at least 124 frames (5.2 s). Clips are
+`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`), or a fastvideo-rs model that does text to video (its
+fv-serve keeps the segment session). FastH3 V2 / V1 / Trim on the h3 engine are text to video
+only and cannot chain: on the page a story or segments mode dims such a card with the reason ("no
+first-frame task"), the Start button says "Pick another model (FastH3 V2 · 8 steps: no
+first-frame task)", and picking the mode on such a model moves to the family's first model that
+fits (2026-12-10, reported as "h3-rs models always disabled"). A segment is at least 124 frames (5.2 s). Clips are
 rendered tens of seconds each, slower than playback: `lookahead` and `bufferSegments` hide it
 only once the stream is ahead.
 

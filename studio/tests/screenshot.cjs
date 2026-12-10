@@ -339,9 +339,20 @@ async function storyFlow(browser, base) {
   await page.click('#backends [data-backend="pod"]');
   await page.waitForSelector('#modes:not([hidden])');
   await page.click('#families [data-family="h3"]');
-  await page.click('#models [data-model="h3-plug4"]');
+  await page.click('#models [data-model="fasth3-v2"]');
   await page.click('#modes [data-mode="story"]');
   await page.waitForSelector("#story:not([hidden])");
+  // FastH3 V2 is text to video only, so it cannot chain a story: the mode picks the family's first
+  // model that can, and the cards that cannot say why (reported as "h3-rs models always disabled").
+  const picked = await describeForm(page);
+  if (picked.model !== "h3-plug4") throw new Error(`story mode kept ${picked.model}`);
+  const unfit = await page.$$eval("#models .card.unfit", (xs) => xs.map((x) => `${x.dataset.model}: ${x.dataset.unfit}`));
+  if (unfit.join(" | ") !== "fasth3-v2: no first-frame task | fasth3-v1: no first-frame task") throw new Error(`unfit cards: ${unfit.join(" | ")}`);
+  await page.click('#models [data-model="fasth3-v2"]');
+  const nope = await page.$eval("#story-start", (b) => b.textContent);
+  if (nope !== "Pick another model (FastH3 V2 · 8 steps: no first-frame task)" || !(await page.$eval("#story-start", (b) => b.disabled))) throw new Error(`start on a text-to-video-only model: "${nope}"`);
+  console.log(`  text-to-video-only model: "${nope}"; cards marked: ${unfit.join(", ")}`);
+  await page.click('#models [data-model="h3-plug4"]');
   const start = await page.$eval("#story-start", (b) => b.textContent);
   console.log(`  story panel: start button "${start}"`);
   // Bad input is refused on the page, before the Worker.

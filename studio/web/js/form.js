@@ -273,21 +273,30 @@ export function modelPills(model) {
 // The first `limit` cards (the current model always among them) and a
 // "Show N more" toggle; `limit` 0 shows every model of the family.
 export const CARD_LIMIT = 4;
-export function renderModels(root, cat, familyId, currentId, limit = CARD_LIMIT) {
+// `unfit(m)` names why a model cannot run in the page's current mode (a stream, segments, a story),
+// or null: such a card is dimmed and carries the reason as a pill, and the shortened list always
+// shows one model that fits, so a family whose first cards cannot (the H3 family opens on two
+// text-to-video-only recipes) does not read as "H3 is disabled here".
+export function renderModels(root, cat, familyId, currentId, limit = CARD_LIMIT, unfit = () => null) {
   const all = modelsForFamily(cat, familyId);
   let list = all;
   if (limit && all.length > limit) {
     list = all.slice(0, limit);
     const cur = all.find((m) => m.id === currentId);
     if (cur && !list.includes(cur)) list = [...list.slice(0, limit - 1), cur];
+    if (!list.some((m) => !unfit(m))) {
+      const fits = all.find((m) => !unfit(m));
+      const drop = [...list].reverse().find((m) => m.id !== currentId);
+      if (fits && drop) list = list.map((m) => (m === drop ? fits : m));
+    }
   }
   const more = all.length - list.length;
   const toggle = all.length > CARD_LIMIT ? `<button type="button" class="ghost small cards-toggle" data-more="${limit ? "all" : "fewer"}" aria-expanded="${!limit}">${limit ? `Show ${more} more model${more === 1 ? "" : "s"}` : "Show fewer"}</button>` : "";
-  root.innerHTML = list.map((m) => `<button type="button" class="card" data-model="${esc(m.id)}" aria-pressed="${m.id === currentId}" title="${esc(m.blurb || "")}">
-    <span class="title">${esc(m.label)} ${modelPills(m)}</span>
+  root.innerHTML = list.map((m) => { const why = unfit(m); return `<button type="button" class="card${why ? " unfit" : ""}" data-model="${esc(m.id)}"${why ? ` data-unfit="${esc(why)}"` : ""} aria-pressed="${m.id === currentId}" title="${esc(why ? `${m.blurb || ""} (${why})`.trim() : m.blurb || "")}">
+    <span class="title">${esc(m.label)} ${modelPills(m)}${why ? `<span class="pill muted">${esc(why)}</span>` : ""}</span>
     <span class="blurb">${esc(m.blurb || "")}</span>
     <span class="meta"><span>${m.steps ? `${m.steps} steps` : "recipe steps"}</span><span>${m.fps} fps</span><span>${esc((m.tasks || []).map((t) => taskLabel(cat, t)).join(", "))}</span>${m.vram_gib ? `<span>${m.vram_gib} GB</span>` : ""}</span>
-  </button>`).join("") + toggle;
+  </button>`; }).join("") + toggle;
 }
 
 export function renderTasks(root, cat, model, current) {

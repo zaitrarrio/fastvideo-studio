@@ -54,9 +54,11 @@ ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
 ARG H3_REF=697fb9a9289f84ae6c6120d87ff284edcb9effdf
 ARG FASTWAN_REF=b50c8420b0a6fdcb017a52398cfc3894b9956019
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
-ARG LTX_REPO=https://github.com/advancedai-ai/ltx-rs.git
-# Branch claude/loving-ramanujan-sltlyu (longlive-rs: the `cuda-13` feature;
-# ltx-rs: the pinned upload ring); move both to main once those PRs merge.
+ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
+# NOT YET MERGED WORK, to be replaced by commits of main before this merges:
+# longlive-rs's `cuda-13` feature (zaitrarrio/longlive-rs#10) and ltx-rs's
+# pinned upload ring (its claude/loving-ramanujan-sltlyu PR). Images pin merged
+# work only.
 ARG LONGLIVE_REF=ba8edb9062d65aeac4adca39952114f5bb08cd5e
 ARG LTX_REF=dccd38b7da4f38ff610f74381c9a5606c6a7992e
 WORKDIR /src

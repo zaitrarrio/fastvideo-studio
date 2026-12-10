@@ -14,7 +14,7 @@ drives it.
 The engines are separate repositories: [h3-rs](https://github.com/zaitrarrio/h3-rs),
 [fastwan-rs](https://github.com/zaitrarrio/fastwan-rs),
 [longlive-rs](https://github.com/zaitrarrio/longlive-rs),
-[ltx-rs](https://github.com/advancedai-ai/ltx-rs),
+[ltx-rs](https://github.com/zaitrarrio/ltx-rs),
 [fastvideo-rs](https://github.com/zaitrarrio/fastvideo-rs). This repo adds no
 kernels and no model code; it builds their binaries at pinned commits and
 drives their `serve` / jobs APIs.
@@ -23,9 +23,9 @@ longlive-rs and ltx-rs run one CLI per job (`longlive long`, `ltx generate`):
 their fast recipes are load-time choices, the knobs `ll.weights` (bf16 /
 MXFP8 / NVFP4) / `ll.attn8` (off / INT8 Q·Kᵀ / + FP8 P·V) and `ltx.weights`
 / `ltx.attn8`. They make another sample of the scene for a seed than bf16.
-The `longlive-rs` weight tree has no R2 manifest yet, so those models need
-the EU volume (`weights/longlive-rs`); `weights/ltx25` and
-`weights/wan22-ti2v-5b` fetch from R2 without it. Not yet run on a GPU here.
+Their trees (`weights/longlive-rs`, `weights/wan22-ti2v-5b`,
+`weights/ltx25`) come from the EU volume when mounted, else from the R2
+weights store by manifest. Not yet run on a GPU here.
 
 Status: written and tested against the engines' synthetic CPU modes and a
 fake RunPod loop. Not yet run on a GPU; `docs/runbook.md` lists the first

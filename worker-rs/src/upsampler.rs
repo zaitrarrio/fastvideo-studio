@@ -116,7 +116,7 @@ pub const FAMILIES: [&str; 4] = ["h3", "ltx", "wan", "other"];
 pub fn family_of(name: Option<&str>) -> &'static str {
     match name.unwrap_or("").to_lowercase().as_str() {
         "h3" | "fv-h3" => "h3",
-        "fastwan" | "wan" => "wan",
+        "fastwan" | "wan" | "longlive" => "wan",
         "ltx" | "ltx2" => "ltx",
         _ => "other",
     }

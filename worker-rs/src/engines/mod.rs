@@ -4,6 +4,7 @@ pub mod common;
 pub mod fastvideo;
 pub mod fastwan;
 pub mod h3;
+pub mod longlive;
 
 use crate::catalog::Knob;
 use crate::flags::EngineSettings;

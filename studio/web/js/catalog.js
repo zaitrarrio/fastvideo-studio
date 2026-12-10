@@ -1,7 +1,7 @@
 // The catalog (catalog/catalog.json through GET /api/catalog) and the small
 // lookups the form needs. Pure: no DOM.
 
-export const FAMILY_ORDER = ["h3", "fastwan", "ltx", "wan", "fv-h3"];
+export const FAMILY_ORDER = ["h3", "fastwan", "longlive", "ltx-rs", "ltx", "wan", "fv-h3"];
 
 export function families(cat) {
   const list = [...cat.families];

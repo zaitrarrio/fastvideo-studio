@@ -3,7 +3,7 @@
 //! expand → run → mux → upload) and the jobs.md output / error shapes.
 
 use crate::catalog::{Catalog, Job};
-use crate::engines::{fastvideo, fastwan, h3, Ctx, EngineEnv, RunResult};
+use crate::engines::{fastvideo, fastwan, h3, longlive, Ctx, EngineEnv, RunResult};
 use crate::errors::{JobError, JobResult};
 use crate::flags::{self, EngineSettings};
 use crate::media as md;
@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+
+/// The engines that are one Rust binary in `bin_dir` (CUDA runtime from
+/// `STUDIO_CUDA12_LIB`, a `check` subcommand, a `<name>.sha` build stamp).
+pub const RUST_ENGINES: [&str; 4] = ["h3", "fastwan", "longlive", "ltx"];
 
 pub fn env_flag(e: &EnvMap, name: &str, default: bool) -> bool {
     match e.get(name) {
@@ -231,6 +235,8 @@ impl Worker {
         let settings = EngineSettings {
             h3_bin: cfg.bin_dir.join("h3").to_string_lossy().into_owned(),
             fastwan_bin: cfg.bin_dir.join("fastwan").to_string_lossy().into_owned(),
+            longlive_bin: cfg.bin_dir.join("longlive").to_string_lossy().into_owned(),
+            ltx_bin: cfg.bin_dir.join("ltx").to_string_lossy().into_owned(),
             backend: cfg.backend.clone(),
             synthetic: cfg.synthetic,
             esrgan: cfg.esrgan.clone().filter(|p| Path::new(p).is_file()),
@@ -287,7 +293,7 @@ impl Worker {
 
     pub fn env_for(&self, engine: &str) -> HashMap<String, String> {
         let mut env = self.env.clone();
-        if engine == "h3" || engine == "fastwan" {
+        if RUST_ENGINES.contains(&engine) {
             if !self.cfg.cuda12_lib.is_empty() {
                 // STUDIO_CUDA12_LIB: a separate runtime ahead of the image's
                 let prev = env
@@ -326,8 +332,9 @@ impl Worker {
     }
 
     fn engine_env(&self) -> EngineEnv {
-        ["h3", "fastwan", "fastvideo"]
+        RUST_ENGINES
             .iter()
+            .chain(["fastvideo"].iter())
             .map(|e| (e.to_string(), self.env_for(e)))
             .collect()
     }
@@ -508,7 +515,7 @@ impl Worker {
         self.sidecars.stop_all();
         let mut results = Map::new();
         for name in engines {
-            if name != "h3" && name != "fastwan" {
+            if !RUST_ENGINES.contains(&name.as_str()) {
                 results.insert(name, json!({"error": "no checker for this engine"}));
                 continue;
             }
@@ -669,7 +676,7 @@ impl Worker {
             };
             s.lines().next().unwrap_or("").to_string()
         };
-        for name in ["h3", "fastwan"] {
+        for name in RUST_ENGINES {
             let sha = self
                 .cfg
                 .bin_dir
@@ -892,6 +899,8 @@ impl Worker {
             let mut res = match job.engine.as_str() {
                 "h3" => h3::run(&ctx, &job)?,
                 "fastwan" => fastwan::run(&ctx, &job)?,
+                "longlive" => longlive::run_longlive(&ctx, &job)?,
+                "ltx" => longlive::run_ltx(&ctx, &job)?,
                 "fastvideo" => fastvideo::run(&ctx, &job)?,
                 other => return Err(JobError::validate(format!("no driver for engine {other}"))),
             };
@@ -943,8 +952,9 @@ impl Worker {
                 Some(&|| self.sidecars.stop_all()),
             )?;
         }
-        let engine_env: EngineEnv = ["h3", "fastwan", "fastvideo"]
+        let engine_env: EngineEnv = RUST_ENGINES
             .iter()
+            .chain(["fastvideo"].iter())
             .map(|e| (e.to_string(), self.env_for(e)))
             .collect();
         let dir = self.cfg.jobs_dir.join("streams");

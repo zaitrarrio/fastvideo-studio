@@ -2426,7 +2426,7 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
     // weights fetched and staged only (its engine starts with the first job, segment or story,
     // whose own flags decide the sidecar), so a cold pod shows the download before anything
     // waits on it.
-    let Some((engine, model)) = ["fastvideo", "h3", "fastwan"]
+    let Some((engine, model)) = ["fastvideo", "h3", "fastwan", "longlive", "ltx"]
         .iter()
         .find_map(|e| state.worker.catalog.model(e, &model_id).map(|m| (e.to_string(), m.clone())))
     else {

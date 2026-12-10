@@ -187,6 +187,8 @@ pub const CONTINUE_FRAMES: i64 = 39;
 pub struct EngineSettings {
     pub h3_bin: String,
     pub fastwan_bin: String,
+    pub longlive_bin: String,
+    pub ltx_bin: String,
     pub backend: String,
     pub synthetic: bool,
     /// realesr-animevideov3.safetensors
@@ -201,6 +203,8 @@ impl Default for EngineSettings {
         EngineSettings {
             h3_bin: "h3".into(),
             fastwan_bin: "fastwan".into(),
+            longlive_bin: "longlive".into(),
+            ltx_bin: "ltx".into(),
             backend: "cuda".into(),
             synthetic: false,
             esrgan: None,
@@ -928,6 +932,127 @@ pub fn fastwan_generate_argv(
     Ok(argv)
 }
 
+// ---- longlive / ltx ---------------------------------------------------------------
+
+/// The recipe knobs the per-job CLIs of longlive-rs (`longlive long`) and
+/// ltx-rs (`ltx generate`) take: the DiT's weight format and the 8-bit
+/// self-attention recipe, both fixed at load.
+pub const LL_VALUE_FLAGS: &[&str] = &["--weights", "--attn8"];
+pub const LL_ORDER: &[&str] = &["--weights", "--attn8"];
+
+/// A knob overlay for an engine whose recipe carries no flags of its own.
+fn recipe_knob_flags(job: &Job, knobs: &IndexMap<String, Knob>) -> JobResult<FlagMap> {
+    let mut flags = parse_flags(&recipe_flags(job), LL_VALUE_FLAGS, &[], &[])
+        .map_err(|e| JobError::validate(format!("recipe flags: {e}")))?;
+    overlay_into(&mut flags, &knob_overlay(job, knobs, None));
+    // The engines' defaults need no flag.
+    for (f, default) in [("--weights", "native"), ("--attn8", "off")] {
+        if flags.get(f).and_then(FlagVal::as_str) == Some(default) {
+            flags.remove(f);
+        }
+    }
+    Ok(flags)
+}
+
+/// `longlive long` for one job (longlive-rs `crates/longlive-cli/src/long.rs`):
+/// a causal rollout of `--frames` frames written as one Y4M.
+pub fn longlive_long_argv(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    out: &Path,
+    seed: i64,
+) -> JobResult<Vec<String>> {
+    let r = &job.model.recipe;
+    let Some(variant) = recipe_str(r, "variant") else {
+        return Err(JobError::validate(format!("{}: recipe has no variant for longlive", job.model.id)));
+    };
+    let mut argv: Vec<String> = vec![
+        s.longlive_bin.clone(),
+        "long".into(),
+        "--backend".into(),
+        s.backend.clone(),
+        "--variant".into(),
+        variant.into(),
+    ];
+    if s.synthetic {
+        argv.push("--synthetic".into());
+    } else {
+        for key in ["transformer", "tae", "text_encoder", "tokenizer"] {
+            if recipe_str(r, key).is_none() {
+                return Err(JobError::validate(format!(
+                    "{}: recipe lacks {key} for longlive long",
+                    job.model.id
+                )));
+            }
+        }
+        argv.extend(["--transformer".into(), recipe_str(r, "transformer").unwrap().into()]);
+        for l in r.get("lora").and_then(Value::as_array).into_iter().flatten() {
+            argv.extend(["--lora".into(), py_str(l)]);
+        }
+        argv.extend([
+            "--tae".into(),
+            recipe_str(r, "tae").unwrap().into(),
+            "--text-encoder".into(),
+            recipe_str(r, "text_encoder").unwrap().into(),
+            "--tokenizer".into(),
+            recipe_str(r, "tokenizer").unwrap().into(),
+        ]);
+        argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
+        argv.extend(["--width".into(), job.width.to_string(), "--height".into(), job.height.to_string()]);
+    }
+    argv.extend([
+        "--frames".into(),
+        job.frames.to_string(),
+        "--seed".into(),
+        seed.to_string(),
+        "--prompt".into(),
+        job.prompt.clone(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+    ]);
+    Ok(argv)
+}
+
+/// `ltx generate` for one job (ltx-rs `crates/ltx-cli/src/run.rs`): writes
+/// `<out>.y4m` and, with audio, `<out>.wav`.
+pub fn ltx_generate_argv(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    out: &Path,
+    seed: i64,
+) -> JobResult<Vec<String>> {
+    let r = &job.model.recipe;
+    let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "generate".into(), "--backend".into(), s.backend.clone()];
+    if s.synthetic {
+        argv.push("--synthetic".into());
+    } else {
+        let Some(md) = recipe_str(r, "model_dir") else {
+            return Err(JobError::validate(format!("{}: recipe has no model_dir for ltx generate", job.model.id)));
+        };
+        argv.extend(["--model-dir".into(), md.into()]);
+        argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
+    }
+    argv.extend([
+        "--width".into(),
+        job.width.to_string(),
+        "--height".into(),
+        job.height.to_string(),
+        "--frames".into(),
+        job.frames.to_string(),
+        "--fps".into(),
+        job.fps_for().to_string(),
+        "--seed".into(),
+        seed.to_string(),
+    ]);
+    if !job.model.audio {
+        argv.push("--no-audio".into());
+    }
+    argv.extend(["--prompt".into(), job.prompt.clone(), "--out".into(), out.to_string_lossy().into_owned()]);
+    Ok(argv)
+}
+
 // ---- fastvideo -------------------------------------------------------------------
 
 /// `media_urls`: `first_image` / `last_image` / `audio` / `video` and
@@ -1530,6 +1655,49 @@ mod tests {
         let argv = fastwan_generate_argv(&j, &s, &c.knobs, Path::new("o.y4m"), 7).unwrap();
         let m = parse_flags(&argv[2..], FW_VALUE_FLAGS, FW_BOOL_FLAGS, &[]).unwrap();
         assert_eq!(flag_text(m.get("--cache-frames").unwrap()), "21");
+    }
+
+    #[test]
+    fn longlive_long_line_carries_the_recipe_knobs() {
+        let c = catalog();
+        let s = EngineSettings { longlive_bin: "/b/longlive".into(), ..Default::default() };
+        let job = |o: Value| {
+            c.validate(&json!({"engine": "longlive", "model": "longlive2-rs", "task": "long", "prompt": "a fox", "frames": 509, "seed": 3, "options": o}))
+                .unwrap()
+        };
+        let argv = longlive_long_argv(&job(json!({})), &s, &c.knobs, Path::new("o.y4m"), 3).unwrap();
+        assert_eq!(&argv[..6], ["/b/longlive", "long", "--backend", "cuda", "--variant", "longlive2"]);
+        assert!(!argv.contains(&"--weights".to_string()) && !argv.contains(&"--attn8".to_string()), "{argv:?}");
+        let m = parse_flags(&argv[2..], &["--transformer", "--tae", "--text-encoder", "--tokenizer", "--width", "--height", "--frames", "--seed", "--prompt", "--out", "--backend", "--variant"], &[], &[]).unwrap();
+        assert_eq!(flag_text(m.get("--frames").unwrap()), "509");
+        assert_eq!(flag_text(m.get("--width").unwrap()), "1280");
+        let fast = longlive_long_argv(&job(json!({"weights": "nvfp4", "attn8": "pv8"})), &s, &c.knobs, Path::new("o.y4m"), 3).unwrap();
+        let w = fast.iter().position(|a| a == "--weights").unwrap();
+        assert_eq!(fast[w + 1], "nvfp4");
+        let a = fast.iter().position(|a| a == "--attn8").unwrap();
+        assert_eq!(fast[a + 1], "pv8");
+        // LongLive 1.0 merges its LoRA.
+        let j1 = c.validate(&json!({"engine": "longlive", "model": "longlive-rs-1.0", "task": "long", "prompt": "p", "frames": 237})).unwrap();
+        let argv1 = longlive_long_argv(&j1, &s, &c.knobs, Path::new("o.y4m"), 1).unwrap();
+        assert!(argv1.windows(2).any(|w| w[0] == "--lora" && w[1].ends_with("longlive-1.3b-lora.safetensors")), "{argv1:?}");
+    }
+
+    #[test]
+    fn ltx_generate_line_carries_the_recipe_knobs_and_audio() {
+        let c = catalog();
+        let s = EngineSettings { ltx_bin: "/b/ltx".into(), ..Default::default() };
+        let j = c
+            .validate(&json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "a fox", "options": {"weights": "mxfp8", "attn8": "pv8"}}))
+            .unwrap();
+        let argv = ltx_generate_argv(&j, &s, &c.knobs, Path::new("out"), 5).unwrap();
+        assert_eq!(&argv[..6], ["/b/ltx", "generate", "--backend", "cuda", "--model-dir", "/workspace/w/ltx25"]);
+        let line = argv.join(" ");
+        assert!(line.contains("--weights mxfp8 --attn8 pv8"), "{line}");
+        assert!(line.contains("--frames 121 --fps 24"), "{line}");
+        assert!(!line.contains("--no-audio"), "{line}");
+        let syn = EngineSettings { synthetic: true, backend: "cpu".into(), ..s };
+        let argv = ltx_generate_argv(&j, &syn, &c.knobs, Path::new("out"), 5).unwrap();
+        assert!(argv.contains(&"--synthetic".to_string()) && !argv.contains(&"--model-dir".to_string()));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // polling; the form is generated from the catalog (form.js), the clip panel
 // is player.js, the history is session.js, the Worker's API is api.js.
 import * as api from "./api.js";
-import { families, familyById, modelById, defaultModel, taskLabel, taskSpec, knobDef, inlineLimit } from "./catalog.js";
+import { families, familyById, modelById, defaultModel, modelsForFamily, taskLabel, taskSpec, knobDef, inlineLimit } from "./catalog.js";
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
@@ -131,9 +131,29 @@ async function warmModel(modelId, onState) {
 function pickMode(m) {
   S.mode = ["live", "segments", "story"].includes(m) ? m : "clip";
   api.store(MODE_KEY, S.mode);
+  // A model the mode cannot run gives way to the family's first that can (the H3 family opens on
+  // FastH3 V2, text to video only: a story there picks h3-plug4); the cards say why the others cannot.
+  const fits = S.model && modelUnfit(S.model) ? modelsForFamily(S.cat, S.family).find((x) => !modelUnfit(x)) : null;
+  if (fits) pickModel(fits.id); else if (S.model) renderModels($("models"), S.cat, S.family, S.model.id, S.cardLimit, modelUnfit);
   renderMode();
   updateGo();
 }
+
+// Why `m` cannot run in the current mode, or null. A stream runs on fastvideo-rs's fv-serve; segments
+// and a story chain on the last frame, so an h3-engine model needs text to video and first-frame to
+// video (`h3-plug4`, `h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`); a fastvideo-rs model keeps its own
+// segment session and needs text to video.
+function modelUnfit(m) {
+  if (!m || !(liveMode() || segMode() || storyMode())) return null;
+  if (liveMode()) return m.engine === "fastvideo" ? null : "streams run on fastvideo-rs";
+  if (storyMode() ? storyModelOkFor(m) : segModelOkFor(m)) return null;
+  if (m.engine === "fastvideo") return "no text-to-video task";
+  if (m.engine !== "h3") return "fastvideo-rs or H3 models only";
+  if (m.hidden || m.cli_only) return "command line only";
+  return "no first-frame task";
+}
+// The Start button when the picked model cannot run in this mode.
+function unfitLabel() { return `Pick another model (${S.model.label}: ${modelUnfit(S.model)})`; }
 function liveMode() { return S.backend === "pod" && S.mode === "live"; }
 function segMode() { return S.backend === "pod" && S.mode === "segments"; }
 function storyMode() { return S.backend === "pod" && S.mode === "story"; }
@@ -184,7 +204,7 @@ async function nextSegment() {
   if (S.segBusy || !podReady()) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) { showSegError("Write the segment's prompt first."); $("prompt").focus(); return; }
-  if (!S.seg && !segModelOk()) { showSegError("Pick a fastvideo-rs model, or an H3 model that takes a first frame, first."); return; }
+  if (!S.seg && !segModelOk()) { showSegError(`${unfitLabel()}: segments chain on the last frame of the one before.`); return; }
   showSegError("");
   if (!S.seg) S.seg = { streamId: `str_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`, index: 0, model: S.model.id, items: [], current: null, restarted: false };
   const g = S.seg;
@@ -248,7 +268,8 @@ async function closeSegments() {
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
 // A story takes an h3-engine model that chains on the last frame, or a fastvideo-rs model that does text to video
 // (fv-serve keeps its state: LTX continues the shot, a causal model is one rollout).
-function storyModelOk() { const m = S.model; return !!m && !m.hidden && !m.cli_only && (segModelOk() && m.engine === "h3" || (m.engine === "fastvideo" && (m.tasks || []).includes("t2v"))); }
+function storyModelOk() { return storyModelOkFor(S.model); }
+function storyModelOkFor(m) { return !!m && !m.hidden && !m.cli_only && (segModelOkFor(m) && m.engine === "h3" || (m.engine === "fastvideo" && (m.tasks || []).includes("t2v"))); }
 function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
 function renderStory() {
   const g = S.story, v = g?.view;
@@ -260,7 +281,7 @@ function renderStory() {
   const live = !!v && !["stopped", "ended"].includes(v.state);
   $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
   renderWriters();
-  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? unfitLabel() : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
   $("story-list").innerHTML = (v?.segments || []).map((it) => `<div class="item${it.index === g.current ? " current" : ""}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.cut ? " · cut" : ""}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.expanded_by === "fallback" ? " · as written" : ""}</span><span class="p">${esc(it.error ? `${it.error}` : (it.summary || it.prompt || "").slice(0, 90))}</span></div>`).join("");
@@ -493,8 +514,8 @@ async function stopStory() {
 function liveModelOk() { return !!S.model && S.model.engine === "fastvideo"; }
 // A segment stream also takes an h3-engine model that does text to video and first-frame to video: the pod
 // renders each segment from the last frame of the one before (the fastvideo-rs H3 build does not keep it).
-function segModelOk() {
-  const m = S.model;
+function segModelOk() { return segModelOkFor(S.model); }
+function segModelOkFor(m) {
   return !!m && (m.engine === "fastvideo" || (m.engine === "h3" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v") && (m.tasks || []).includes("fl2v")));
 }
 function renderLive() {
@@ -809,7 +830,7 @@ function pickFamily(id, keepModel) {
 function pickModel(id) {
   const m = modelById(S.cat, id); if (!m) return;
   S.model = m;
-  renderModels($("models"), S.cat, S.family, m.id, S.cardLimit);
+  renderModels($("models"), S.cat, S.family, m.id, S.cardLimit, modelUnfit);
   const saved = loadForm().byModel?.[m.id] || {};
   S.values = { ...knobDefaults(S.cat, m), ...(saved.values || {}) };
   for (const k of Object.keys(S.values)) if (!(m.knobs || []).includes(k)) delete S.values[k];
@@ -846,20 +867,20 @@ function updateGo() {
     renderStory();
     const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk();
     $("go").disabled = !ok;
-    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? "Pick an H3 or fastvideo-rs model" : "Start story";
+    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? unfitLabel() : "Start story";
     return;
   }
   if (segMode()) {
     const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk());
     $("go").disabled = !ok;
-    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? "Pick a fastvideo-rs or H3 model" : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
+    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? unfitLabel() : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
     return;
   }
   if (liveMode()) {
     const live = !!S.stream && !isLiveTerminal(S.stream);
     const ok = liveModelOk() && !S.locked && !S.streamBusy && podReady() && !live;
     $("go").disabled = !ok;
-    $("go").textContent = S.streamBusy ? warmLabel(S.warm) : live ? "Stream running" : !podReady() ? "Start the pod first" : !liveModelOk() ? "Pick a fastvideo-rs model" : "Start stream";
+    $("go").textContent = S.streamBusy ? warmLabel(S.warm) : live ? "Stream running" : !podReady() ? "Start the pod first" : !liveModelOk() ? unfitLabel() : "Start stream";
     return;
   }
   const ok = !!S.model && !S.locked && !S.busy && podReady();
@@ -1216,7 +1237,7 @@ $("pod-hours").onchange = syncPick;
 $("families").onclick = (e) => { const f = e.target.closest("[data-family]")?.dataset.family; if (f) pickFamily(f); };
 $("models").onclick = (e) => {
   const more = e.target.closest("[data-more]");
-  if (more) { S.cardLimit = more.dataset.more === "all" ? 0 : CARD_LIMIT; renderModels($("models"), S.cat, S.family, S.model?.id, S.cardLimit); return; }
+  if (more) { S.cardLimit = more.dataset.more === "all" ? 0 : CARD_LIMIT; renderModels($("models"), S.cat, S.family, S.model?.id, S.cardLimit, modelUnfit); return; }
   const m = e.target.closest("[data-model]")?.dataset.model; if (m && m !== S.model?.id) pickModel(m);
 };
 $("tasks").onclick = (e) => { const t = e.target.closest("[data-task]")?.dataset.task; if (t) pickTask(t); };

@@ -221,6 +221,14 @@ no volume, `fasth3-4step-vsa` fetching `h3-base`). Now:
   then does the button say "Starting…". The pod line shows "downloading weights" (with the same
   figures) whenever `/health` reports a fetch, whoever started it. `tests/screenshot.cjs --story`
   drives the state against the mock (`docs/screenshot-downloading.png`).
+- **A warm-up is idempotent** (2026-12-09, the first story through the new page): the pod's
+  `POST /warm` answers a warm-up that is loading, or ready and still holding (fv-serve resident
+  with the model, `fastvideo::is_resident`; the trees linked, `WeightsResolver::model_present`),
+  with that entry (200). Before, any state but `loading` started a new one, so the Worker's look
+  before `/story` turned every ready model back into `loading` and answered "fasth3-4step-vsa is
+  not ready yet: loading the model" on every start. The Worker's look is a `GET /warm/<model>`
+  now (a `POST /warm` only when the pod has no warm-up for the model), so it also works against
+  a pod still running the older image.
 
 ## Host RAM
 

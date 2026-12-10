@@ -85,6 +85,24 @@ pub fn process_of(model: &crate::catalog::Model) -> String {
         .unwrap_or_else(|| model.recipe.get("variant").map(py_str).unwrap_or_default())
 }
 
+/// Whether fv-serve is up with `model` resident: its process group's sidecar alive and
+/// holding this variant (`note_variant`). A finished warm-up stays ready while this holds;
+/// a swap to a sibling or a dead sidecar means the next `POST /warm` warms it again.
+pub fn is_resident(
+    sidecars: &crate::sidecar::SidecarManager,
+    model: &crate::catalog::Model,
+    fv_fake: bool,
+) -> bool {
+    let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
+    let key = format!("{KEY}:{}", process_of(model));
+    sidecars.variant_of(&key).as_deref() == Some(variant.as_str())
+        && (fv_fake
+            || sidecars
+                .get(ENGINE)
+                .map(|c| c.alive() && c.key == key)
+                .unwrap_or(false))
+}
+
 /// The variants that share `variant`'s process, the requested one first;
 /// `[variant]` alone when the catalog is not at hand (unit tests).
 pub fn group_members(models: &[crate::catalog::Model], variant: &str) -> Vec<String> {

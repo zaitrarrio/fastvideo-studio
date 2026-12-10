@@ -49,7 +49,9 @@ DELETE /story/{id}                 stop; the stream and its segments are dropped
 ```
 
 The weights come first. On the Worker, `POST /api/story` looks at the model's warm-up
-(`POST /warm` on the pod) and answers 503 naming the phase while the weights are still
+(`GET /warm/<model>` on the pod; `POST /warm` starts one only when the pod has none, and the pod
+answers a finished warm-up it still holds rather than starting it again) and answers 503 naming
+the phase while the weights are still
 downloading, staging or loading, so a story is never opened on a cold model to sit idle through a
 130 GB fetch; the page starts the warm-up itself (`POST /api/pod/warm`, polled through
 `GET /api/pod/warm/<model>`) and shows "Downloading weights for h3-base: 40 GB of 130 GB, …" until
@@ -81,7 +83,12 @@ in script mode). Events: `stream.started`, `direction.queued`, `direction.reject
 `continuity.reanchor`, `stream.paused`, `stream.resumed`, `stream.ended`, `stream.stopped`.
 
 Models: an h3-engine model that does text to video and first-frame to video (`h3-plug4`,
-`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`). A segment is at least 124 frames (5.2 s). Clips are
+`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`), or a fastvideo-rs model that does text to video (its
+fv-serve keeps the segment session). FastH3 V2 / V1 / Trim on the h3 engine are text to video
+only and cannot chain: on the page a story or segments mode dims such a card with the reason ("no
+first-frame task"), the Start button says "Pick another model (FastH3 V2 · 8 steps: no
+first-frame task)", and picking the mode on such a model moves to the family's first model that
+fits (2026-12-10, reported as "h3-rs models always disabled"). A segment is at least 124 frames (5.2 s). Clips are
 rendered tens of seconds each, slower than playback: `lookahead` and `bufferSegments` hide it
 only once the stream is ahead.
 

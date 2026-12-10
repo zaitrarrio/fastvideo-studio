@@ -49,17 +49,17 @@ ENV PATH=/root/.cargo/bin:${PATH}
 FROM rust-builder AS engines
 ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
-# Pinned commits of branch claude/wizardly-clarke-1a2jta: the `cuda-13` feature
-# (h3-rs PR #6, fastwan-rs PR #7) on top of serve's per-request inputs.
+# Images pin merged work only: commits of each engine's main.
+# h3-rs: the `cuda-13` feature (h3-rs PR #6) on top of serve's per-request inputs.
 ARG H3_REF=697fb9a9289f84ae6c6120d87ff284edcb9effdf
-ARG FASTWAN_REF=b50c8420b0a6fdcb017a52398cfc3894b9956019
+# fastwan-rs main after #21 (pinned upload ring, lazy step events).
+ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
 ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
-# NOT YET MERGED WORK, to be replaced by commits of main before this merges:
-# longlive-rs's `cuda-13` feature (zaitrarrio/longlive-rs#10) and ltx-rs's
-# pinned upload ring (zaitrarrio/ltx-rs#10). Images pin merged
-# work only.
-ARG LONGLIVE_REF=ba8edb9062d65aeac4adca39952114f5bb08cd5e
+# longlive-rs main after #10 (the `cuda-13` feature, pinned upload ring).
+ARG LONGLIVE_REF=8d8b8210b673ffb6ea69f8bf7508a40b515b28d4
+# NOT YET MERGED WORK, to be replaced by ltx-rs main before this merges:
+# ltx-rs's pinned upload ring (zaitrarrio/ltx-rs#10).
 ARG LTX_REF=e67dd0e1b13a8775d05c55c06b40c64fecf046e7
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \

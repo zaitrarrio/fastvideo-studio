@@ -27,7 +27,7 @@ PROMPT_OPTIONAL_TASKS = ("extend", "retake", "a2v")
 MEDIA_INPUT_KEYS = ("first_image", "last_image", "references", "audio", "video", "draft")
 MAX_REFERENCES = 12
 # Knob-id prefixes per engine: `options` keys may be short (`weights`) or full (`h3.weights`).
-KNOB_PREFIX = {"h3": "h3", "fastwan": "fw", "fastvideo": "fv"}
+KNOB_PREFIX = {"h3": "h3", "fastwan": "fw", "fastvideo": "fv", "longlive": "ll", "ltx": "ltx"}
 # Knobs any engine's model may list (`expand.prompt`: the worker handles them,
 # no `cli` / `field`). The page sends them by short name like the others.
 SHARED_KNOB_PREFIXES = ("expand",)

@@ -58,9 +58,8 @@ ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
 ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
 # longlive-rs main after #10 (the `cuda-13` feature, pinned upload ring).
 ARG LONGLIVE_REF=8d8b8210b673ffb6ea69f8bf7508a40b515b28d4
-# NOT YET MERGED WORK, to be replaced by ltx-rs main before this merges:
-# ltx-rs's pinned upload ring (zaitrarrio/ltx-rs#10).
-ARG LTX_REF=e67dd0e1b13a8775d05c55c06b40c64fecf046e7
+# ltx-rs main after #10 (pinned upload ring).
+ARG LTX_REF=fcc5924e1748f2ed13d5f902996db44eb4362cff
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \
     set -eu; \

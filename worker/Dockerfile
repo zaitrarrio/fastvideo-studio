@@ -50,8 +50,8 @@ FROM rust-builder AS engines
 ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
 # Images pin merged work only: commits of each engine's main.
-# h3-rs: the `cuda-13` feature (h3-rs PR #6) on top of serve's per-request inputs.
-ARG H3_REF=697fb9a9289f84ae6c6120d87ff284edcb9effdf
+# h3-rs main after #19 (pinned upload ring, lazy step events).
+ARG H3_REF=4ff24a161e6a0afdac4effee520c07b4ddae1ac9
 # fastwan-rs main after #21 (pinned upload ring, lazy step events).
 ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git

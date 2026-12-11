@@ -2,7 +2,8 @@
 # fastvideo-studio worker image, the smallest that runs the three engines:
 #
 #   engines  ubuntu:22.04 + rustup (glibc 2.35, the final stage's) builds `h3`
-#            (h3-rs) and `fastwan` (fastwan-rs) with `--features cuda-13`:
+#            (h3-rs), `fastwan` (fastwan-rs), `longlive` (longlive-rs) and
+#            `ltx` (ltx-rs) with `--features cuda-13`:
 #            cudarc binds CUDA 13 and loads the libraries at run time, so the
 #            three binaries share one runtime (no second 12.8 set, no wheels).
 #   fv       the fastvideo-rs serve image, used only as a file source: fv-serve,
@@ -20,7 +21,8 @@
 #            Qwen3-VL-4B-Instruct fetched from R2 on first use. Not copied:
 #            fv-boot, perl, apt lists, the Python reference tree (worker/).
 #
-#   docker build -f worker/Dockerfile --build-arg H3_REF=<sha> --build-arg FASTWAN_REF=<sha> -t fastvideo-studio-worker .
+#   docker build -f worker/Dockerfile --build-arg H3_REF=<sha> --build-arg FASTWAN_REF=<sha> \
+#     --build-arg LONGLIVE_REF=<sha> --build-arg LTX_REF=<sha> -t fastvideo-studio-worker .
 
 # fastvideo-rs's CUDA serve image, pinned to the build of main that has the WHIP candidate-order fix
 # (fastvideo-rs#279, 31a13da): with the older base (fv-serve 0.1.87, 2026-10-29) a live stream to Cloudflare Stream
@@ -47,10 +49,17 @@ ENV PATH=/root/.cargo/bin:${PATH}
 FROM rust-builder AS engines
 ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
-# Pinned commits of branch claude/wizardly-clarke-1a2jta: the `cuda-13` feature
-# (h3-rs PR #6, fastwan-rs PR #7) on top of serve's per-request inputs.
+# Images pin merged work only: commits of each engine's main.
+# h3-rs: the `cuda-13` feature (h3-rs PR #6) on top of serve's per-request inputs.
 ARG H3_REF=697fb9a9289f84ae6c6120d87ff284edcb9effdf
-ARG FASTWAN_REF=b50c8420b0a6fdcb017a52398cfc3894b9956019
+# fastwan-rs main after #21 (pinned upload ring, lazy step events).
+ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
+ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
+ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
+# longlive-rs main after #10 (the `cuda-13` feature, pinned upload ring).
+ARG LONGLIVE_REF=8d8b8210b673ffb6ea69f8bf7508a40b515b28d4
+# ltx-rs main after #10 (pinned upload ring).
+ARG LTX_REF=fcc5924e1748f2ed13d5f902996db44eb4362cff
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \
     set -eu; \
@@ -58,9 +67,14 @@ RUN --mount=type=secret,id=repo_token,required=false \
     fetch() { git init -q "$2" && git -C "$2" remote add origin "$1" && git -C "$2" fetch -q --depth 1 origin "$3" && git -C "$2" checkout -q FETCH_HEAD; }; \
     H3="$(echo "$H3_REPO" | sed "s#https://github.com/#$(auth)#")"; \
     FW="$(echo "$FASTWAN_REPO" | sed "s#https://github.com/#$(auth)#")"; \
+    LL="$(echo "$LONGLIVE_REPO" | sed "s#https://github.com/#$(auth)#")"; \
+    LT="$(echo "$LTX_REPO" | sed "s#https://github.com/#$(auth)#")"; \
     fetch "$H3" h3-rs "$H3_REF"; fetch "$FW" fastwan-rs "$FASTWAN_REF"; \
+    fetch "$LL" longlive-rs "$LONGLIVE_REF"; fetch "$LT" ltx-rs "$LTX_REF"; \
     git -C h3-rs remote set-url origin "$H3_REPO"; git -C fastwan-rs remote set-url origin "$FASTWAN_REPO"; \
-    git -C h3-rs rev-parse HEAD > /src/h3.sha; git -C fastwan-rs rev-parse HEAD > /src/fastwan.sha
+    git -C longlive-rs remote set-url origin "$LONGLIVE_REPO"; git -C ltx-rs remote set-url origin "$LTX_REPO"; \
+    git -C h3-rs rev-parse HEAD > /src/h3.sha; git -C fastwan-rs rev-parse HEAD > /src/fastwan.sha; \
+    git -C longlive-rs rev-parse HEAD > /src/longlive.sha; git -C ltx-rs rev-parse HEAD > /src/ltx.sha
 RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/h3-rs/target \
     cd h3-rs && cargo build --release -p h3-cli --no-default-features --features cuda-13 \
@@ -69,7 +83,16 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/fastwan-rs/target \
     cd fastwan-rs && cargo build --release -p fastwan-cli --features cuda-13 \
  && cp target/release/fastwan /out/fastwan
-RUN strip /out/h3 /out/fastwan && /out/h3 --help >/dev/null && /out/fastwan --help >/dev/null && ls -l /out
+RUN --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/src/longlive-rs/target \
+    cd longlive-rs && cargo build --release -p longlive-cli --no-default-features --features cuda-13 \
+ && cp target/release/longlive /out/longlive
+RUN --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/src/ltx-rs/target \
+    cd ltx-rs && cargo build --release -p ltx-cli --no-default-features --features cuda-13 \
+ && cp target/release/ltx /out/ltx
+RUN strip /out/h3 /out/fastwan /out/longlive /out/ltx \
+ && for b in h3 fastwan longlive ltx; do /out/$b --help >/dev/null; done && ls -l /out
 
 # ---- stage 1b: the worker binary (worker-rs/, the Rust port of handler.py) -----
 FROM rust-builder AS studio
@@ -121,9 +144,9 @@ RUN echo /usr/local/cuda-13.4/lib64 > /etc/ld.so.conf.d/cuda.conf && ldconfig \
              /usr/local/cuda-13.4/lib64/libnvrtc.so.13 $(ls /usr/lib/x86_64-linux-gnu/libcudnn.so.9 2>/dev/null); do \
       if ldd "$f" | grep 'not found' | grep -v libcuda.so; then echo "unresolved: $f"; exit 1; fi; done \
  && ffmpeg -hide_banner -encoders | grep -q ' libx264 ' && ffmpeg -hide_banner -encoders | grep -q ' aac '
-COPY --from=engines /out/h3 /out/fastwan /opt/studio/bin/
-COPY --from=engines /src/h3.sha /src/fastwan.sha /opt/studio/
-RUN for f in /opt/studio/bin/h3 /opt/studio/bin/fastwan; do \
+COPY --from=engines /out/h3 /out/fastwan /out/longlive /out/ltx /opt/studio/bin/
+COPY --from=engines /src/h3.sha /src/fastwan.sha /src/longlive.sha /src/ltx.sha /opt/studio/
+RUN for f in /opt/studio/bin/h3 /opt/studio/bin/fastwan /opt/studio/bin/longlive /opt/studio/bin/ltx; do \
       if ldd "$f" | grep 'not found'; then echo "unresolved: $f"; exit 1; fi; "$f" --help >/dev/null; done
 COPY catalog/catalog.json /opt/studio/catalog/catalog.json
 COPY worker/configs/fastvideo.toml /opt/studio/configs/fastvideo.toml

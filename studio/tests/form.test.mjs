@@ -19,7 +19,7 @@ function state(model, extra = {}) {
 
 describe("catalog lookups", () => {
   test("families come in the Studio order and hide hidden models", () => {
-    assert.deepEqual(families(catalog).map((f) => f.id), ["h3", "fastwan", "ltx", "wan", "fv-h3"]);
+    assert.deepEqual(families(catalog).map((f) => f.id), ["h3", "fastwan", "longlive", "ltx-rs", "ltx", "wan", "fv-h3"]);
     const fwModels = modelsForFamily(catalog, "fastwan").map((m) => m.id);
     assert.ok(!fwModels.includes("history-forcing-1.3b"), "hidden models are left out");
     assert.equal(fwModels[0], "fastwan-1.3b", "the recommended model comes first");
@@ -202,5 +202,31 @@ describe("aspect ratios", () => {
     for (const [w, h] of [[1344, 768], [832, 480], [1280, 720], [512, 512]]) {
       assert.match(apiRatio(w, h), /^[1-9][0-9]*:[1-9][0-9]*$/);
     }
+  });
+});
+
+describe("longlive-rs and ltx-rs recipes", () => {
+  const ll2 = modelById(catalog, "longlive2-rs");
+  const ltx = modelById(catalog, "ltx25-rs");
+  test("the defaults carry no recipe flag", () => {
+    const st = state(ll2);
+    const line = cliLine(catalog, ll2, buildRequest(catalog, ll2, st), st);
+    assert.match(line, /^longlive long --backend cuda --variant longlive2 /);
+    assert.doesNotMatch(line, /--weights|--attn8/);
+  });
+  test("the fast recipes are selectable", () => {
+    const st = state(ll2);
+    st.values["ll.weights"] = "nvfp4";
+    st.values["ll.attn8"] = "pv8";
+    const req = buildRequest(catalog, ll2, st);
+    assert.equal(req.options.weights, "nvfp4");
+    assert.equal(req.options.attn8, "pv8");
+    assert.match(cliLine(catalog, ll2, req, st), /--weights nvfp4 --attn8 pv8/);
+    const sx = state(ltx);
+    sx.values["ltx.weights"] = "mxfp8";
+    sx.values["ltx.attn8"] = "pv8";
+    const line = cliLine(catalog, ltx, buildRequest(catalog, ltx, sx), sx);
+    assert.match(line, /^ltx generate --backend cuda --model-dir \/workspace\/w\/ltx25 --weights mxfp8 --attn8 pv8 /);
+    assert.match(line, /--frames 121 --fps 24/);
   });
 });

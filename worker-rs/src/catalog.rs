@@ -69,6 +69,8 @@ pub fn knob_prefix(engine: &str) -> &'static str {
     match engine {
         "h3" => "h3",
         "fastwan" => "fw",
+        "longlive" => "ll",
+        "ltx" => "ltx",
         "fastvideo" => "fv",
         _ => "",
     }

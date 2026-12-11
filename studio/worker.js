@@ -307,7 +307,7 @@ export function warmPhaseText(s) {
 // Every model the pod can warm: a fastvideo-rs one is staged and its fv-serve started; an h3 /
 // fastwan one has its weights fetched and staged (its engine starts with the first job).
 function warmable(id) {
-  return catalog.models.find((m) => m.id === id && ["fastvideo", "h3", "fastwan"].includes(m.engine) && !m.hidden);
+  return catalog.models.find((m) => m.id === id && ["fastvideo", "h3", "fastwan", "longlive", "ltx"].includes(m.engine) && !m.hidden);
 }
 
 // The page's warm-up: `POST /api/pod/warm {model}` starts it and answers its state at once (202

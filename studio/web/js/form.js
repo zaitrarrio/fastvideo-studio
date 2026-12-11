@@ -228,6 +228,41 @@ function fastwanLine(cat, model, req, state) {
   return a.join(" ");
 }
 
+// longlive-rs / ltx-rs: one CLI run per job; their engines' defaults (bf16 weights, attention
+// off) carry no flag, as in worker-rs `flags::recipe_knob_flags`.
+function recipeKnobFlags(cat, model, values, engine) {
+  const a = knobFlags(cat, model, values, engine);
+  const out = [];
+  for (let i = 0; i < a.length; i++) {
+    if ((a[i] === "--weights" && a[i + 1] === "native") || (a[i] === "--attn8" && a[i + 1] === "off")) { i++; continue; }
+    out.push(a[i]);
+  }
+  return out;
+}
+
+function longliveLine(cat, model, req, state) {
+  const r = model.recipe || {};
+  const a = ["longlive", "long", "--backend", "cuda", "--variant", r.variant || model.id, "--transformer", r.transformer];
+  for (const l of r.lora || []) a.push("--lora", l);
+  a.push("--tae", r.tae, "--text-encoder", r.text_encoder, "--tokenizer", r.tokenizer);
+  a.push(...recipeKnobFlags(cat, model, state.values, "longlive"));
+  a.push("--width", String(req.width), "--height", String(req.height), "--frames", String(req.frames));
+  if (req.seed != null) a.push("--seed", String(req.seed));
+  a.push("--prompt", shellQuote(req.prompt));
+  return a.join(" ");
+}
+
+function ltxLine(cat, model, req, state) {
+  const r = model.recipe || {};
+  const a = ["ltx", "generate", "--backend", "cuda", "--model-dir", r.model_dir];
+  a.push(...recipeKnobFlags(cat, model, state.values, "ltx"));
+  a.push("--width", String(req.width), "--height", String(req.height), "--frames", String(req.frames), "--fps", String(model.fps));
+  if (req.seed != null) a.push("--seed", String(req.seed));
+  if (!model.audio) a.push("--no-audio");
+  a.push("--prompt", shellQuote(req.prompt));
+  return a.join(" ");
+}
+
 const FV_INPUTS = { first_image: "image_url", last_image: "last_image_url", audio: "audio_url", video: "video_url", draft: "video_url" };
 
 function fastvideoLine(cat, model, req, state) {
@@ -251,6 +286,8 @@ function fastvideoLine(cat, model, req, state) {
 export function cliLine(cat, model, req, state) {
   if (model.engine === "h3") return h3Line(cat, model, req, state);
   if (model.engine === "fastwan") return fastwanLine(cat, model, req, state);
+  if (model.engine === "longlive") return longliveLine(cat, model, req, state);
+  if (model.engine === "ltx") return ltxLine(cat, model, req, state);
   return fastvideoLine(cat, model, req, state);
 }
 

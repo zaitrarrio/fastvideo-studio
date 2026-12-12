@@ -1,0 +1,231 @@
+{
+ "model": "fastwan21-1.3b",
+ "id": "story_17d0b29ca2eb",
+ "request": {
+  "title": "test fastwan21-1.3b",
+  "world": {
+   "premise": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm.",
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "generation": {
+   "model": "fastwan21-1.3b",
+   "segmentSeconds": 4,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  }
+ },
+ "adopted": false,
+ "state": {
+  "id": "story_17d0b29ca2eb",
+  "title": "test fastwan21-1.3b",
+  "state": "ended",
+  "model": "fastwan21-1.3b",
+  "steering": {
+   "code": "<code>",
+   "channels": [
+    "api",
+    "web",
+    "sms",
+    "whatsapp"
+   ]
+  },
+  "mode": "director",
+  "generation": {
+   "continuity": "native",
+   "segmentSeconds": 4.0,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  },
+  "world": {
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "segments": [
+   {
+    "index": 0,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues its journey through the birch forest, moving steadily toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s paws crunching through snow as it steps between slender birch trunks the fox lifts its head, scanning the canopy, then turns left, following a narrow path between two trees Camera: steady medium shot, low angle, tracking the fox\u2019s forward motion Lighting: dappled winter light filtering through snow-laden branches Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches No spoken words. Music: a slow, melancholic violin melody, barely audible beneath ambient sounds nature documentary, 35mm, soft dawn light, shallow depth of field.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054582915,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054583749
+   },
+   {
+    "index": 1,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues its journey through the birch forest, moving steadily toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s paws crunch through snow as it steps between slender birch trunks, head slightly lowered as if sensing the ground beneath it. The fox\u2019s tail flicks gently as it adjusts its gait, shifting weight from left to right paw, pressing deeper into the snow to avoid slipping. Its ears twitch toward a faint rustle from the right. Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches, a low, metallic click as the fox\u2019s claws grip snow with slight resistance. No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054587196,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054588029
+   },
+   {
+    "index": 2,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues forward, adjusting its path in response to a subtle environmental shift.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s paws crunch through snow as it steps between slender birch trunks, head slightly lowered as if sensing the ground beneath it. The fox\u2019s tail flicks gently as it adjusts its gait, shifting weight from left to right paw, pressing deeper into the snow to avoid slipping. Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches, a low, metallic click as the fox\u2019s claws grip snow with slight resistance, followed by a sudden, sharp *snick* of a twig snapping underfoot No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054592001,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054592847
+   }
+  ],
+  "queued": 0,
+  "watched": 0,
+  "ready": 0,
+  "lastEvent": 8,
+  "startedMs": 1797054579139,
+  "resumedFrom": null
+ },
+ "events": [
+  {
+   "seq": 1,
+   "at_ms": 1797054579139,
+   "type": "stream.started",
+   "data": {
+    "model": "fastwan21-1.3b",
+    "continuity": "native",
+    "lookahead": 1,
+    "mode": "director"
+   }
+  },
+  {
+   "seq": 2,
+   "at_ms": 1797054582915,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 0,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 3583,
+    "summary": "The fox continues its journey through the birch forest, moving steadily toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s paws crunching through snow as it steps between slender birch trunks the fox lifts its head, scanning the canopy, then turns left, following a narrow path between two trees Camera: steady medium shot, low angle, tracking the fox\u2019s forward motion Lighting: dappled winter light filtering through snow-laden branches Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches No spoken words. Music: a slow, melancholic violin melody, barely audible beneath ambient sounds nature documentary, 35mm, soft dawn light, shallow depth of field."
+   }
+  },
+  {
+   "seq": 3,
+   "at_ms": 1797054583749,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 0,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 4,
+   "at_ms": 1797054587196,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 1,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 3249,
+    "summary": "The fox continues its journey through the birch forest, moving steadily toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s paws crunch through snow as it steps between slender birch trunks, head slightly lowered as if sensing the ground beneath it. The fox\u2019s tail flicks gently as it adjusts its gait, shifting weight from left to right paw, pressing deeper into the snow to avoid slipping. Its ears twitch toward a faint rustle from the right. Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches, a low, metallic click as the fox\u2019s claws grip snow with slight resistance. No spoken words."
+   }
+  },
+  {
+   "seq": 5,
+   "at_ms": 1797054588029,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 1,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 6,
+   "at_ms": 1797054592001,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 2,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 3753,
+    "summary": "The fox continues forward, adjusting its path in response to a subtle environmental shift.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s paws crunch through snow as it steps between slender birch trunks, head slightly lowered as if sensing the ground beneath it. The fox\u2019s tail flicks gently as it adjusts its gait, shifting weight from left to right paw, pressing deeper into the snow to avoid slipping. Sound: crunching snow, distant wind whistling through the forest, soft rustle of branches, a low, metallic click as the fox\u2019s claws grip snow with slight resistance, followed by a sudden, sharp *snick* of a twig snapping underfoot No spoken words."
+   }
+  },
+  {
+   "seq": 7,
+   "at_ms": 1797054592847,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 2,
+    "error": "`fastwan21-1.3b` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 8,
+   "at_ms": 1797054592847,
+   "type": "stream.ended",
+   "data": {
+    "segments": 3,
+    "reason": "max_segments"
+   }
+  }
+ ]
+}

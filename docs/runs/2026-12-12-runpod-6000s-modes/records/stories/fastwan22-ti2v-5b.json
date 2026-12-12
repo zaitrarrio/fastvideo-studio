@@ -1,0 +1,289 @@
+{
+ "model": "fastwan22-ti2v-5b",
+ "id": "story_ec9fa2ee34bb",
+ "request": {
+  "title": "test fastwan22-ti2v-5b",
+  "world": {
+   "premise": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm.",
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "generation": {
+   "model": "fastwan22-ti2v-5b",
+   "segmentSeconds": 4,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  }
+ },
+ "adopted": false,
+ "state": {
+  "id": "story_ec9fa2ee34bb",
+  "title": "test fastwan22-ti2v-5b",
+  "state": "ended",
+  "model": "fastwan22-ti2v-5b",
+  "steering": {
+   "code": "<code>",
+   "channels": [
+    "api",
+    "web",
+    "sms",
+    "whatsapp"
+   ]
+  },
+  "mode": "director",
+  "generation": {
+   "continuity": "native",
+   "segmentSeconds": 4.0,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  },
+  "world": {
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "segments": [
+   {
+    "index": 0,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "the fox continues its path through the birch forest, snow crunching under its paws as it moves toward the den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s tail flicks as it steps forward, snowflakes swirling around its legs, the forest\u2019s bare branches catching the early sun. the fox\u2019s paws sink into the snow, each step crunching softly as it navigates the narrow path between birch trunks. Camera: low-angle, tracking alongside the fox\u2019s movement, steady and unbroken. Lighting: soft, diffused winter light filtering through the trees, casting long, pale shadows. Sound: crunching snow, distant wind whispering through branches, occasional rustle of snow settling on twigs. No spoken words. Music: a faint, haunting fiddle melody, slow and melancholic, echoing the quietness of the forest.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_82b77e8fe4f844f6a02d71ee6475e94a",
+    "video_url": "<url>",
+    "duration_sec": 4.041666666666667,
+    "error": null,
+    "planned_at_ms": 1797053238715,
+    "submitted_at_ms": 1797053239550,
+    "done_at_ms": 1797053244260
+   },
+   {
+    "index": 1,
+    "direction_id": "d1",
+    "source_ids": [
+     "d1"
+    ],
+    "summary": "The fox reacts to an auditory threat and sprints toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s body tenses, ears pricking forward as a sharp snap echoes from the left \u2014 it doesn\u2019t stop, doesn\u2019t look back \u2014 it launches forward with a burst of motion, paws pounding the snow in a frantic rhythm, its tail whipping behind it like a flag of urgency. Sound: crunching snow intensifies, now sharp and urgent; the wind howls faintly, catching the fox\u2019s breath as it runs, the snap echoes once more \u2014 louder, closer \u2014 then a sudden, wet crunch as the fox\u2019s paws hit a hidden ice patch. distant branches creak as the fox passes them, the sound of snow settling on twigs now almost drowned out by its own paws. No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_3f7998e8d47f4865879a5701f31a2cf8",
+    "video_url": "<url>",
+    "duration_sec": 4.0,
+    "error": null,
+    "planned_at_ms": 1797053249524,
+    "submitted_at_ms": 1797053250325,
+    "done_at_ms": 1797053255002
+   },
+   {
+    "index": 2,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues sprinting toward its den, snow flying under its paws as it veers slightly to avoid a fallen branch, its tail still whipping behind it in a blur of urgency.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s body remains in full sprint, paws pounding the snow in a frantic rhythm, its tail whipping behind it like a flag of urgency \u2014 it veers slightly to the right, avoiding a fallen branch that snaps under its weight, snow spraying from its path as Sound: The crunching of snow intensifies, now layered with the sharp snap of the branch snapping beneath the fox\u2019s paw, followed by a sudden, wet crunch as it hits another patch of ice \u2014 the wind howls faintly, catching the fox\u2019s breath as it runs, the sound of snow settling on twigs now almost drowned out by its own paws. The fiddle melody continues, now trembling with tension. No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_7e03386ec8ac4c1788ce12ddb8cfe17d",
+    "video_url": "<url>",
+    "duration_sec": 4.0,
+    "error": null,
+    "planned_at_ms": 1797053259929,
+    "submitted_at_ms": 1797053260729,
+    "done_at_ms": 1797053265437
+   }
+  ],
+  "queued": 0,
+  "watched": 3,
+  "ready": 3,
+  "lastEvent": 13,
+  "startedMs": 1797053235873,
+  "resumedFrom": null
+ },
+ "events": [
+  {
+   "seq": 1,
+   "at_ms": 1797053235873,
+   "type": "stream.started",
+   "data": {
+    "model": "fastwan22-ti2v-5b",
+    "continuity": "native",
+    "lookahead": 1,
+    "mode": "director"
+   }
+  },
+  {
+   "seq": 2,
+   "at_ms": 1797053238715,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 0,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 2626,
+    "summary": "the fox continues its path through the birch forest, snow crunching under its paws as it moves toward the den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s tail flicks as it steps forward, snowflakes swirling around its legs, the forest\u2019s bare branches catching the early sun. the fox\u2019s paws sink into the snow, each step crunching softly as it navigates the narrow path between birch trunks. Camera: low-angle, tracking alongside the fox\u2019s movement, steady and unbroken. Lighting: soft, diffused winter light filtering through the trees, casting long, pale shadows. Sound: crunching snow, distant wind whispering through branches, occasional rustle of snow settling on twigs. No spoken words. Music: a faint, haunting fiddle melody, slow and melancholic, echoing the quietness of the forest."
+   }
+  },
+  {
+   "seq": 3,
+   "at_ms": 1797053239550,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 0,
+    "renderId": "fvseg_82b77e8fe4f844f6a02d71ee6475e94a",
+    "fromText": true
+   }
+  },
+  {
+   "seq": 4,
+   "at_ms": 1797053243514,
+   "type": "direction.queued",
+   "data": {
+    "directionId": "d1",
+    "channel": "api",
+    "queued": 1
+   }
+  },
+  {
+   "seq": 5,
+   "at_ms": 1797053244260,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 0,
+    "directionId": null,
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 6,
+   "at_ms": 1797053249524,
+   "type": "direction.accepted",
+   "data": {
+    "directionId": "d1",
+    "segmentIndex": 1,
+    "votes": 3,
+    "folded": [
+     "d1"
+    ]
+   }
+  },
+  {
+   "seq": 7,
+   "at_ms": 1797053249524,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 1,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 5060,
+    "summary": "The fox reacts to an auditory threat and sprints toward its den.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox\u2019s body tenses, ears pricking forward as a sharp snap echoes from the left \u2014 it doesn\u2019t stop, doesn\u2019t look back \u2014 it launches forward with a burst of motion, paws pounding the snow in a frantic rhythm, its tail whipping behind it like a flag of urgency. Sound: crunching snow intensifies, now sharp and urgent; the wind howls faintly, catching the fox\u2019s breath as it runs, the snap echoes once more \u2014 louder, closer \u2014 then a sudden, wet crunch as the fox\u2019s paws hit a hidden ice patch. distant branches creak as the fox passes them, the sound of snow settling on twigs now almost drowned out by its own paws. No spoken words."
+   }
+  },
+  {
+   "seq": 8,
+   "at_ms": 1797053250325,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 1,
+    "renderId": "fvseg_3f7998e8d47f4865879a5701f31a2cf8",
+    "fromText": false
+   }
+  },
+  {
+   "seq": 9,
+   "at_ms": 1797053255002,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 1,
+    "directionId": "d1",
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 10,
+   "at_ms": 1797053259929,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 2,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 4687,
+    "summary": "The fox continues sprinting toward its den, snow flying under its paws as it veers slightly to avoid a fallen branch, its tail still whipping behind it in a blur of urgency.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers The fox\u2019s body remains in full sprint, paws pounding the snow in a frantic rhythm, its tail whipping behind it like a flag of urgency \u2014 it veers slightly to the right, avoiding a fallen branch that snaps under its weight, snow spraying from its path as Sound: The crunching of snow intensifies, now layered with the sharp snap of the branch snapping beneath the fox\u2019s paw, followed by a sudden, wet crunch as it hits another patch of ice \u2014 the wind howls faintly, catching the fox\u2019s breath as it runs, the sound of snow settling on twigs now almost drowned out by its own paws. The fiddle melody continues, now trembling with tension. No spoken words."
+   }
+  },
+  {
+   "seq": 11,
+   "at_ms": 1797053260729,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 2,
+    "renderId": "fvseg_7e03386ec8ac4c1788ce12ddb8cfe17d",
+    "fromText": false
+   }
+  },
+  {
+   "seq": 12,
+   "at_ms": 1797053265437,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 2,
+    "directionId": null,
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 13,
+   "at_ms": 1797053265437,
+   "type": "stream.ended",
+   "data": {
+    "segments": 3,
+    "reason": "max_segments"
+   }
+  }
+ ]
+}

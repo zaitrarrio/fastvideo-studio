@@ -1,0 +1,147 @@
+{
+ "model": "h3-lightx2v-turbo",
+ "stream_id": "t-h3-lightx2v-turbo-1797052069",
+ "segments": [
+  {
+   "request": {
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "segment_index": 0,
+    "model": "h3-lightx2v-turbo",
+    "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "text",
+    "created_at": 1797052069,
+    "duration_sec": 4.458333333333333,
+    "error": null,
+    "finished_at": 1797052079,
+    "fps": 24,
+    "frames": 107,
+    "height": 480,
+    "id": "fvseg_6baea13843c74ff99af792872b08520b",
+    "metrics": {
+     "encode_ms": 351.81154,
+     "generation_ms": 8950.516736000001
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.458333333333333,
+    "planned_frames": 107,
+    "seam": null,
+    "segment_index": 0,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "segment_index": 1,
+    "model": "h3-lightx2v-turbo",
+    "prompt": "the fox stops at a frozen stream and looks up as snow begins to fall",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "anchor",
+    "created_at": 1797052082,
+    "duration_sec": 4.416666666666667,
+    "error": null,
+    "finished_at": 1797052095,
+    "fps": 24,
+    "frames": 106,
+    "height": 480,
+    "id": "fvseg_5e7b068c3f8d4723b15abfc385fb4228",
+    "metrics": {
+     "encode_ms": 351.74506,
+     "generation_ms": 13156.085125
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.416666666666667,
+    "planned_frames": 106,
+    "seam": {
+     "anchor_diff": 51.898,
+     "step_diff": 52.808
+    },
+    "segment_index": 1,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "segment_index": 2,
+    "model": "h3-lightx2v-turbo",
+    "prompt": "the fox leaps across the stream and disappears between the birches",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "anchor",
+    "created_at": 1797052097,
+    "duration_sec": 4.416666666666667,
+    "error": null,
+    "finished_at": 1797052107,
+    "fps": 24,
+    "frames": 106,
+    "height": 480,
+    "id": "fvseg_3946218f34ce47b291eed68cc0c0cf2c",
+    "metrics": {
+     "encode_ms": 355.696316,
+     "generation_ms": 9511.953101
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.416666666666667,
+    "planned_frames": 106,
+    "seam": {
+     "anchor_diff": 54.612,
+     "step_diff": 54.466
+    },
+    "segment_index": 2,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-h3-lightx2v-turbo-1797052069",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  }
+ ]
+}

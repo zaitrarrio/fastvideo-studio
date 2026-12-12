@@ -1,8 +1,9 @@
 // Which models the page offers for live streams, segments and stories (studio/web/js/catalog.js),
 // against the real catalog. The fastvideo lists follow fv-serve's rule (fastvideo-rs
 // `SegPath::of`: a causal model, or a clip model with image to video); on an RTX PRO 6000 pod
-// (2026-12-12) fasth3-trim-nvfp4's segments and story were refused with "can neither stream
-// causally nor build image-anchored clips" while its live stream played.
+// (2026-12-12) fasth3-trim-nvfp4, fasth3-v2-nvfp4, wan14b-plug-4step and fastwan21-1.3b each had
+// their segments refused with "can neither stream causally nor build image-anchored clips"; the
+// first three's live streams played.
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import catalog from "../../catalog/catalog.json" with { type: "json" };

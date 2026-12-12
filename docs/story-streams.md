@@ -88,7 +88,7 @@ fv-serve can chain (its segment session takes a causal model, `sfwan21-1.3b`, ma
 catalog, or a clip model that does image to video; fastvideo-rs `SegPath::of`). The text-only clip
 models `fasth3-trim-nvfp4`, `fasth3-v2-nvfp4`, `wan14b-plug-4step` and `fastwan21-1.3b` stream live
 but do not chain: fv-serve answers 400 "can neither stream causally nor build image-anchored clips"
-(seen for `fasth3-trim-nvfp4` on a pod, 2026-12-12; the other three by the same rule), so the page marks them "not causal and no image-to-video task"
+(seen for all four on an RTX PRO 6000 pod, 2026-12-12; the first three's live streams played), so the page marks them "not causal and no image-to-video task"
 (`catalog.js` `segmentsOk`, `studio/tests/modes.test.mjs`). FastH3 V2 / V1 / Trim on the h3 engine are text to video
 only and cannot chain: on the page a story or segments mode dims such a card with the reason ("no
 first-frame task"), the Start button says "Pick another model (FastH3 V2 · 8 steps: no

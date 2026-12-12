@@ -56,8 +56,8 @@ ARG H3_REF=78dc684e2fd3502171e1b596050c78500e657d95
 ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
 ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
-# longlive-rs with zaitrarrio/longlive-rs#13 (kernels loaded as a cubin: the image's NVRTC 13.4 PTX is refused by R595).
-ARG LONGLIVE_REF=84507b570796bb9d1c5f4791c229145040dbba46
+# longlive-rs main after #13 (kernels loaded as a cubin: the image's NVRTC 13.4 PTX is refused by R595).
+ARG LONGLIVE_REF=cc5ce39aad44bdd0bf7d26d7d139a4f523c04150
 # ltx-rs main after #10 (pinned upload ring).
 ARG LTX_REF=fcc5924e1748f2ed13d5f902996db44eb4362cff
 WORKDIR /src

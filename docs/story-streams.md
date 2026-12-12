@@ -83,8 +83,13 @@ in script mode). Events: `stream.started`, `direction.queued`, `direction.reject
 `continuity.reanchor`, `stream.paused`, `stream.resumed`, `stream.ended`, `stream.stopped`.
 
 Models: an h3-engine model that does text to video and first-frame to video (`h3-plug4`,
-`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`), or a fastvideo-rs model that does text to video (its
-fv-serve keeps the segment session). FastH3 V2 / V1 / Trim on the h3 engine are text to video
+`h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`), or a fastvideo-rs model that does text to video and that
+fv-serve can chain (its segment session takes a causal model, `sfwan21-1.3b`, marked `causal` in the
+catalog, or a clip model that does image to video; fastvideo-rs `SegPath::of`). The text-only clip
+models `fasth3-trim-nvfp4`, `fasth3-v2-nvfp4`, `wan14b-plug-4step` and `fastwan21-1.3b` stream live
+but do not chain: fv-serve answers 400 "can neither stream causally nor build image-anchored clips"
+(seen for `fasth3-trim-nvfp4` on a pod, 2026-12-12; the other three by the same rule), so the page marks them "not causal and no image-to-video task"
+(`catalog.js` `segmentsOk`, `studio/tests/modes.test.mjs`). FastH3 V2 / V1 / Trim on the h3 engine are text to video
 only and cannot chain: on the page a story or segments mode dims such a card with the reason ("no
 first-frame task"), the Start button says "Pick another model (FastH3 V2 · 8 steps: no
 first-frame task)", and picking the mode on such a model moves to the family's first model that

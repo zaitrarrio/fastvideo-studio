@@ -271,28 +271,19 @@ fn serve_config_names_the_provider_and_the_tunnel() {
     assert_eq!(c.provider, Provider::Vast);
     assert_eq!(c.box_id(), Some("9001"));
     e.insert("STUDIO_PROVIDER".into(), "runpod".into());
-    assert_eq!(
-        ServeConfig::from_env(&e).unwrap().provider,
-        Provider::Runpod
-    );
+    assert_eq!(ServeConfig::from_env(&e).unwrap().provider, Provider::Runpod);
     e.insert("STUDIO_PROVIDER".into(), "aws".into());
-    assert!(ServeConfig::from_env(&e)
-        .unwrap_err()
-        .contains("STUDIO_PROVIDER"));
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_PROVIDER"));
     e.insert("STUDIO_PROVIDER".into(), "vast".into());
     // The tunnel needs the Worker's origin to announce to; a trailing slash is dropped.
     e.insert("STUDIO_TUNNEL".into(), "cloudflared".into());
-    assert!(ServeConfig::from_env(&e)
-        .unwrap_err()
-        .contains("STUDIO_API"));
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_API"));
     e.insert("STUDIO_API".into(), "https://studio.example.test/".into());
     let c = ServeConfig::from_env(&e).unwrap();
     assert!(c.tunnel);
     assert_eq!(c.api.as_deref(), Some("https://studio.example.test"));
     e.insert("STUDIO_TUNNEL".into(), "ngrok".into());
-    assert!(ServeConfig::from_env(&e)
-        .unwrap_err()
-        .contains("STUDIO_TUNNEL"));
+    assert!(ServeConfig::from_env(&e).unwrap_err().contains("STUDIO_TUNNEL"));
     e.insert("STUDIO_TUNNEL".into(), "none".into());
     assert!(!ServeConfig::from_env(&e).unwrap().tunnel);
 }
@@ -451,26 +442,10 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
     let mut env = env_map(&dir);
     env.insert("STUDIO_FV_FAKE".into(), "1".into());
     let pod = Pod::start(env);
-    assert_eq!(
-        pod.call("POST", "/warm", Some(json!({"model": "nope"})), true)
-            .0,
-        400
-    );
-    assert_eq!(
-        pod.call("GET", "/warm/ltx25-distill-sol", None, true).0,
-        404
-    );
-    assert_eq!(
-        pod.call("GET", "/logs/fastvideo", None, true).0,
-        404,
-        "no sidecar, no log"
-    );
-    let (code, w) = pod.call(
-        "POST",
-        "/warm",
-        Some(json!({"model": "ltx25-distill-sol"})),
-        true,
-    );
+    assert_eq!(pod.call("POST", "/warm", Some(json!({"model": "nope"})), true).0, 400);
+    assert_eq!(pod.call("GET", "/warm/ltx25-distill-sol", None, true).0, 404);
+    assert_eq!(pod.call("GET", "/logs/fastvideo", None, true).0, 404, "no sidecar, no log");
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
     assert!(code == 202 || code == 200, "{code} {w}");
     assert!(w["state"] == "loading" || w["state"] == "ready", "{w}");
     let mut last = json!(null);
@@ -487,21 +462,11 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
     // A repeat answers the finished warm-up (200 ready), never a new one: the Worker and the
     // page ask before every story / stream / segment, and a restart here made every story
     // start a 503 "not ready yet: loading the model" (2026-12-09).
-    let (code, w) = pod.call(
-        "POST",
-        "/warm",
-        Some(json!({"model": "ltx25-distill-sol"})),
-        true,
-    );
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
     assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
     // A sibling of the same process swaps in: the first model is no longer resident, so its
     // next warm-up runs again (and ends ready, with the sibling swapped back out).
-    let (code, w) = pod.call(
-        "POST",
-        "/warm",
-        Some(json!({"model": "ltx25-distill-dense"})),
-        true,
-    );
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-dense"})), true);
     assert!(code == 202 || code == 200, "{code} {w}");
     let wait_ready = |model: &str| {
         for _ in 0..100 {
@@ -515,20 +480,10 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
         panic!("{model} still loading");
     };
     assert_eq!(wait_ready("ltx25-distill-dense")["state"], "ready");
-    let (code, w) = pod.call(
-        "POST",
-        "/warm",
-        Some(json!({"model": "ltx25-distill-sol"})),
-        true,
-    );
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
     assert_eq!((code, w["state"].as_str()), (202, Some("loading")), "{w}");
     assert_eq!(wait_ready("ltx25-distill-sol")["state"], "ready");
-    let (code, w) = pod.call(
-        "POST",
-        "/warm",
-        Some(json!({"model": "ltx25-distill-sol"})),
-        true,
-    );
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-distill-sol"})), true);
     assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
 }
 
@@ -545,20 +500,7 @@ fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
         r.extend_from_slice(&b[4..20]);
         // attribute 0x0020, len 8: family 1, port 4242 ^ 0x2112, ip 203.0.113.9 ^ cookie
         let port = 4242u16 ^ 0x2112;
-        r.extend_from_slice(&[
-            0,
-            0x20,
-            0,
-            8,
-            0,
-            1,
-            (port >> 8) as u8,
-            port as u8,
-            203 ^ 0x21,
-            0 ^ 0x12,
-            113 ^ 0xA4,
-            9 ^ 0x42,
-        ]);
+        r.extend_from_slice(&[0, 0x20, 0, 8, 0, 1, (port >> 8) as u8, port as u8, 203 ^ 0x21, 0 ^ 0x12, 113 ^ 0xA4, 9 ^ 0x42]);
         srv.send_to(&r, from).unwrap();
     });
     let v = fvstudio::serve::stun_binding(&addr.to_string(), std::time::Duration::from_secs(2));
@@ -567,10 +509,7 @@ fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
     assert_eq!(v["mapped"], "203.0.113.9:4242");
     // a server that never answers
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let v = fvstudio::serve::stun_binding(
-        &silent.local_addr().unwrap().to_string(),
-        std::time::Duration::from_millis(300),
-    );
+    let v = fvstudio::serve::stun_binding(&silent.local_addr().unwrap().to_string(), std::time::Duration::from_millis(300));
     assert_eq!(v["ok"], false, "{v}");
 }
 
@@ -588,18 +527,11 @@ fn an_ice_check_is_a_valid_authenticated_stun_request() {
         let (n, from) = srv.recv_from(&mut b).unwrap();
         let m = &b[..n];
         assert_eq!(&m[4..8], &[0x21, 0x12, 0xA4, 0x42], "magic cookie");
-        assert_eq!(
-            u16::from_be_bytes([m[2], m[3]]) as usize,
-            n - 20,
-            "length covers every attribute"
-        );
+        assert_eq!(u16::from_be_bytes([m[2], m[3]]) as usize, n - 20, "length covers every attribute");
         // walk the attributes
         let (mut i, mut mi_at, mut fp_at, mut username) = (20, 0, 0, String::new());
         while i + 4 <= n {
-            let (t, l) = (
-                u16::from_be_bytes([m[i], m[i + 1]]),
-                u16::from_be_bytes([m[i + 2], m[i + 3]]) as usize,
-            );
+            let (t, l) = (u16::from_be_bytes([m[i], m[i + 1]]), u16::from_be_bytes([m[i + 2], m[i + 3]]) as usize);
             match t {
                 0x0006 => username = String::from_utf8_lossy(&m[i + 4..i + 4 + l]).into_owned(),
                 0x0008 => mi_at = i,
@@ -615,40 +547,21 @@ fn an_ice_check_is_a_valid_authenticated_stun_request() {
         covered[2..4].copy_from_slice(&len.to_be_bytes());
         let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(&k2).unwrap();
         mac.update(&covered);
-        assert_eq!(
-            &m[mi_at + 4..mi_at + 24],
-            &mac.finalize().into_bytes()[..],
-            "message integrity"
-        );
+        assert_eq!(&m[mi_at + 4..mi_at + 24], &mac.finalize().into_bytes()[..], "message integrity");
         // FINGERPRINT: CRC-32 of the message up to it, length rewritten to end after it
         let mut covered = m[..fp_at].to_vec();
         covered[2..4].copy_from_slice(&((fp_at - 20 + 8) as u16).to_be_bytes());
         let mut crc = 0xFFFF_FFFFu32;
         for b in &covered {
             crc ^= *b as u32;
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 {
-                    (crc >> 1) ^ 0xEDB8_8320
-                } else {
-                    crc >> 1
-                };
-            }
+            for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }; }
         }
-        assert_eq!(
-            u32::from_be_bytes([m[fp_at + 4], m[fp_at + 5], m[fp_at + 6], m[fp_at + 7]]),
-            !crc ^ 0x5354_554E,
-            "fingerprint"
-        );
+        assert_eq!(u32::from_be_bytes([m[fp_at + 4], m[fp_at + 5], m[fp_at + 6], m[fp_at + 7]]), !crc ^ 0x5354_554E, "fingerprint");
         let mut r = vec![1u8, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42];
         r.extend_from_slice(&m[8..20]);
         srv.send_to(&r, from).unwrap();
     });
-    let v = fvstudio::serve::ice_check(
-        &addr.to_string(),
-        "remoteufrag:localufrag",
-        &key,
-        std::time::Duration::from_secs(2),
-    );
+    let v = fvstudio::serve::ice_check(&addr.to_string(), "remoteufrag:localufrag", &key, std::time::Duration::from_secs(2));
     th.join().unwrap();
     assert_eq!(v["reply"], true, "{v}");
     assert_eq!(v["meaning"], "binding success");
@@ -807,13 +720,7 @@ fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
     assert!(e["error"].as_str().unwrap().contains("cannot chain"), "{e}");
     let (code, e) = seg("h1", 1, json!({}));
     assert_eq!(code, 409, "{e}");
-    assert!(
-        e["error"]
-            .as_str()
-            .unwrap()
-            .contains("start the stream at segment 0"),
-        "{e}"
-    );
+    assert!(e["error"].as_str().unwrap().contains("start the stream at segment 0"), "{e}");
 
     // Segment 0 is a job on the queue (here it fails: no h3 engine on this machine), shaped as a segment.
     let (code, a) = seg("h1", 0, json!({"duration_sec": 5, "seed": 7}));
@@ -834,13 +741,7 @@ fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
     // The next segment continues the last frame of a finished one: this one did not finish.
     let (code, e) = seg("h1", 1, json!({}));
     assert_eq!(code, 409, "{e}");
-    assert!(
-        e["error"]
-            .as_str()
-            .unwrap()
-            .contains("the segment before is failed"),
-        "{e}"
-    );
+    assert!(e["error"].as_str().unwrap().contains("the segment before is failed"), "{e}");
     // A `reset` starts again from text; another model on the stream is refused.
     let (code, b) = seg("h1", 1, json!({"reset": true}));
     assert_eq!(code, 202, "{b}");
@@ -856,15 +757,9 @@ fn h3_segments_chain_on_the_last_frame_through_the_job_queue() {
     let (code, st) = pod.call("GET", "/segments/streams/h1", None, true);
     assert_eq!(code, 200, "{st}");
     assert_eq!(st["segments"], 1, "a reset starts the stream's chain again");
-    assert_eq!(
-        pod.call("DELETE", "/segments/streams/h1", None, true).0,
-        200
-    );
+    assert_eq!(pod.call("DELETE", "/segments/streams/h1", None, true).0, 200);
     assert_eq!(pod.call("GET", "/segments/streams/h1", None, true).0, 404);
-    assert_eq!(
-        pod.call("GET", &format!("/segments/{id}"), None, true).0,
-        404
-    );
+    assert_eq!(pod.call("GET", &format!("/segments/{id}"), None, true).0, 404);
 }
 
 #[test]
@@ -898,38 +793,17 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     let id = s["id"].as_str().unwrap().to_string();
     assert_eq!(s["mode"], "director");
     let code = s["steering"]["code"].as_str().unwrap();
-    assert!(
-        code.len() == 6
-            && code
-                .chars()
-                .all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c)),
-        "{code}"
-    );
+    assert!(code.len() == 6 && code.chars().all(|c| "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains(c)), "{code}");
     assert_eq!(s["generation"]["continuity"], "last_frame");
     assert_eq!(s["world"]["entities"].as_array().unwrap().len(), 1);
 
     // Steering: moderated and queued (an empty one is refused and reported).
-    let (code, d) = pod.call(
-        "POST",
-        &format!("/story/{id}/directions"),
-        Some(json!({"text": "the storm breaks", "channel": "api"})),
-        true,
-    );
+    let (code, d) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "the storm breaks", "channel": "api"})), true);
     assert_eq!(code, 202, "{d}");
     assert_eq!(d["id"], "d1");
-    let (code, _) = pod.call(
-        "POST",
-        &format!("/story/{id}/directions"),
-        Some(json!({"text": "  "})),
-        true,
-    );
+    let (code, _) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "  "})), true);
     assert_eq!(code, 400);
-    let (code, _) = pod.call(
-        "POST",
-        &format!("/story/{id}/directions"),
-        Some(json!({"text": "x", "channel": "fax"})),
-        true,
-    );
+    let (code, _) = pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "x", "channel": "fax"})), true);
     assert_eq!(code, 400);
 
     // No prompt model and no engine on this machine: the stream still plans (the direction or the
@@ -938,66 +812,27 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     let seg = loop {
         let (code, v) = pod.call("GET", &format!("/story/{id}"), None, true);
         assert_eq!(code, 200, "{v}");
-        if let Some(s) = v["segments"]
-            .as_array()
-            .and_then(|a| a.iter().find(|s| s["status"] == "failed"))
-        {
+        if let Some(s) = v["segments"].as_array().and_then(|a| a.iter().find(|s| s["status"] == "failed")) {
             break s.clone();
         }
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "no segment failed: {v}"
-        );
+        assert!(t0.elapsed() < Duration::from_secs(60), "no segment failed: {v}");
         std::thread::sleep(Duration::from_millis(200));
     };
     assert_eq!(seg["expanded_by"], "fallback");
-    assert!(
-        seg["expand_error"]
-            .as_str()
-            .unwrap()
-            .contains("prompt model"),
-        "{seg}"
-    );
+    assert!(seg["expand_error"].as_str().unwrap().contains("prompt model"), "{seg}");
     assert!(seg["prompt"].as_str().unwrap().contains("35mm film"));
     let (_, ev) = pod.call("GET", &format!("/story/{id}/events?since=0"), None, true);
-    let kinds: Vec<&str> = ev["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["type"].as_str().unwrap())
-        .collect();
-    for k in [
-        "stream.started",
-        "direction.queued",
-        "direction.accepted",
-        "segment.expansion_failed",
-        "segment.expanded",
-        "segment.submitted",
-        "segment.failed",
-    ] {
+    let kinds: Vec<&str> = ev["events"].as_array().unwrap().iter().map(|e| e["type"].as_str().unwrap()).collect();
+    for k in ["stream.started", "direction.queued", "direction.accepted", "segment.expansion_failed", "segment.expanded", "segment.submitted", "segment.failed"] {
         assert!(kinds.contains(&k), "{k} in {kinds:?}");
     }
     let last = ev["last"].as_u64().unwrap();
-    let (_, none) = pod.call(
-        "GET",
-        &format!("/story/{id}/events?since={last}"),
-        None,
-        true,
-    );
+    let (_, none) = pod.call("GET", &format!("/story/{id}/events?since={last}"), None, true);
     assert!(none["events"].as_array().unwrap().is_empty());
 
-    let (code, a) = pod.call(
-        "POST",
-        &format!("/story/{id}/ack"),
-        Some(json!({"watched": 1})),
-        true,
-    );
+    let (code, a) = pod.call("POST", &format!("/story/{id}/ack"), Some(json!({"watched": 1})), true);
     assert_eq!(code, 200, "{a}");
-    assert_eq!(
-        pod.call("POST", &format!("/story/{id}/ack"), Some(json!({})), true)
-            .0,
-        400
-    );
+    assert_eq!(pod.call("POST", &format!("/story/{id}/ack"), Some(json!({})), true).0, 400);
     let (code, list) = pod.call("GET", "/story", None, true);
     assert_eq!((code, list["streams"].as_array().unwrap().len()), (200, 1));
     assert_eq!(list["streams"][0]["code"].as_str().unwrap().len(), 6);
@@ -1015,10 +850,7 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
         if let Some(s) = v["segments"].as_array().and_then(|a| a.first()) {
             break s.clone();
         }
-        assert!(
-            t1.elapsed() < Duration::from_secs(60),
-            "nothing planned: {v}"
-        );
+        assert!(t1.elapsed() < Duration::from_secs(60), "nothing planned: {v}");
         std::thread::sleep(Duration::from_millis(100));
     };
     let n = planned["prompt"].as_str().unwrap().chars().count();
@@ -1026,18 +858,11 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     pod.call("DELETE", &format!("/story/{lid}"), None, true);
 
     // Script mode: the beats are the directions, so steering is refused.
-    let (code, sc) = make(
-        json!({"script": [{"text": "Mara lights the lamp"}, {"text": "RAW", "upsample": false}], "onScriptEnd": "stop"}),
-    );
+    let (code, sc) = make(json!({"script": [{"text": "Mara lights the lamp"}, {"text": "RAW", "upsample": false}], "onScriptEnd": "stop"}));
     assert_eq!(code, 201, "{sc}");
     assert_eq!(sc["mode"], "script");
     let sid = sc["id"].as_str().unwrap();
-    let (code, e) = pod.call(
-        "POST",
-        &format!("/story/{sid}/directions"),
-        Some(json!({"text": "x"})),
-        true,
-    );
+    let (code, e) = pod.call("POST", &format!("/story/{sid}/directions"), Some(json!({"text": "x"})), true);
     assert_eq!(code, 400, "{e}");
     assert!(e["error"].as_str().unwrap().contains("script"), "{e}");
 
@@ -1046,10 +871,7 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["state"], "stopped");
     assert_eq!(pod.call("GET", &format!("/story/{id}"), None, true).0, 404);
-    assert_eq!(
-        pod.call("DELETE", &format!("/story/{id}"), None, true).0,
-        404
-    );
+    assert_eq!(pod.call("DELETE", &format!("/story/{id}"), None, true).0, 404);
     pod.call("DELETE", &format!("/story/{sid}"), None, true);
 }
 
@@ -1072,65 +894,32 @@ fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_cl
     assert_eq!(code, 201, "{s}");
     assert_eq!(s["generation"]["continuity"], "native");
     let id = s["id"].as_str().unwrap().to_string();
-    pod.call(
-        "POST",
-        &format!("/story/{id}/directions"),
-        Some(json!({"text": "the storm breaks"})),
-        true,
-    );
+    pod.call("POST", &format!("/story/{id}/directions"), Some(json!({"text": "the storm breaks"})), true);
 
     // No prompt model on this machine: the direction is the prompt; fv-serve renders each segment and
     // the pod mirrors the MP4s to the bucket.
     let t0 = Instant::now();
     let view = loop {
         let (_, v) = pod.call("GET", &format!("/story/{id}"), None, true);
-        if v["segments"]
-            .as_array()
-            .map(|a| a.len() == 3 && a.iter().all(|s| s["status"] == "succeeded"))
-            .unwrap_or(false)
-        {
+        if v["segments"].as_array().map(|a| a.len() == 3 && a.iter().all(|s| s["status"] == "succeeded")).unwrap_or(false) {
             break v;
         }
-        assert!(
-            t0.elapsed() < Duration::from_secs(60),
-            "the story did not finish: {v}"
-        );
+        assert!(t0.elapsed() < Duration::from_secs(60), "the story did not finish: {v}");
         std::thread::sleep(Duration::from_millis(200));
     };
     for seg in view["segments"].as_array().unwrap() {
-        assert!(
-            seg["video_url"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("segments/{id}/")),
-            "{seg}"
-        );
+        assert!(seg["video_url"].as_str().unwrap().contains(&format!("segments/{id}/")), "{seg}");
     }
     assert_eq!(view["state"], "ended");
     // What fv-serve was asked: one session, the stream id of the story, native flags, the seed once.
     let sent: Vec<Value> = fake.state.lock().unwrap().requests.clone();
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert!(sent.iter().all(|r| r["stream_id"] == json!(id)));
-    assert!(
-        sent.iter()
-            .all(|r| r["prompt"].as_str().unwrap().chars().count() <= 800),
-        "fv-serve takes 800 characters: {:?}",
-        sent.iter()
-            .map(|r| r["prompt"].as_str().unwrap().len())
-            .collect::<Vec<_>>()
-    );
+    assert!(sent.iter().all(|r| r["prompt"].as_str().unwrap().chars().count() <= 800), "fv-serve takes 800 characters: {:?}", sent.iter().map(|r| r["prompt"].as_str().unwrap().len()).collect::<Vec<_>>());
     assert_eq!(sent[0]["reset"], true);
     assert_eq!(sent[1]["reset"], false);
     // The direction (it raced the first plan) went into one segment, and only that one asked for a recache.
-    let carriers: Vec<&Value> = sent
-        .iter()
-        .filter(|r| {
-            r["prompt"]
-                .as_str()
-                .unwrap_or("")
-                .contains("the storm breaks")
-        })
-        .collect();
+    let carriers: Vec<&Value> = sent.iter().filter(|r| r["prompt"].as_str().unwrap_or("").contains("the storm breaks")).collect();
     assert_eq!(carriers.len(), 1, "{sent:?}");
     assert_eq!(carriers[0]["recache"], true);
     assert_eq!(sent.iter().filter(|r| r["recache"] == true).count(), 1);
@@ -1154,40 +943,20 @@ fn a_story_on_a_fastvideo_model_renders_through_fv_serves_segment_session_and_cl
     let snaps = loop {
         let (code, l) = pod.call("GET", "/story/snapshots", None, true);
         assert_eq!(code, 200, "{l}");
-        if l["snapshots"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .any(|s| s["id"] == json!(id) && s["state"] == "ended")
-            })
-            .unwrap_or(false)
-        {
+        if l["snapshots"].as_array().map(|a| a.iter().any(|s| s["id"] == json!(id) && s["state"] == "ended")).unwrap_or(false) {
             break l;
         }
-        assert!(
-            t2.elapsed() < Duration::from_secs(20),
-            "no final snapshot: {l}"
-        );
+        assert!(t2.elapsed() < Duration::from_secs(20), "no final snapshot: {l}");
         std::thread::sleep(Duration::from_millis(100));
     };
     assert_eq!(snaps["snapshots"][0]["model"], "sfwan21-1.3b");
     assert_eq!(snaps["snapshots"][0]["segments"], 3);
-    let (code, e) = pod.call(
-        "POST",
-        "/story",
-        Some(json!({"resume": "story_nope"})),
-        true,
-    );
+    let (code, e) = pod.call("POST", "/story", Some(json!({"resume": "story_nope"})), true);
     assert_eq!(code, 404, "{e}");
     let (code, r) = pod.call("POST", "/story", Some(json!({"resume": id})), true);
     assert_eq!(code, 201, "{r}");
     assert_eq!(r["resumedFrom"], json!(id));
     assert_eq!(r["generation"]["continuity"], "native");
     assert_eq!(r["world"]["style"], "35mm film");
-    pod.call(
-        "DELETE",
-        &format!("/story/{}", r["id"].as_str().unwrap()),
-        None,
-        true,
-    );
+    pod.call("DELETE", &format!("/story/{}", r["id"].as_str().unwrap()), None, true);
 }

@@ -965,10 +965,7 @@ pub fn longlive_long_argv(
 ) -> JobResult<Vec<String>> {
     let r = &job.model.recipe;
     let Some(variant) = recipe_str(r, "variant") else {
-        return Err(JobError::validate(format!(
-            "{}: recipe has no variant for longlive",
-            job.model.id
-        )));
+        return Err(JobError::validate(format!("{}: recipe has no variant for longlive", job.model.id)));
     };
     let mut argv: Vec<String> = vec![
         s.longlive_bin.clone(),
@@ -989,16 +986,8 @@ pub fn longlive_long_argv(
                 )));
             }
         }
-        argv.extend([
-            "--transformer".into(),
-            recipe_str(r, "transformer").unwrap().into(),
-        ]);
-        for l in r
-            .get("lora")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        argv.extend(["--transformer".into(), recipe_str(r, "transformer").unwrap().into()]);
+        for l in r.get("lora").and_then(Value::as_array).into_iter().flatten() {
             argv.extend(["--lora".into(), py_str(l)]);
         }
         argv.extend([
@@ -1010,12 +999,7 @@ pub fn longlive_long_argv(
             recipe_str(r, "tokenizer").unwrap().into(),
         ]);
         argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
-        argv.extend([
-            "--width".into(),
-            job.width.to_string(),
-            "--height".into(),
-            job.height.to_string(),
-        ]);
+        argv.extend(["--width".into(), job.width.to_string(), "--height".into(), job.height.to_string()]);
     }
     argv.extend([
         "--frames".into(),
@@ -1040,20 +1024,12 @@ pub fn ltx_generate_argv(
     seed: i64,
 ) -> JobResult<Vec<String>> {
     let r = &job.model.recipe;
-    let mut argv: Vec<String> = vec![
-        s.ltx_bin.clone(),
-        "generate".into(),
-        "--backend".into(),
-        s.backend.clone(),
-    ];
+    let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "generate".into(), "--backend".into(), s.backend.clone()];
     if s.synthetic {
         argv.push("--synthetic".into());
     } else {
         let Some(md) = recipe_str(r, "model_dir") else {
-            return Err(JobError::validate(format!(
-                "{}: recipe has no model_dir for ltx generate",
-                job.model.id
-            )));
+            return Err(JobError::validate(format!("{}: recipe has no model_dir for ltx generate", job.model.id)));
         };
         argv.extend(["--model-dir".into(), md.into()]);
         argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
@@ -1073,12 +1049,7 @@ pub fn ltx_generate_argv(
     if !job.model.audio {
         argv.push("--no-audio".into());
     }
-    argv.extend([
-        "--prompt".into(),
-        job.prompt.clone(),
-        "--out".into(),
-        out.to_string_lossy().into_owned(),
-    ]);
+    argv.extend(["--prompt".into(), job.prompt.clone(), "--out".into(), out.to_string_lossy().into_owned()]);
     Ok(argv)
 }
 
@@ -1689,61 +1660,18 @@ mod tests {
     #[test]
     fn longlive_long_line_carries_the_recipe_knobs() {
         let c = catalog();
-        let s = EngineSettings {
-            longlive_bin: "/b/longlive".into(),
-            ..Default::default()
-        };
+        let s = EngineSettings { longlive_bin: "/b/longlive".into(), ..Default::default() };
         let job = |o: Value| {
             c.validate(&json!({"engine": "longlive", "model": "longlive2-rs", "task": "long", "prompt": "a fox", "frames": 509, "seed": 3, "options": o}))
                 .unwrap()
         };
-        let argv =
-            longlive_long_argv(&job(json!({})), &s, &c.knobs, Path::new("o.y4m"), 3).unwrap();
-        assert_eq!(
-            &argv[..6],
-            [
-                "/b/longlive",
-                "long",
-                "--backend",
-                "cuda",
-                "--variant",
-                "longlive2"
-            ]
-        );
-        assert!(
-            !argv.contains(&"--weights".to_string()) && !argv.contains(&"--attn8".to_string()),
-            "{argv:?}"
-        );
-        let m = parse_flags(
-            &argv[2..],
-            &[
-                "--transformer",
-                "--tae",
-                "--text-encoder",
-                "--tokenizer",
-                "--width",
-                "--height",
-                "--frames",
-                "--seed",
-                "--prompt",
-                "--out",
-                "--backend",
-                "--variant",
-            ],
-            &[],
-            &[],
-        )
-        .unwrap();
+        let argv = longlive_long_argv(&job(json!({})), &s, &c.knobs, Path::new("o.y4m"), 3).unwrap();
+        assert_eq!(&argv[..6], ["/b/longlive", "long", "--backend", "cuda", "--variant", "longlive2"]);
+        assert!(!argv.contains(&"--weights".to_string()) && !argv.contains(&"--attn8".to_string()), "{argv:?}");
+        let m = parse_flags(&argv[2..], &["--transformer", "--tae", "--text-encoder", "--tokenizer", "--width", "--height", "--frames", "--seed", "--prompt", "--out", "--backend", "--variant"], &[], &[]).unwrap();
         assert_eq!(flag_text(m.get("--frames").unwrap()), "509");
         assert_eq!(flag_text(m.get("--width").unwrap()), "1280");
-        let fast = longlive_long_argv(
-            &job(json!({"weights": "nvfp4", "attn8": "pv8"})),
-            &s,
-            &c.knobs,
-            Path::new("o.y4m"),
-            3,
-        )
-        .unwrap();
+        let fast = longlive_long_argv(&job(json!({"weights": "nvfp4", "attn8": "pv8"})), &s, &c.knobs, Path::new("o.y4m"), 3).unwrap();
         let w = fast.iter().position(|a| a == "--weights").unwrap();
         assert_eq!(fast[w + 1], "nvfp4");
         let a = fast.iter().position(|a| a == "--attn8").unwrap();
@@ -1751,49 +1679,25 @@ mod tests {
         // LongLive 1.0 merges its LoRA.
         let j1 = c.validate(&json!({"engine": "longlive", "model": "longlive-rs-1.0", "task": "long", "prompt": "p", "frames": 237})).unwrap();
         let argv1 = longlive_long_argv(&j1, &s, &c.knobs, Path::new("o.y4m"), 1).unwrap();
-        assert!(
-            argv1
-                .windows(2)
-                .any(|w| w[0] == "--lora" && w[1].ends_with("longlive-1.3b-lora.safetensors")),
-            "{argv1:?}"
-        );
+        assert!(argv1.windows(2).any(|w| w[0] == "--lora" && w[1].ends_with("longlive-1.3b-lora.safetensors")), "{argv1:?}");
     }
 
     #[test]
     fn ltx_generate_line_carries_the_recipe_knobs_and_audio() {
         let c = catalog();
-        let s = EngineSettings {
-            ltx_bin: "/b/ltx".into(),
-            ..Default::default()
-        };
+        let s = EngineSettings { ltx_bin: "/b/ltx".into(), ..Default::default() };
         let j = c
             .validate(&json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "a fox", "options": {"weights": "mxfp8", "attn8": "pv8"}}))
             .unwrap();
         let argv = ltx_generate_argv(&j, &s, &c.knobs, Path::new("out"), 5).unwrap();
-        assert_eq!(
-            &argv[..6],
-            [
-                "/b/ltx",
-                "generate",
-                "--backend",
-                "cuda",
-                "--model-dir",
-                "/workspace/w/ltx25"
-            ]
-        );
+        assert_eq!(&argv[..6], ["/b/ltx", "generate", "--backend", "cuda", "--model-dir", "/workspace/w/ltx25"]);
         let line = argv.join(" ");
         assert!(line.contains("--weights mxfp8 --attn8 pv8"), "{line}");
         assert!(line.contains("--frames 121 --fps 24"), "{line}");
         assert!(!line.contains("--no-audio"), "{line}");
-        let syn = EngineSettings {
-            synthetic: true,
-            backend: "cpu".into(),
-            ..s
-        };
+        let syn = EngineSettings { synthetic: true, backend: "cpu".into(), ..s };
         let argv = ltx_generate_argv(&j, &syn, &c.knobs, Path::new("out"), 5).unwrap();
-        assert!(
-            argv.contains(&"--synthetic".to_string()) && !argv.contains(&"--model-dir".to_string())
-        );
+        assert!(argv.contains(&"--synthetic".to_string()) && !argv.contains(&"--model-dir".to_string()));
     }
 
     #[test]

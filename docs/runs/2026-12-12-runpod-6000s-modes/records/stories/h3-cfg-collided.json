@@ -1,0 +1,257 @@
+{
+ "model": "h3-cfg",
+ "id": "story_c8b543126402",
+ "note": "the driver's POST /story got a connection reset; the story ran unattended (no direction, no acks) and was saved after it ended",
+ "state": {
+  "id": "story_c8b543126402",
+  "title": "test h3-cfg",
+  "state": "ended",
+  "model": "h3-cfg",
+  "steering": {
+   "code": "<code>",
+   "channels": [
+    "api",
+    "web",
+    "sms",
+    "whatsapp"
+   ]
+  },
+  "mode": "director",
+  "generation": {
+   "continuity": "last_frame",
+   "segmentSeconds": 5.0,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  },
+  "world": {
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "segments": [
+   {
+    "index": 0,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "",
+    "prompt": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm. nature documentary, 35mm, soft dawn light, shallow depth of field.",
+    "expanded_by": "fallback",
+    "expand_error": "<url> Network Error: Unexpected EOF",
+    "cut": false,
+    "status": "failed",
+    "render_id": "h3seg-6163194da42f",
+    "video_url": null,
+    "duration_sec": null,
+    "error": "h3 sidecar exited with code 1 while loading (engine)",
+    "planned_at_ms": 1797050282360,
+    "submitted_at_ms": 1797050283160,
+    "done_at_ms": 1797050284947
+   },
+   {
+    "index": 1,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues its journey through the birch forest, moving steadily forward through the snow.",
+    "prompt": "integrated_multimodal_description: a snow-covered birch forest with low golden light between white trunks. the fox: a young red fox with a white-tipped tail and frost on its whiskers. the fox\u2019s paws sink softly into the snow as it steps forward, body low and steady, heading deeper into the birch forest. the fox\u2019s tail flicks once, then continues forward, each step crunching faintly underfoot, branches bending slightly under its passage. fixed, low-angle, tracking the fox\u2019s path. cool, diffused winter light through bare branches. nature documentary, 35mm, soft dawn light, shallow depth of field.\noverall_soundscape: crunching snow, distant wind whispering through birch limbs, faint rustle of snow-dusted twigs No spoken words.\nnon_diegetic_music: soft, unresolved string pad, barely audible beneath ambient sound.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": "h3seg-e00c20c0d11c",
+    "video_url": null,
+    "duration_sec": null,
+    "error": "h3 sidecar exited with code None while loading (engine)",
+    "planned_at_ms": 1797050291706,
+    "submitted_at_ms": 1797050292506,
+    "done_at_ms": 1797050394320
+   },
+   {
+    "index": 2,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "continuation",
+    "prompt": "integrated_multimodal_description: The fox\u2019s tail flicks again, a quick, deliberate motion, as it steps over a fallen branch, the snow crunching under its paws with a softer thud than before. It glances sideways \u2014 barely \u2014 toward a cluster of birch roots curling beneath snow \u2014 then continues forward, body low and unyielding, the snowflakes swirling around its head like a quiet veil. The fox\u2019s right paw sinks deeper into the snow, then lifts, dragging a sliver of frost behind it. Its left ear swivels slightly to the sound of wind shifting through the branches overhead. It pauses for half a breath, then moves forward, pressing its body closer to the trunks, as if seeking shelter from the wind's edge. fixed, low-angle tracking, maintaining focus on the fox\u2019s path, slightly widening to include the snow-laden branches flanking its route. soft, diffused winter glow, filtering through the birch canopy, casting long, pale shadows from trunks to snow. A faint golden streak drifts from the upper canopy. nature documentary, 35mm, soft dawn light, shallow depth of field.\noverall_soundscape: crunching snow intensifies slightly, wind grows a whisper of rustle \u2014 a branch snaps just behind the fox. Distant, faint, the cry of a distant hawk, barely audible. No spoken words.\nnon_diegetic_music: string pad continues, now layered with a subtle, tremolo-like swell \u2014 like a heartbeat under the snow.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": "h3seg-1804e546c72d",
+    "video_url": null,
+    "duration_sec": null,
+    "error": "h3 sidecar exited with code None while loading (engine)",
+    "planned_at_ms": 1797050400816,
+    "submitted_at_ms": 1797050401616,
+    "done_at_ms": 1797050406638
+   }
+  ],
+  "queued": 0,
+  "watched": 0,
+  "ready": 0,
+  "lastEvent": 14,
+  "startedMs": 1797050266409,
+  "resumedFrom": null
+ },
+ "events": [
+  {
+   "seq": 1,
+   "at_ms": 1797050266409,
+   "type": "stream.started",
+   "data": {
+    "model": "h3-cfg",
+    "continuity": "last_frame",
+    "lookahead": 1,
+    "mode": "director"
+   }
+  },
+  {
+   "seq": 2,
+   "at_ms": 1797050282360,
+   "type": "segment.expansion_failed",
+   "data": {
+    "segmentIndex": 0,
+    "error": "<url> Network Error: Unexpected EOF",
+    "usedFallback": true
+   }
+  },
+  {
+   "seq": 3,
+   "at_ms": 1797050282360,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 0,
+    "by": "fallback",
+    "cut": false,
+    "latencyMs": 15772,
+    "summary": "",
+    "prompt": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm. nature documentary, 35mm, soft dawn light, shallow depth of field."
+   }
+  },
+  {
+   "seq": 4,
+   "at_ms": 1797050283160,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 0,
+    "renderId": "h3seg-6163194da42f",
+    "fromText": true
+   }
+  },
+  {
+   "seq": 5,
+   "at_ms": 1797050284947,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 0,
+    "error": "h3 sidecar exited with code 1 while loading (engine)"
+   }
+  },
+  {
+   "seq": 6,
+   "at_ms": 1797050291706,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 1,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 6544,
+    "summary": "The fox continues its journey through the birch forest, moving steadily forward through the snow.",
+    "prompt": "integrated_multimodal_description: a snow-covered birch forest with low golden light between white trunks. the fox: a young red fox with a white-tipped tail and frost on its whiskers. the fox\u2019s paws sink softly into the snow as it steps forward, body low and steady, heading deeper into the birch forest. the fox\u2019s tail flicks once, then continues forward, each step crunching faintly underfoot, branches bending slightly under its passage. fixed, low-angle, tracking the fox\u2019s path. cool, diffused winter light through bare branches. nature documentary, 35mm, soft dawn light, shallow depth of field.\noverall_soundscape: crunching snow, distant wind whispering through birch limbs, faint rustle of snow-dusted twigs No spoken words.\nnon_diegetic_music: soft, unresolved string pad, barely audible beneath ambient sound."
+   }
+  },
+  {
+   "seq": 7,
+   "at_ms": 1797050292506,
+   "type": "continuity.reanchor",
+   "data": {
+    "segmentIndex": 1,
+    "why": "the segment before failed"
+   }
+  },
+  {
+   "seq": 8,
+   "at_ms": 1797050292506,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 1,
+    "renderId": "h3seg-e00c20c0d11c",
+    "fromText": true
+   }
+  },
+  {
+   "seq": 9,
+   "at_ms": 1797050394320,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 1,
+    "error": "h3 sidecar exited with code None while loading (engine)"
+   }
+  },
+  {
+   "seq": 10,
+   "at_ms": 1797050400816,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 2,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 6291,
+    "summary": "continuation",
+    "prompt": "integrated_multimodal_description: The fox\u2019s tail flicks again, a quick, deliberate motion, as it steps over a fallen branch, the snow crunching under its paws with a softer thud than before. It glances sideways \u2014 barely \u2014 toward a cluster of birch roots curling beneath snow \u2014 then continues forward, body low and unyielding, the snowflakes swirling around its head like a quiet veil. The fox\u2019s right paw sinks deeper into the snow, then lifts, dragging a sliver of frost behind it. Its left ear swivels slightly to the sound of wind shifting through the branches overhead. It pauses for half a breath, then moves forward, pressing its body closer to the trunks, as if seeking shelter from the wind's edge. fixed, low-angle tracking, maintaining focus on the fox\u2019s path, slightly widening to include the snow-laden branches flanking its route. soft, diffused winter glow, filtering through the birch canopy, casting long, pale shadows from trunks to snow. A faint golden streak drifts from the upper canopy. nature documentary, 35mm, soft dawn light, shallow depth of field.\noverall_soundscape: crunching snow intensifies slightly, wind grows a whisper of rustle \u2014 a branch snaps just behind the fox. Distant, faint, the cry of a distant hawk, barely audible. No spoken words.\nnon_diegetic_music: string pad continues, now layered with a subtle, tremolo-like swell \u2014 like a heartbeat under the snow."
+   }
+  },
+  {
+   "seq": 11,
+   "at_ms": 1797050401616,
+   "type": "continuity.reanchor",
+   "data": {
+    "segmentIndex": 2,
+    "why": "the segment before failed"
+   }
+  },
+  {
+   "seq": 12,
+   "at_ms": 1797050401616,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 2,
+    "renderId": "h3seg-1804e546c72d",
+    "fromText": true
+   }
+  },
+  {
+   "seq": 13,
+   "at_ms": 1797050406638,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 2,
+    "error": "h3 sidecar exited with code None while loading (engine)"
+   }
+  },
+  {
+   "seq": 14,
+   "at_ms": 1797050406638,
+   "type": "stream.ended",
+   "data": {
+    "segments": 3,
+    "reason": "max_segments"
+   }
+  }
+ ]
+}

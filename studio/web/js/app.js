@@ -2,7 +2,7 @@
 // polling; the form is generated from the catalog (form.js), the clip panel
 // is player.js, the history is session.js, the Worker's API is api.js.
 import * as api from "./api.js";
-import { families, familyById, modelById, defaultModel, modelsForFamily, taskLabel, taskSpec, knobDef, inlineLimit } from "./catalog.js";
+import { families, familyById, modelById, defaultModel, modelsForFamily, taskLabel, taskSpec, knobDef, inlineLimit, liveOk, segmentsOk, storyOk, unfitReason } from "./catalog.js";
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
@@ -139,18 +139,10 @@ function pickMode(m) {
   updateGo();
 }
 
-// Why `m` cannot run in the current mode, or null. A stream runs on fastvideo-rs's fv-serve; segments
-// and a story chain on the last frame, so an h3-engine model needs text to video and first-frame to
-// video (`h3-plug4`, `h3-turbo4`, `h3-turbo8`, `h3`, `h3-cfg`); a fastvideo-rs model keeps its own
-// segment session and needs text to video.
+// Why `m` cannot run in the current mode, or null (the rules: catalog.js `liveOk` / `segmentsOk`).
 function modelUnfit(m) {
   if (!m || !(liveMode() || segMode() || storyMode())) return null;
-  if (liveMode()) return m.engine === "fastvideo" ? null : "streams run on fastvideo-rs";
-  if (storyMode() ? storyModelOkFor(m) : segModelOkFor(m)) return null;
-  if (m.engine === "fastvideo") return "no text-to-video task";
-  if (m.engine !== "h3") return "fastvideo-rs or H3 models only";
-  if (m.hidden || m.cli_only) return "command line only";
-  return "no first-frame task";
+  return unfitReason(m, liveMode() ? "live" : storyMode() ? "story" : "segments");
 }
 // The Start button when the picked model cannot run in this mode.
 function unfitLabel() { return `Pick another model (${S.model.label}: ${modelUnfit(S.model)})`; }
@@ -266,10 +258,8 @@ async function closeSegments() {
   S.seg = null; S.segBusy = false; renderSegments(); updateGo();
 }
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
-// A story takes an h3-engine model that chains on the last frame, or a fastvideo-rs model that does text to video
-// (fv-serve keeps its state: LTX continues the shot, a causal model is one rollout).
-function storyModelOk() { return storyModelOkFor(S.model); }
-function storyModelOkFor(m) { return !!m && !m.hidden && !m.cli_only && (segModelOkFor(m) && m.engine === "h3" || (m.engine === "fastvideo" && (m.tasks || []).includes("t2v"))); }
+// A story takes the models segments take (catalog.js `storyOk`).
+function storyModelOk() { return storyOk(S.model); }
 function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
 function renderStory() {
   const g = S.story, v = g?.view;
@@ -511,13 +501,10 @@ async function stopStory() {
   storyPlayer().reset();
   S.story = null; S.storyBusy = false; renderStory(); updateGo();
 }
-function liveModelOk() { return !!S.model && S.model.engine === "fastvideo"; }
-// A segment stream also takes an h3-engine model that does text to video and first-frame to video: the pod
-// renders each segment from the last frame of the one before (the fastvideo-rs H3 build does not keep it).
-function segModelOk() { return segModelOkFor(S.model); }
-function segModelOkFor(m) {
-  return !!m && (m.engine === "fastvideo" || (m.engine === "h3" && !m.hidden && !m.cli_only && (m.tasks || []).includes("t2v") && (m.tasks || []).includes("fl2v")));
-}
+function liveModelOk() { return liveOk(S.model); }
+// Segments: an h3-engine model chained on the last frame by the pod, or a fastvideo model fv-serve can chain
+// (catalog.js `segmentsOk`).
+function segModelOk() { return segmentsOk(S.model); }
 function renderLive() {
   const s = S.stream;
   const live = !!s && !isLiveTerminal(s);

@@ -3389,6 +3389,7 @@
    "family": "wan",
    "label": "Self-Forcing 1.3B (fastvideo-rs)",
    "blurb": "Causal streaming Wan 1.3B as served by fastvideo-rs (fixed 81-frame clips).",
+   "causal": true,
    "tasks": [
     "t2v"
    ],

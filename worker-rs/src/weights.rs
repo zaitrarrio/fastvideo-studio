@@ -287,6 +287,31 @@ pub struct WeightsResolver {
     pub download: Arc<Mutex<Option<Arc<Download>>>>,
 }
 
+/// `dir` holds nothing but (directories of) symlinks, each resolving to the
+/// same relative path under `target`: linking `dir -> target` loses nothing.
+fn nested_links_only(dir: &Path, target: &Path) -> bool {
+    fn walk(dir: &Path, target: &Path) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            let p = e.path();
+            let t = target.join(e.file_name());
+            if is_symlink(&p) {
+                if !exists(&t) || realpath(&p) != realpath(&t) {
+                    return false;
+                }
+            } else if p.is_dir() {
+                if !walk(&p, &t) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    target.is_dir() && walk(dir, target)
+}
+
 fn is_symlink(p: &Path) -> bool {
     std::fs::symlink_metadata(p)
         .map(|m| m.file_type().is_symlink())
@@ -741,18 +766,29 @@ impl WeightsResolver {
     /// `link -> target`, never writing through an existing symlinked parent.
     fn link(&self, link: &Path, target: &Path) -> anyhow::Result<()> {
         if exists(link) || is_symlink(link) {
-            if is_symlink(link) && realpath(link) == realpath(target) {
+            // Already the target, directly or through a linked parent (the
+            // whole tree linked before one of its parts): nothing to do, and
+            // nothing under it may be touched.
+            if realpath(link) == realpath(target) {
                 return Ok(());
             }
             if is_symlink(link) {
                 std::fs::remove_file(link)?;
             } else if link.is_dir() {
-                // A real directory under the link root (parent of nested links):
-                // only replace it when it is empty.
-                if std::fs::read_dir(link)?.next().is_some() {
+                // Reached through a linked parent: the directory is the
+                // link's target (the volume, add-only), never ours to remove.
+                if realpath(link) != std::path::absolute(link)? {
                     return Ok(());
                 }
-                std::fs::remove_dir(link)?;
+                // A real directory under the link root (parent of nested links,
+                // e.g. LongLive's `wan22-ti2v-5b/text_encoder` before the whole
+                // `wan22-ti2v-5b`): replace it when it is empty or holds only
+                // links to the same places inside `target`, which the whole
+                // link still reaches; keep anything else.
+                if !nested_links_only(link, target) {
+                    return Ok(());
+                }
+                std::fs::remove_dir_all(link)?;
             } else {
                 std::fs::remove_file(link)?;
             }
@@ -1473,6 +1509,36 @@ mod tests {
         assert!(st.volume && st.linked && !st.staged);
         let e = w.ensure_tree("h3-rs/nope").unwrap_err();
         assert!(e.where_ == "stage" && e.message.contains("not on the volume"));
+    }
+
+    /// LongLive links `weights/wan22-ti2v-5b/text_encoder` and `/tokenizer`;
+    /// fv-serve's `wan22-ti2v-5b` then needs the whole tree under the same
+    /// name (a pod that ran LongLive first failed with "weight directory not
+    /// found: /workspace/w/wan22-ti2v-5b/transformer").
+    #[test]
+    fn a_whole_tree_replaces_nested_links_into_it() {
+        let dir = tempdir("w-nested");
+        let r = roots(&dir);
+        for d in ["wan22-ti2v-5b/text_encoder", "wan22-ti2v-5b/tokenizer", "wan22-ti2v-5b/transformer"] {
+            std::fs::create_dir_all(r.volume_weights.join(d)).unwrap();
+        }
+        let w = resolver(r.clone(), None);
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/text_encoder").unwrap());
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/tokenizer").unwrap());
+        assert!(!is_symlink(&r.link_root.join("wan22-ti2v-5b")));
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b").unwrap());
+        assert!(is_symlink(&r.link_root.join("wan22-ti2v-5b")));
+        assert!(r.link_root.join("wan22-ti2v-5b/transformer").is_dir());
+        // and the other order: the nested ones are reached through the whole link
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/tokenizer").unwrap());
+        assert!(r.link_root.join("wan22-ti2v-5b/tokenizer").is_dir());
+        // a real directory holding anything else is kept
+        let other = r.link_root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("local.bin"), b"x").unwrap();
+        std::fs::create_dir_all(r.volume_weights.join("other")).unwrap();
+        assert!(!w.ensure_tree("weights/other").unwrap());
+        assert!(!is_symlink(&other) && other.join("local.bin").is_file());
     }
 
     #[test]

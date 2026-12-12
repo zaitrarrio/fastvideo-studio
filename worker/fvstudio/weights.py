@@ -369,19 +369,29 @@ class WeightsResolver:
     def _link(self, link: Path, target: Path) -> None:
         """`link -> target`, never writing through an existing symlinked parent."""
         if link.exists() or link.is_symlink():
+            # Already the target, directly or through a linked parent (the whole
+            # tree linked before one of its parts): nothing to do, and nothing
+            # under it may be touched.
             try:
-                if link.is_symlink() and os.path.realpath(link) == os.path.realpath(target):
+                if os.path.realpath(link) == os.path.realpath(target):
                     return
             except OSError:
                 pass
             if link.is_symlink():
                 link.unlink()
             elif link.is_dir():
-                # A real directory under the link root (parent of nested links):
-                # only replace it when it is empty.
-                if any(link.iterdir()):
+                # Reached through a linked parent: the directory is the link's
+                # target (the volume, add-only), never ours to remove.
+                if os.path.realpath(link) != os.path.abspath(link):
                     return
-                link.rmdir()
+                # A real directory under the link root (parent of nested links,
+                # e.g. LongLive's `wan22-ti2v-5b/text_encoder` before the whole
+                # `wan22-ti2v-5b`): replace it when it is empty or holds only
+                # links to the same places inside `target`, which the whole
+                # link still reaches; keep anything else.
+                if not self._nested_links_only(link, target):
+                    return
+                shutil.rmtree(link)
             else:
                 link.unlink()
         parent = link.parent
@@ -400,6 +410,24 @@ class WeightsResolver:
         parent.mkdir(parents=True, exist_ok=True)
         os.symlink(target, link)
         self.log(f"link {link} -> {target}")
+
+    @staticmethod
+    def _nested_links_only(d: Path, target: Path) -> bool:
+        """`d` holds nothing but (directories of) symlinks, each resolving to the
+        same relative path under `target`: linking `d -> target` loses nothing."""
+        def walk(d: Path, t: Path) -> bool:
+            for p in d.iterdir():
+                tp = t / p.name
+                if p.is_symlink():
+                    if not tp.exists() or os.path.realpath(p) != os.path.realpath(tp):
+                        return False
+                elif p.is_dir():
+                    if not walk(p, tp):
+                        return False
+                else:
+                    return False
+            return True
+        return target.is_dir() and walk(d, target)
 
     @staticmethod
     def _under(p: Path, root: Path) -> bool:

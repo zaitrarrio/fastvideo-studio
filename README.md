@@ -25,7 +25,8 @@ MXFP8 / NVFP4) / `ll.attn8` (off / INT8 Q·Kᵀ / + FP8 P·V) and `ltx.weights`
 / `ltx.attn8`. They make another sample of the scene for a seed than bf16.
 Their trees (`weights/longlive-rs`, `weights/wan22-ti2v-5b`,
 `weights/ltx25`) come from the EU volume when mounted, else from the R2
-weights store by manifest. Not yet run on a GPU here.
+weights store by manifest. Run on an RTX PRO 6000 Server Edition with every knob value
+(`docs/runs/2026-12-12-runpod-6000s-every-model`).
 
 Status: written and tested against the engines' synthetic CPU modes and a
 fake RunPod loop. Not yet run on a GPU; `docs/runbook.md` lists the first

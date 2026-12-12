@@ -100,6 +100,29 @@ def test_volume_trees_are_linked_not_copied(tmp_path):
         w.ensure_tree("h3-rs/nope")
 
 
+def test_a_whole_tree_replaces_nested_links_into_it(tmp_path):
+    """LongLive links `weights/wan22-ti2v-5b/text_encoder` and `/tokenizer`; fv-serve's
+    `wan22-ti2v-5b` then needs the whole tree under the same name."""
+    r = roots(tmp_path)
+    for d in ("text_encoder", "tokenizer", "transformer"):
+        (r.volume_weights / "wan22-ti2v-5b" / d).mkdir(parents=True)
+    w = WeightsResolver(r, log=lambda s: None)
+    assert w.ensure_tree("weights/wan22-ti2v-5b/text_encoder") is False
+    assert w.ensure_tree("weights/wan22-ti2v-5b/tokenizer") is False
+    assert not (r.link_root / "wan22-ti2v-5b").is_symlink()
+    assert w.ensure_tree("weights/wan22-ti2v-5b") is False
+    assert (r.link_root / "wan22-ti2v-5b").is_symlink()
+    assert (r.link_root / "wan22-ti2v-5b" / "transformer").is_dir()
+    assert w.ensure_tree("weights/wan22-ti2v-5b/tokenizer") is False
+    assert (r.link_root / "wan22-ti2v-5b" / "tokenizer").is_dir()
+    other = r.link_root / "other"
+    other.mkdir()
+    (other / "local.bin").write_bytes(b"x")
+    (r.volume_weights / "other").mkdir()
+    assert w.ensure_tree("weights/other") is False
+    assert not other.is_symlink() and (other / "local.bin").is_file()
+
+
 def test_missing_volume_tree_comes_from_the_r2_store_by_manifest(tmp_path):
     r = roots(tmp_path)
     r.volume_weights.mkdir(parents=True)

@@ -142,7 +142,9 @@ impl ServeConfig {
             return Err("serve: STUDIO_TUNNEL needs STUDIO_API (the Studio Worker's origin to announce the tunnel to)".into());
         }
         if tunnel && token.is_none() {
-            return Err("serve: STUDIO_TUNNEL needs STUDIO_SERVE_TOKEN (the announce's bearer)".into());
+            return Err(
+                "serve: STUDIO_TUNNEL needs STUDIO_SERVE_TOKEN (the announce's bearer)".into(),
+            );
         }
         Ok(ServeConfig {
             bind: get("STUDIO_SERVE_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
@@ -545,7 +547,14 @@ impl State {
         if v["state"] == "loading" {
             let downloading = self.worker.weights.downloading();
             v["phase"] = json!(Self::phase_of(&v, downloading));
-            v["download"] = if downloading { self.worker.weights.download_snapshot().unwrap_or(Value::Null) } else { Value::Null };
+            v["download"] = if downloading {
+                self.worker
+                    .weights
+                    .download_snapshot()
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
         }
         v
     }
@@ -894,55 +903,55 @@ fn fv_segment_create(
 /// `GET /segments/{id}` of a fastvideo-rs segment, without the HTTP: fv-serve's segment, a finished
 /// one mirrored to the bucket (audio edges faded). The story engine polls it too.
 fn fv_segment_value(state: &Arc<State>, id: &str) -> (u16, Value) {
-// A segment is looked up on every fv-serve a segment stream runs on (one in practice).
-let bases: HashSet<String> = state
-    .seg_streams
-    .lock()
-    .unwrap()
-    .values()
-    .map(|(b, _)| b.clone())
-    .collect();
-let mut found: Option<(u16, Value)> = None;
-for b in bases {
-    let (code, v) = forward("GET", &format!("{b}/fv/v1/segments/{id}"), None);
-    if code != 404 {
-        found = Some((code, v));
-        break;
-    }
-}
-let Some((code, mut v)) = found else {
-    return (404, json!({"error": "no such segment on this pod"}));
-};
-if code == 200 && v.get("status").and_then(|s| s.as_str()) == Some("succeeded") {
-    // The guard must not live into the branch that locks again.
-    let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
-    let fv_url = v
-        .get("video_url")
-        .and_then(|u| u.as_str())
-        .map(str::to_string);
-    match (mirrored, fv_url) {
-        (Some(m), _) => {
-            v["fv_video_url"] = v["video_url"].clone();
-            v["video_url"] = m;
+    // A segment is looked up on every fv-serve a segment stream runs on (one in practice).
+    let bases: HashSet<String> = state
+        .seg_streams
+        .lock()
+        .unwrap()
+        .values()
+        .map(|(b, _)| b.clone())
+        .collect();
+    let mut found: Option<(u16, Value)> = None;
+    for b in bases {
+        let (code, v) = forward("GET", &format!("{b}/fv/v1/segments/{id}"), None);
+        if code != 404 {
+            found = Some((code, v));
+            break;
         }
-        (None, Some(url)) => match mirror_segment(state, id, &v, &url) {
-            Ok(presigned) => {
-                state
-                    .seg_urls
-                    .lock()
-                    .unwrap()
-                    .insert(id.to_string(), presigned.clone());
-                v["fv_video_url"] = json!(url);
-                v["video_url"] = presigned;
-            }
-            Err(e) => {
-                v["mirror_error"] = json!(e);
-            }
-        },
-        (None, None) => {}
     }
-}
-(code, v)
+    let Some((code, mut v)) = found else {
+        return (404, json!({"error": "no such segment on this pod"}));
+    };
+    if code == 200 && v.get("status").and_then(|s| s.as_str()) == Some("succeeded") {
+        // The guard must not live into the branch that locks again.
+        let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
+        let fv_url = v
+            .get("video_url")
+            .and_then(|u| u.as_str())
+            .map(str::to_string);
+        match (mirrored, fv_url) {
+            (Some(m), _) => {
+                v["fv_video_url"] = v["video_url"].clone();
+                v["video_url"] = m;
+            }
+            (None, Some(url)) => match mirror_segment(state, id, &v, &url) {
+                Ok(presigned) => {
+                    state
+                        .seg_urls
+                        .lock()
+                        .unwrap()
+                        .insert(id.to_string(), presigned.clone());
+                    v["fv_video_url"] = json!(url);
+                    v["video_url"] = presigned;
+                }
+                Err(e) => {
+                    v["mirror_error"] = json!(e);
+                }
+            },
+            (None, None) => {}
+        }
+    }
+    (code, v)
 }
 
 /// The segments (docs/pod-mode.md §2, phase 3): fv-serve's `/fv/v1/segments`
@@ -1095,7 +1104,10 @@ fn h3_segment_create(
     if !h3seg::chains(model) {
         return err(
             400,
-            format!("{} cannot chain segments: it needs text to video and first-frame to video", model.id),
+            format!(
+                "{} cannot chain segments: it needs text to video and first-frame to video",
+                model.id
+            ),
         );
     }
     let index = body["segment_index"].as_u64().unwrap_or(0);
@@ -1107,7 +1119,10 @@ fn h3_segment_create(
         let streams = state.h3_streams.lock().unwrap();
         match streams.get(stream_id) {
             Some(st) if st.model != model.id => {
-                return err(409, format!("stream {stream_id} runs {}, not {}", st.model, model.id));
+                return err(
+                    409,
+                    format!("stream {stream_id} runs {}, not {}", st.model, model.id),
+                );
             }
             Some(st) => {
                 let seed = st.seed;
@@ -1144,7 +1159,10 @@ fn h3_segment_create(
         .and_then(|d| d.as_f64())
         .filter(|d| *d > 0.0)
         .unwrap_or(model.frames.default as f64 / model.fps.max(1) as f64);
-    let frames = h3seg::frames_for(&model.frames, (want_s * model.fps.max(1) as f64).round() as i64);
+    let frames = h3seg::frames_for(
+        &model.frames,
+        (want_s * model.fps.max(1) as f64).round() as i64,
+    );
     let size = h3seg::canvas(
         model,
         body.get("resolution").and_then(|r| r.as_str()),
@@ -1185,8 +1203,13 @@ fn h3_segment_create(
             chained,
         },
     );
-    let job = state.job(&job_id).map(|j| j.status_json()).unwrap_or(json!({}));
-    let mut v = h3seg::segment_json(&seg_id, stream_id, index, &model.id, planned_s, chained, &job);
+    let job = state
+        .job(&job_id)
+        .map(|j| j.status_json())
+        .unwrap_or(json!({}));
+    let mut v = h3seg::segment_json(
+        &seg_id, stream_id, index, &model.id, planned_s, chained, &job,
+    );
     v["load_s"] = json!(0.0);
     v["job_id"] = json!(job_id);
     Ok(v)
@@ -1201,9 +1224,10 @@ fn h3_last_frame(state: &Arc<State>, seg_id: &str) -> Result<Vec<u8>, (u16, Stri
         .get(seg_id)
         .map(|s| s.job_id.clone())
         .ok_or((409, "the segment before is gone".to_string()))?;
-    let job = state
-        .job(&job_id)
-        .ok_or((409, "the segment before is no longer in the job list".to_string()))?;
+    let job = state.job(&job_id).ok_or((
+        409,
+        "the segment before is no longer in the job list".to_string(),
+    ))?;
     if job.status != "COMPLETED" {
         return Err((
             409,
@@ -1223,7 +1247,8 @@ fn h3_last_frame(state: &Arc<State>, seg_id: &str) -> Result<Vec<u8>, (u16, Stri
     let dir = state.worker.cfg.jobs_dir.join("segments");
     std::fs::create_dir_all(&dir).map_err(|e| (500, e.to_string()))?;
     let local = dir.join(format!("{seg_id}-anchor.mp4"));
-    crate::httpc::download(&url, &local, 300.0, None).map_err(|e| (502, format!("download: {e}")))?;
+    crate::httpc::download(&url, &local, 300.0, None)
+        .map_err(|e| (502, format!("download: {e}")))?;
     let png = crate::h3seg::last_frame_png(&local, None).map_err(|e| (500, e));
     let _ = std::fs::remove_file(&local);
     png
@@ -1242,15 +1267,33 @@ fn h3_segment_status(state: &Arc<State>, req: Request, id: &str) {
 fn h3_segment_value(state: &Arc<State>, id: &str) -> Result<Value, (u16, Value)> {
     let Some((stream_id, index, job_id, model, planned_s, chained)) =
         state.h3_segs.lock().unwrap().get(id).map(|s| {
-            (s.stream_id.clone(), s.index, s.job_id.clone(), s.model.clone(), s.planned_s, s.chained)
+            (
+                s.stream_id.clone(),
+                s.index,
+                s.job_id.clone(),
+                s.model.clone(),
+                s.planned_s,
+                s.chained,
+            )
         })
     else {
         return Err((404, json!({"error": "no such segment on this pod"})));
     };
     let Some(job) = state.job(&job_id) else {
-        return Err((404, json!({"error": "the segment's job is no longer on this pod"})));
+        return Err((
+            404,
+            json!({"error": "the segment's job is no longer on this pod"}),
+        ));
     };
-    let mut v = crate::h3seg::segment_json(id, &stream_id, index, &model, planned_s, chained, &job.status_json());
+    let mut v = crate::h3seg::segment_json(
+        id,
+        &stream_id,
+        index,
+        &model,
+        planned_s,
+        chained,
+        &job.status_json(),
+    );
     if v["status"] == "succeeded" {
         let own = v["video_url"].as_str().map(str::to_string);
         let mirrored = state.seg_urls.lock().unwrap().get(id).cloned();
@@ -1261,7 +1304,11 @@ fn h3_segment_value(state: &Arc<State>, id: &str) -> Result<Value, (u16, Value)>
             }
             (None, Some(own)) => match mirror_segment(state, id, &v, &own) {
                 Ok(presigned) => {
-                    state.seg_urls.lock().unwrap().insert(id.to_string(), presigned.clone());
+                    state
+                        .seg_urls
+                        .lock()
+                        .unwrap()
+                        .insert(id.to_string(), presigned.clone());
                     v["fv_video_url"] = json!(own);
                     v["video_url"] = presigned;
                 }
@@ -1283,13 +1330,21 @@ fn h3_segment_stream(state: &Arc<State>, req: Request, method: &Method, sid: &st
             });
             match v {
                 Some(v) => reply(req, 200, &v),
-                None => reply(req, 404, &json!({"error": "no such segment stream on this pod"})),
+                None => reply(
+                    req,
+                    404,
+                    &json!({"error": "no such segment stream on this pod"}),
+                ),
             }
         }
         Method::Delete => {
             // Every segment of the stream goes, those before a `reset` too.
             state.h3_streams.lock().unwrap().remove(sid);
-            state.h3_segs.lock().unwrap().retain(|_, s| s.stream_id != sid);
+            state
+                .h3_segs
+                .lock()
+                .unwrap()
+                .retain(|_, s| s.stream_id != sid);
             reply(req, 200, &json!({"id": sid, "state": "closed"}))
         }
         _ => reply(req, 405, &json!({"error": "method not allowed"})),
@@ -1310,7 +1365,8 @@ struct PodH3Renderer {
 
 impl crate::story::Renderer for PodH3Renderer {
     fn submit(&mut self, r: &crate::story::RenderRequest) -> Result<String, String> {
-        let mut body = json!({"segment_index": r.index, "reset": r.reset, "duration_sec": r.seconds});
+        let mut body =
+            json!({"segment_index": r.index, "reset": r.reset, "duration_sec": r.seconds});
         if let Some(v) = &self.resolution {
             body["resolution"] = json!(v);
         }
@@ -1321,8 +1377,14 @@ impl crate::story::Renderer for PodH3Renderer {
             body["seed"] = json!(seed);
         }
         match h3_segment_create(&self.state, &body, &self.model, &self.stream_id, r.prompt) {
-            Ok(v) => v["id"].as_str().map(str::to_string).ok_or_else(|| "no segment id".into()),
-            Err((_, v)) => Err(v["error"].as_str().unwrap_or("the pod refused the segment").to_string()),
+            Ok(v) => v["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "no segment id".into()),
+            Err((_, v)) => Err(v["error"]
+                .as_str()
+                .unwrap_or("the pod refused the segment")
+                .to_string()),
         }
     }
 
@@ -1332,7 +1394,10 @@ impl crate::story::Renderer for PodH3Renderer {
             Err(_) => R::Failed("the segment is no longer on this pod".into()),
             Ok(v) => match v["status"].as_str().unwrap_or("queued") {
                 "succeeded" => match v["video_url"].as_str() {
-                    Some(u) => R::Done { video_url: u.to_string(), duration_sec: v["duration_sec"].as_f64() },
+                    Some(u) => R::Done {
+                        video_url: u.to_string(),
+                        duration_sec: v["duration_sec"].as_f64(),
+                    },
                     None => R::Failed("the segment has no video".into()),
                 },
                 "failed" | "canceled" => R::Failed(match &v["error"] {
@@ -1352,7 +1417,8 @@ impl crate::story::Renderer for PodH3Renderer {
 const SNAPSHOT_PREFIX: &str = "story-snapshots/";
 
 fn save_snapshot(state: &Arc<State>, id: &str, snap: &Value) {
-    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref())
+    else {
         return;
     };
     let dir = state.worker.cfg.jobs_dir.join("stories");
@@ -1363,17 +1429,27 @@ fn save_snapshot(state: &Arc<State>, id: &str, snap: &Value) {
     if std::fs::write(&path, snap.to_string()).is_err() {
         return;
     }
-    if let Err(e) = store.put_file(bucket, &format!("{SNAPSHOT_PREFIX}{id}.json"), &path, Some("application/json")) {
+    if let Err(e) = store.put_file(
+        bucket,
+        &format!("{SNAPSHOT_PREFIX}{id}.json"),
+        &path,
+        Some("application/json"),
+    ) {
         (state.log)(&format!("serve: story {id}: snapshot not saved: {e}"));
     }
     let _ = std::fs::remove_file(&path);
 }
 
 fn load_snapshot(state: &Arc<State>, id: &str) -> Result<Value, String> {
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || id.is_empty() {
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        || id.is_empty()
+    {
         return Err("resume: a story id".into());
     }
-    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+    let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref())
+    else {
         return Err("no object store on this pod: snapshots are not kept".into());
     };
     let bytes = store
@@ -1386,7 +1462,13 @@ fn load_snapshot(state: &Arc<State>, id: &str) -> Result<Value, String> {
 fn story_code() -> String {
     const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let h = random_hex(6);
-    h.as_bytes().chunks(2).map(|c| A[(u8::from_str_radix(std::str::from_utf8(c).unwrap_or("0"), 16).unwrap_or(0) as usize) % A.len()] as char).collect::<String>()
+    h.as_bytes()
+        .chunks(2)
+        .map(|c| {
+            A[(u8::from_str_radix(std::str::from_utf8(c).unwrap_or("0"), 16).unwrap_or(0) as usize)
+                % A.len()] as char
+        })
+        .collect::<String>()
 }
 
 /// Renders a story's segments on fv-serve's segment session (`native` continuity): a causal rollout's
@@ -1404,7 +1486,11 @@ struct PodFvRenderer {
 fn error_text(v: &Value) -> String {
     match &v["error"] {
         Value::String(s) => s.clone(),
-        Value::Object(o) => o.get("message").and_then(|m| m.as_str()).unwrap_or("the render failed").to_string(),
+        Value::Object(o) => o
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("the render failed")
+            .to_string(),
         Value::Null => "the render failed".into(),
         e => e.to_string(),
     }
@@ -1425,7 +1511,10 @@ impl crate::story::Renderer for PodFvRenderer {
         }
         let (code, v) = fv_segment_create(&self.state, &body, &self.model, &self.stream_id);
         if (200..300).contains(&code) {
-            v["id"].as_str().map(str::to_string).ok_or_else(|| "no segment id".into())
+            v["id"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "no segment id".into())
         } else {
             Err(error_text(&v))
         }
@@ -1439,7 +1528,12 @@ impl crate::story::Renderer for PodFvRenderer {
         }
         match v["status"].as_str().unwrap_or("queued") {
             "succeeded" => match v["video_url"].as_str() {
-                Some(u) => R::Done { video_url: u.to_string(), duration_sec: v["duration_sec"].as_f64().or(v["planned_duration_sec"].as_f64()) },
+                Some(u) => R::Done {
+                    video_url: u.to_string(),
+                    duration_sec: v["duration_sec"]
+                        .as_f64()
+                        .or(v["planned_duration_sec"].as_f64()),
+                },
                 None => R::Failed("the segment has no video".into()),
             },
             "failed" | "canceled" | "cancelled" => R::Failed(error_text(&v)),
@@ -1471,17 +1565,40 @@ fn story_idle_ms() -> u64 {
 }
 
 /// The story's thread: poll and submit under the lock, ask the LLM outside it.
-fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: crate::catalog::Model) {
+fn story_loop(
+    state: Arc<State>,
+    story: Arc<Mutex<crate::story::Story>>,
+    model: crate::catalog::Model,
+) {
     use crate::director::{hedged, Chat, LlamaChat};
     use crate::story::State as S;
     let (id, resolution, aspect, seed) = {
         let g = story.lock().unwrap();
-        (g.id.clone(), g.cfg.resolution.clone(), g.cfg.aspect.clone(), g.cfg.seed)
+        (
+            g.id.clone(),
+            g.cfg.resolution.clone(),
+            g.cfg.aspect.clone(),
+            g.cfg.seed,
+        )
     };
     let mut renderer: Box<dyn crate::story::Renderer> = if model.engine == "h3" {
-        Box::new(PodH3Renderer { state: state.clone(), stream_id: id.clone(), model, resolution, aspect, seed })
+        Box::new(PodH3Renderer {
+            state: state.clone(),
+            stream_id: id.clone(),
+            model,
+            resolution,
+            aspect,
+            seed,
+        })
     } else {
-        Box::new(PodFvRenderer { state: state.clone(), stream_id: id.clone(), model, resolution, aspect, seed })
+        Box::new(PodFvRenderer {
+            state: state.clone(),
+            stream_id: id.clone(),
+            model,
+            resolution,
+            aspect,
+            seed,
+        })
     };
     // After a failure to start the prompt model, the stream goes on with raw prompts for a while.
     let mut llm_down_until: u64 = 0;
@@ -1491,16 +1608,32 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
     if needs {
         let (premise, budget) = {
             let g = story.lock().unwrap();
-            (g.runner.world.premise.clone(), g.runner.cfg.premise_budget_chars)
+            (
+                g.runner.world.premise.clone(),
+                g.runner.cfg.premise_budget_chars,
+            )
         };
         match state.worker.ensure_llama(None) {
             Ok(base) => {
-                let chat: Arc<dyn Chat> = Arc::new(LlamaChat { base, model: crate::upsampler::ALIAS.into() });
-                let (text, rep) = crate::director::digest_premise(&chat, &premise, budget, Duration::from_secs(120));
+                let chat: Arc<dyn Chat> = Arc::new(LlamaChat {
+                    base,
+                    model: crate::upsampler::ALIAS.into(),
+                });
+                let (text, rep) = crate::director::digest_premise(
+                    &chat,
+                    &premise,
+                    budget,
+                    Duration::from_secs(120),
+                );
                 story.lock().unwrap().set_digest(text, &rep, story_ms());
             }
             Err(err) => {
-                let rep = crate::director::DigestReport { chars_in: premise.chars().count(), fallback: true, error: Some(format!("{err:#}")), ..Default::default() };
+                let rep = crate::director::DigestReport {
+                    chars_in: premise.chars().count(),
+                    fallback: true,
+                    error: Some(format!("{err:#}")),
+                    ..Default::default()
+                };
                 let text = crate::director::fit_premise(&premise, budget);
                 story.lock().unwrap().set_digest(text, &rep, story_ms());
             }
@@ -1516,7 +1649,12 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         let polls = {
             let mut g = story.lock().unwrap();
             if matches!(g.state, S::Stopped | S::Ended)
-                && g.segments.iter().all(|s| !matches!(s.status, crate::story::SegStatus::Submitted | crate::story::SegStatus::Running))
+                && g.segments.iter().all(|s| {
+                    !matches!(
+                        s.status,
+                        crate::story::SegStatus::Submitted | crate::story::SegStatus::Running
+                    )
+                })
             {
                 break;
             }
@@ -1532,13 +1670,20 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         }
         let job = story.lock().unwrap().next_submit(story_ms());
         if let Some(job) = job {
-            let req = crate::story::RenderRequest { index: job.index, prompt: &job.prompt, reset: job.reset, recache: job.recache, seconds: job.seconds };
+            let req = crate::story::RenderRequest {
+                index: job.index,
+                prompt: &job.prompt,
+                reset: job.reset,
+                recache: job.recache,
+                seconds: job.seconds,
+            };
             let res = renderer.submit(&req);
             story.lock().unwrap().apply_submit(&job, res, story_ms());
         }
         let expand = {
             let mut g = story.lock().unwrap();
-            g.begin_expand(story_ms()).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
+            g.begin_expand(story_ms())
+                .map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
         };
         let snap = {
             let mut g = story.lock().unwrap();
@@ -1557,12 +1702,22 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
             let answer = if e.raw.is_some() {
                 None
             } else if t0 < llm_down_until {
-                Some(Err("the prompt model is unavailable; using the direction as it is".to_string()))
+                Some(Err(
+                    "the prompt model is unavailable; using the direction as it is".to_string(),
+                ))
             } else {
                 match state.worker.ensure_llama(None) {
                     Ok(base) => {
-                        let chat: Arc<dyn Chat> = Arc::new(LlamaChat { base, model: crate::upsampler::ALIAS.into() });
-                        Some(hedged(&chat, if hedge { 2 } else { 1 }, timeout, e.ticket.req.clone()))
+                        let chat: Arc<dyn Chat> = Arc::new(LlamaChat {
+                            base,
+                            model: crate::upsampler::ALIAS.into(),
+                        });
+                        Some(hedged(
+                            &chat,
+                            if hedge { 2 } else { 1 },
+                            timeout,
+                            e.ticket.req.clone(),
+                        ))
                     }
                     Err(err) => {
                         llm_down_until = t0 + 120_000;
@@ -1571,7 +1726,10 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
                 }
             };
             let now = story_ms();
-            story.lock().unwrap().finish_expand(e, answer, now.saturating_sub(t0), now);
+            story
+                .lock()
+                .unwrap()
+                .finish_expand(e, answer, now.saturating_sub(t0), now);
         }
         std::thread::sleep(Duration::from_millis(800));
     }
@@ -1585,13 +1743,21 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
     (state.log)(&format!("serve: story {id} ended"));
 }
 
-fn story_generation(g: &Value, model: &str, engine: &str) -> Result<crate::story::StoryConfig, String> {
+fn story_generation(
+    g: &Value,
+    model: &str,
+    engine: &str,
+) -> Result<crate::story::StoryConfig, String> {
     use crate::story::{Continuity, StoryConfig};
     let mut c = StoryConfig::new(model);
     let num = |k: &str| g.get(k).and_then(|v| v.as_f64());
     let int = |k: &str| g.get(k).and_then(|v| v.as_u64()).map(|v| v as usize);
     // The h3 engine chains on the last frame; a fastvideo-rs model keeps its own state (fv-serve's segment session).
-    let default = if engine == "h3" { Continuity::LastFrame } else { Continuity::Native };
+    let default = if engine == "h3" {
+        Continuity::LastFrame
+    } else {
+        Continuity::Native
+    };
     c.continuity = match g.get("continuity").and_then(|v| v.as_str()) {
         None => default,
         Some("none") => Continuity::None,
@@ -1619,8 +1785,14 @@ fn story_generation(g: &Value, model: &str, engine: &str) -> Result<crate::story
     if let Some(v) = g.get("upsample").and_then(|v| v.as_bool()) {
         c.upsample = v;
     }
-    c.resolution = g.get("resolution").and_then(|v| v.as_str()).map(str::to_string);
-    c.aspect = g.get("aspectRatio").and_then(|v| v.as_str()).map(str::to_string);
+    c.resolution = g
+        .get("resolution")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    c.aspect = g
+        .get("aspectRatio")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     c.seed = g.get("seed").and_then(|v| v.as_u64());
     Ok(c)
 }
@@ -1641,10 +1813,18 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
         .filter(crate::h3seg::chains)
         .or_else(|| state.worker.catalog.model("fastvideo", &model_id).cloned());
     let Some(model) = model else {
-        return reply(req, 400, &json!({"error": format!("the snapshot's model {model_id:?} is not in this catalog")}));
+        return reply(
+            req,
+            400,
+            &json!({"error": format!("the snapshot's model {model_id:?} is not in this catalog")}),
+        );
     };
     if state.stories.lock().unwrap().len() >= 4 {
-        return reply(req, 409, &json!({"error": "this pod runs four story streams already"}));
+        return reply(
+            req,
+            409,
+            &json!({"error": "this pod runs four story streams already"}),
+        );
     }
     let id = format!("story_{}", random_hex(6));
     let sr = ShowrunnerConfig {
@@ -1655,14 +1835,19 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
         timeout: story_llm_timeout(),
         ..ShowrunnerConfig::default()
     };
-    let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
+    let block =
+        crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
     let mut st = match crate::story::Story::restore(&snap, &id, sr, block, story_ms()) {
         Ok(s) => s,
         Err(e) => return reply(req, 400, &json!({"error": e})),
     };
     st.code = story_code();
     let story = Arc::new(Mutex::new(st));
-    state.stories.lock().unwrap().insert(id.clone(), story.clone());
+    state
+        .stories
+        .lock()
+        .unwrap()
+        .insert(id.clone(), story.clone());
     let v = story.lock().unwrap().view();
     let st = state.clone();
     std::thread::spawn(move || story_loop(st, story, model));
@@ -1680,12 +1865,20 @@ fn story_prompt_limit(model: &crate::catalog::Model) -> usize {
     // A job (the h3 engine) stops at PROMPT_MAX_CHARS; fv-serve's segment API at 800 (fastvideo-rs's fast-h3
     // contract: `rules::fast_h3::PROMPT_MAX_CHARS`; the first story on LTX failed every render with
     // "the prompt is longer than 800 characters").
-    if model.engine == "h3" { family.min(crate::catalog::PROMPT_MAX_CHARS) } else { family.min(FV_SEGMENT_PROMPT_MAX_CHARS) }
+    if model.engine == "h3" {
+        family.min(crate::catalog::PROMPT_MAX_CHARS)
+    } else {
+        family.min(FV_SEGMENT_PROMPT_MAX_CHARS)
+    }
 }
 
 fn story_llm_timeout() -> Duration {
     Duration::from_secs(
-        std::env::var("STUDIO_STORY_LLM_TIMEOUT_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(120).clamp(10, 600),
+        std::env::var("STUDIO_STORY_LLM_TIMEOUT_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(120)
+            .clamp(10, 600),
     )
 }
 
@@ -1694,51 +1887,86 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
     use crate::director::{Layout, ShowrunnerConfig, World};
     use crate::steer::Channel;
     let rest = path.strip_prefix("/story").unwrap_or("").trim_matches('/');
-    let parts: Vec<&str> = if rest.is_empty() { vec![] } else { rest.split('/').collect() };
+    let parts: Vec<&str> = if rest.is_empty() {
+        vec![]
+    } else {
+        rest.split('/').collect()
+    };
     let story_of = |id: &str| state.stories.lock().unwrap().get(id).cloned();
     match (&method, parts.as_slice()) {
         (Method::Post, []) => {
             let body = match read_body(&mut req) {
                 Ok(b) if b.is_object() => b,
-                Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+                Ok(_) => {
+                    return reply(
+                        req,
+                        400,
+                        &json!({"error": "the body must be a JSON object"}),
+                    )
+                }
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
             if let Some(from) = body.get("resume").and_then(|r| r.as_str()) {
                 return story_resume(state, req, from);
             }
-            let world: World = match serde_json::from_value(body.get("world").cloned().unwrap_or(Value::Null)) {
-                Ok(w) => w,
-                Err(e) => return reply(req, 400, &json!({"error": format!("world: {e}")})),
-            };
+            let world: World =
+                match serde_json::from_value(body.get("world").cloned().unwrap_or(Value::Null)) {
+                    Ok(w) => w,
+                    Err(e) => return reply(req, 400, &json!({"error": format!("world: {e}")})),
+                };
             if let Err(e) = world.validate() {
                 return reply(req, 400, &json!({"error": e}));
             }
             let gen = body.get("generation").cloned().unwrap_or(json!({}));
-            let model_id = gen.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
+            let model_id = gen
+                .get("model")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_string();
             let model = state
                 .worker
                 .catalog
                 .model("h3", &model_id)
                 .cloned()
                 .filter(crate::h3seg::chains)
-                .or_else(|| state.worker.catalog.model("fastvideo", &model_id).cloned().filter(|m| !m.hidden && !m.cli_only && m.tasks.iter().any(|t| t == "t2v")));
+                .or_else(|| {
+                    state
+                        .worker
+                        .catalog
+                        .model("fastvideo", &model_id)
+                        .cloned()
+                        .filter(|m| !m.hidden && !m.cli_only && m.tasks.iter().any(|t| t == "t2v"))
+                });
             let Some(model) = model else {
-                return reply(req, 400, &json!({"error": format!("generation.model {model_id:?}: an h3-engine model that does text to video and first-frame to video (h3-plug4, h3-turbo4, h3-turbo8, h3, h3-cfg), or a fastvideo-rs model that does text to video")}));
+                return reply(
+                    req,
+                    400,
+                    &json!({"error": format!("generation.model {model_id:?}: an h3-engine model that does text to video and first-frame to video (h3-plug4, h3-turbo4, h3-turbo8, h3, h3-cfg), or a fastvideo-rs model that does text to video")}),
+                );
             };
             let mut cfg = match story_generation(&gen, &model.id, &model.engine) {
                 Ok(c) => c,
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
             if let Some(beats) = body.get("script") {
-                let beats: Vec<crate::story::ScriptBeat> = match serde_json::from_value(beats.clone()) {
-                    Ok(b) => b,
-                    Err(e) => return reply(req, 400, &json!({"error": format!("script: {e}")})),
-                };
+                let beats: Vec<crate::story::ScriptBeat> =
+                    match serde_json::from_value(beats.clone()) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            return reply(req, 400, &json!({"error": format!("script: {e}")}))
+                        }
+                    };
                 let on_end = match body.get("onScriptEnd").and_then(|v| v.as_str()) {
                     None | Some("stop") => crate::story::OnEnd::Stop,
                     Some("loop") => crate::story::OnEnd::Loop,
                     Some("continue") => crate::story::OnEnd::Continue,
-                    Some(o) => return reply(req, 400, &json!({"error": format!("onScriptEnd {o:?}: stop, loop or continue")})),
+                    Some(o) => {
+                        return reply(
+                            req,
+                            400,
+                            &json!({"error": format!("onScriptEnd {o:?}: stop, loop or continue")}),
+                        )
+                    }
                 };
                 cfg.script = Some((beats, on_end));
             }
@@ -1746,11 +1974,20 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 return reply(req, 400, &json!({"error": e}));
             }
             if state.stories.lock().unwrap().len() >= 4 {
-                return reply(req, 409, &json!({"error": "this pod runs four story streams already"}));
+                return reply(
+                    req,
+                    409,
+                    &json!({"error": "this pod runs four story streams already"}),
+                );
             }
             let id = format!("story_{}", random_hex(6));
             let sr = ShowrunnerConfig {
-                memory: gen.get("memory").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(12).clamp(1, 50),
+                memory: gen
+                    .get("memory")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize)
+                    .unwrap_or(12)
+                    .clamp(1, 50),
                 max_prompt_chars: story_prompt_limit(&model),
                 layout: Layout::for_family(&model.family),
                 // The prompt model shares the GPU with the renders: a hedged pair of calls doubled the
@@ -1760,15 +1997,26 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 timeout: story_llm_timeout(),
                 ..ShowrunnerConfig::default()
             };
-            let block = crate::steer::blocklist_from(std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref());
-            let title = body.get("title").and_then(|t| t.as_str()).map(str::to_string);
+            let block = crate::steer::blocklist_from(
+                std::env::var("STUDIO_STORY_BLOCKLIST").ok().as_deref(),
+            );
+            let title = body
+                .get("title")
+                .and_then(|t| t.as_str())
+                .map(str::to_string);
             let mut st = crate::story::Story::new(&id, title, cfg, world, sr, block, story_ms());
             st.code = story_code();
             let story = Arc::new(Mutex::new(st));
-            state.stories.lock().unwrap().insert(id.clone(), story.clone());
+            state
+                .stories
+                .lock()
+                .unwrap()
+                .insert(id.clone(), story.clone());
             let (st, m) = (state.clone(), model);
             std::thread::spawn(move || story_loop(st, story, m));
-            let v = story_of(&id).map(|s| s.lock().unwrap().view()).unwrap_or(Value::Null);
+            let v = story_of(&id)
+                .map(|s| s.lock().unwrap().view())
+                .unwrap_or(Value::Null);
             reply(req, 201, &v)
         }
         (Method::Get, []) => {
@@ -1786,12 +2034,24 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
         }
         (Method::Get, ["snapshots"]) => {
             // The stories this pod (or an earlier one) saved: ids, titles, how far they got.
-            let (Some(store), Some(bucket)) = (state.worker.store.as_ref(), state.worker.bucket.as_ref()) else {
+            let (Some(store), Some(bucket)) =
+                (state.worker.store.as_ref(), state.worker.bucket.as_ref())
+            else {
                 return reply(req, 200, &json!({"snapshots": []}));
             };
             let mut out = Vec::new();
-            for (key, _) in store.list_keys(bucket, SNAPSHOT_PREFIX).unwrap_or_default().into_iter().take(40) {
-                let Some(id) = key.strip_prefix(SNAPSHOT_PREFIX).and_then(|k| k.strip_suffix(".json")) else { continue };
+            for (key, _) in store
+                .list_keys(bucket, SNAPSHOT_PREFIX)
+                .unwrap_or_default()
+                .into_iter()
+                .take(40)
+            {
+                let Some(id) = key
+                    .strip_prefix(SNAPSHOT_PREFIX)
+                    .and_then(|k| k.strip_suffix(".json"))
+                else {
+                    continue;
+                };
                 if let Ok(v) = load_snapshot(state, id) {
                     out.push(json!({"id": id, "title": v["title"], "model": v["cfg"]["model"], "segments": v["planned"],
                                     "saved_ms": v["saved_ms"], "state": v["state"]}));
@@ -1806,7 +2066,11 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 g.touch(story_ms());
                 reply(req, 200, &g.view())
             }
-            None => reply(req, 404, &json!({"error": "no such story stream on this pod"})),
+            None => reply(
+                req,
+                404,
+                &json!({"error": "no such story stream on this pod"}),
+            ),
         },
         (Method::Get, [id, "events"]) => match story_of(id) {
             Some(s) => {
@@ -1817,28 +2081,55 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                     .unwrap_or(0);
                 let mut g = s.lock().unwrap();
                 g.touch(story_ms());
-                reply(req, 200, &json!({"events": g.events_since(since), "last": g.last_seq()}))
+                reply(
+                    req,
+                    200,
+                    &json!({"events": g.events_since(since), "last": g.last_seq()}),
+                )
             }
-            None => reply(req, 404, &json!({"error": "no such story stream on this pod"})),
+            None => reply(
+                req,
+                404,
+                &json!({"error": "no such story stream on this pod"}),
+            ),
         },
         (Method::Post, [id, "directions"]) => {
             let body = match read_body(&mut req) {
                 Ok(b) if b.is_object() => b,
-                Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+                Ok(_) => {
+                    return reply(
+                        req,
+                        400,
+                        &json!({"error": "the body must be a JSON object"}),
+                    )
+                }
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
             let Some(s) = story_of(id) else {
-                return reply(req, 404, &json!({"error": "no such story stream on this pod"}));
+                return reply(
+                    req,
+                    404,
+                    &json!({"error": "no such story stream on this pod"}),
+                );
             };
             let channel = match body.get("channel").and_then(|c| c.as_str()) {
                 None => Channel::Api,
                 Some(c) => match Channel::parse(c) {
                     Some(c) => c,
-                    None => return reply(req, 400, &json!({"error": format!("channel {c:?}: api, web, sms, whatsapp or email")})),
+                    None => {
+                        return reply(
+                            req,
+                            400,
+                            &json!({"error": format!("channel {c:?}: api, web, sms, whatsapp or email")}),
+                        )
+                    }
                 },
             };
             let text = body.get("text").map(py_str).unwrap_or_default();
-            let sender = body.get("sender").and_then(|v| v.as_str()).map(str::to_string);
+            let sender = body
+                .get("sender")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let r = s.lock().unwrap().steer(&text, channel, sender, story_ms());
             match r {
                 Ok(d) => reply(req, 202, &json!({"id": d, "state": "queued"})),
@@ -1848,13 +2139,27 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
         (Method::Post, [id, "ack"]) => {
             let body = match read_body(&mut req) {
                 Ok(b) if b.is_object() => b,
-                _ => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+                _ => {
+                    return reply(
+                        req,
+                        400,
+                        &json!({"error": "the body must be a JSON object"}),
+                    )
+                }
             };
             let Some(s) = story_of(id) else {
-                return reply(req, 404, &json!({"error": "no such story stream on this pod"}));
+                return reply(
+                    req,
+                    404,
+                    &json!({"error": "no such story stream on this pod"}),
+                );
             };
             let Some(n) = body.get("watched").and_then(|w| w.as_u64()) else {
-                return reply(req, 400, &json!({"error": "watched: the number of segments played"}));
+                return reply(
+                    req,
+                    400,
+                    &json!({"error": "watched: the number of segments played"}),
+                );
             };
             let mut g = s.lock().unwrap();
             g.ack(n as usize, story_ms());
@@ -1868,11 +2173,19 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
                 drop(g);
                 // The stream's segments leave with it (the page keeps the URLs it has).
                 state.h3_streams.lock().unwrap().remove(*id);
-                state.h3_segs.lock().unwrap().retain(|_, x| x.stream_id != *id);
+                state
+                    .h3_segs
+                    .lock()
+                    .unwrap()
+                    .retain(|_, x| x.stream_id != *id);
                 story_close_session(state, id);
                 reply(req, 200, &v)
             }
-            None => reply(req, 404, &json!({"error": "no such story stream on this pod"})),
+            None => reply(
+                req,
+                404,
+                &json!({"error": "no such story stream on this pod"}),
+            ),
         },
         _ => reply(req, 405, &json!({"error": "method not allowed"})),
     }
@@ -1966,8 +2279,16 @@ fn handle(state: &Arc<State>, mut req: Request) {
             .unwrap_or(200)
             .min(200_000);
         return match state.worker.sidecars.get(rest) {
-            Some(sc) => reply(req, 200, &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)})),
-            None => reply(req, 404, &json!({"error": format!("no {rest} sidecar is running")})),
+            Some(sc) => reply(
+                req,
+                200,
+                &json!({"engine": rest, "alive": sc.alive(), "lines": sc.tail(n)}),
+            ),
+            None => reply(
+                req,
+                404,
+                &json!({"error": format!("no {rest} sidecar is running")}),
+            ),
         };
     }
     match (method, path.as_str()) {
@@ -2045,7 +2366,11 @@ pub fn terminate_pod(cfg: &ServeConfig, log: &Log) {
             }
         },
         Provider::Vast => match (&cfg.vast_api_key, &cfg.vast_instance_id) {
-            (Some(key), Some(id)) => (format!("https://console.vast.ai/api/v0/instances/{id}/"), key, id),
+            (Some(key), Some(id)) => (
+                format!("https://console.vast.ai/api/v0/instances/{id}/"),
+                key,
+                id,
+            ),
             _ => {
                 log("serve: no CONTAINER_API_KEY / CONTAINER_ID: the Vast box stays up (stop it from the Studio)");
                 return;
@@ -2188,7 +2513,10 @@ mod tunnel_tests {
 /// binding request to two public servers; the mapped address is the pod's public IP. A live
 /// stream's WHIP publish to Cloudflare Stream failed with `NegotiationTimeout` (2026-12-05).
 pub fn netcheck() -> Value {
-    let targets = [("stun.cloudflare.com", 3478u16), ("stun.l.google.com", 19302u16)];
+    let targets = [
+        ("stun.cloudflare.com", 3478u16),
+        ("stun.l.google.com", 19302u16),
+    ];
     let results: Vec<Value> = targets
         .iter()
         .map(|(h, p)| {
@@ -2206,7 +2534,10 @@ pub fn netcheck() -> Value {
 /// report the answer's status and its ICE candidates, then delete both. Diagnoses why a pod's
 /// WebRTC peer never sends an ICE check (peer_bytes_tx 0 for the whole 30 s negotiation).
 pub fn whip_probe() -> Value {
-    let (Ok(acct), Ok(tok)) = (std::env::var("FV_CF_ACCOUNT_ID"), std::env::var("FV_CF_STREAM_API_TOKEN")) else {
+    let (Ok(acct), Ok(tok)) = (
+        std::env::var("FV_CF_ACCOUNT_ID"),
+        std::env::var("FV_CF_STREAM_API_TOKEN"),
+    ) else {
         return json!({"ok": false, "error": "FV_CF_ACCOUNT_ID / FV_CF_STREAM_API_TOKEN are not set on this pod"});
     };
     let agent = crate::httpc::agent(Duration::from_secs(20));
@@ -2215,16 +2546,24 @@ pub fn whip_probe() -> Value {
         .post(&api)
         .set("Authorization", &format!("Bearer {tok}"))
         .set("Content-Type", "application/json")
-        .send_string(&json!({"meta": {"name": "studio-whip-probe"}, "recording": {"mode": "off"}}).to_string());
+        .send_string(
+            &json!({"meta": {"name": "studio-whip-probe"}, "recording": {"mode": "off"}})
+                .to_string(),
+        );
     let live: Value = match created {
         Ok(r) => serde_json::from_str(&r.into_string().unwrap_or_default()).unwrap_or(Value::Null),
         Err(e) => return json!({"ok": false, "step": "create live input", "error": e.to_string()}),
     };
     let uid = live["result"]["uid"].as_str().unwrap_or("").to_string();
-    let url = live["result"]["webRTC"]["url"].as_str().unwrap_or("").to_string();
+    let url = live["result"]["webRTC"]["url"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     let mut out = json!({"ok": false, "live_input": uid, "whip_url_host": url.split('/').nth(2)});
     if !url.is_empty() {
-        let fp: Vec<String> = (0..32).map(|i| format!("{:02X}", (i * 7 + 3) % 251)).collect();
+        let fp: Vec<String> = (0..32)
+            .map(|i| format!("{:02X}", (i * 7 + 3) % 251))
+            .collect();
         let (local_ufrag, local_pwd) = (random_hex(4), random_hex(12));
         let offer = format!(
             "v=0\r\no=- 4611731400430051336 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\n\
@@ -2237,31 +2576,61 @@ pub fn whip_probe() -> Value {
             local_pwd,
             fp.join(":")
         );
-        match agent.post(&url).set("Content-Type", "application/sdp").send_string(&offer) {
+        match agent
+            .post(&url)
+            .set("Content-Type", "application/sdp")
+            .send_string(&offer)
+        {
             Ok(r) => {
                 let status = r.status();
                 let location = r.header("Location").map(str::to_string);
                 let answer = r.into_string().unwrap_or_default();
-                let cands: Vec<&str> = answer.lines().map(str::trim).filter(|l| l.starts_with("a=candidate:")).collect();
+                let cands: Vec<&str> = answer
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with("a=candidate:"))
+                    .collect();
                 let lite = answer.lines().any(|l| l.trim() == "a=ice-lite");
                 out["whip_status"] = json!(status);
                 out["ice_lite"] = json!(lite);
                 out["candidates"] = json!(cands);
-                out["answer_lines"] = json!(answer.lines().map(str::trim).filter(|l| l.starts_with("a=ice") || l.starts_with("a=setup") || l.starts_with("a=candidate") || l.starts_with("c=") || l.starts_with("m=")).collect::<Vec<_>>());
+                out["answer_lines"] = json!(answer
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| l.starts_with("a=ice")
+                        || l.starts_with("a=setup")
+                        || l.starts_with("a=candidate")
+                        || l.starts_with("c=")
+                        || l.starts_with("m="))
+                    .collect::<Vec<_>>());
                 out["ok"] = json!(true);
                 // The check a peer would send: an authenticated ICE binding request to each
                 // candidate. A reply means UDP reaches Cloudflare and back; silence means it does not.
-                let attr = |name: &str| answer.lines().map(str::trim).find_map(|l| l.strip_prefix(name)).map(str::to_string);
+                let attr = |name: &str| {
+                    answer
+                        .lines()
+                        .map(str::trim)
+                        .find_map(|l| l.strip_prefix(name))
+                        .map(str::to_string)
+                };
                 if let (Some(ru), Some(rp)) = (attr("a=ice-ufrag:"), attr("a=ice-pwd:")) {
                     let mut seen = std::collections::HashSet::new();
                     let mut checks = Vec::new();
                     for c in &cands {
                         let t: Vec<&str> = c.split_whitespace().collect();
-                        if t.len() < 6 || t[2] != "udp" || !seen.insert(format!("{}:{}", t[4], t[5])) {
+                        if t.len() < 6
+                            || t[2] != "udp"
+                            || !seen.insert(format!("{}:{}", t[4], t[5]))
+                        {
                             continue;
                         }
                         let addr = format!("{}:{}", t[4], t[5]);
-                        let mut r = ice_check(&addr, &format!("{ru}:{local_ufrag}"), rp.as_bytes(), Duration::from_secs(4));
+                        let mut r = ice_check(
+                            &addr,
+                            &format!("{ru}:{local_ufrag}"),
+                            rp.as_bytes(),
+                            Duration::from_secs(4),
+                        );
                         r["candidate"] = json!(addr);
                         checks.push(r);
                     }
@@ -2269,7 +2638,11 @@ pub fn whip_probe() -> Value {
                 }
                 if let Some(loc) = location {
                     let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
-                    let del = if loc.starts_with("http") { loc } else { format!("{base}{loc}") };
+                    let del = if loc.starts_with("http") {
+                        loc
+                    } else {
+                        format!("{base}{loc}")
+                    };
                     let _ = agent.delete(&del).call();
                 }
             }
@@ -2277,7 +2650,10 @@ pub fn whip_probe() -> Value {
         }
     }
     if !uid.is_empty() {
-        let del = agent.delete(&format!("{api}/{uid}")).set("Authorization", &format!("Bearer {tok}")).call();
+        let del = agent
+            .delete(&format!("{api}/{uid}"))
+            .set("Authorization", &format!("Bearer {tok}"))
+            .call();
         out["live_input_deleted"] = json!(del.is_ok());
     }
     out
@@ -2288,7 +2664,11 @@ fn crc32(data: &[u8]) -> u32 {
     for b in data {
         crc ^= *b as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -2318,7 +2698,8 @@ pub fn ice_check_request(username: &str, key: &[u8], tid: &[u8; 12]) -> Vec<u8> 
     // MESSAGE-INTEGRITY covers the message up to itself with the length counting it (+24).
     let mut msg = header(attrs.len() + 24);
     msg.extend_from_slice(&attrs);
-    let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
+    let mut mac =
+        <Hmac<sha1::Sha1> as Mac>::new_from_slice(key).expect("hmac accepts any key length");
     mac.update(&msg);
     let mi = mac.finalize().into_bytes();
     push(&mut attrs, 0x0008, &mi);
@@ -2349,7 +2730,10 @@ pub fn ice_check(addr: &str, username: &str, key: &[u8], wait: Duration) -> Valu
     while t0.elapsed() < wait {
         let mut tid = [0u8; 12];
         tid.copy_from_slice(&random_hex(6).as_bytes()[..12]);
-        if sock.send_to(&ice_check_request(username, key, &tid), to).is_err() {
+        if sock
+            .send_to(&ice_check_request(username, key, &tid), to)
+            .is_err()
+        {
             break;
         }
         sent += 1;
@@ -2366,7 +2750,11 @@ pub fn ice_check(addr: &str, username: &str, key: &[u8], wait: Duration) -> Valu
 /// One STUN binding request (RFC 5389) to `server` and the XOR-MAPPED-ADDRESS of the reply.
 pub fn stun_binding(server: &str, wait: Duration) -> Value {
     use std::net::{ToSocketAddrs, UdpSocket};
-    let Some(addr) = server.to_socket_addrs().ok().and_then(|mut a| a.find(|a| a.is_ipv4())) else {
+    let Some(addr) = server
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.find(|a| a.is_ipv4()))
+    else {
         return json!({"ok": false, "error": "dns: no IPv4 address"});
     };
     let sock = match UdpSocket::bind("0.0.0.0:0") {
@@ -2382,14 +2770,24 @@ pub fn stun_binding(server: &str, wait: Duration) -> Value {
     let mut buf = [0u8; 1500];
     let n = match sock.recv_from(&mut buf) {
         Ok((n, _)) => n,
-        Err(e) => return json!({"ok": false, "error": format!("no reply in {} s: {e}", wait.as_secs())}),
+        Err(e) => {
+            return json!({"ok": false, "error": format!("no reply in {} s: {e}", wait.as_secs())})
+        }
     };
     let mut i = 20;
     while i + 4 <= n {
-        let (t, l) = (u16::from_be_bytes([buf[i], buf[i + 1]]), u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize);
+        let (t, l) = (
+            u16::from_be_bytes([buf[i], buf[i + 1]]),
+            u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize,
+        );
         if t == 0x0020 && l >= 8 && i + 4 + l <= n {
             let port = u16::from_be_bytes([buf[i + 6], buf[i + 7]]) ^ 0x2112;
-            let ip = [buf[i + 8] ^ 0x21, buf[i + 9] ^ 0x12, buf[i + 10] ^ 0xA4, buf[i + 11] ^ 0x42];
+            let ip = [
+                buf[i + 8] ^ 0x21,
+                buf[i + 9] ^ 0x12,
+                buf[i + 10] ^ 0xA4,
+                buf[i + 11] ^ 0x42,
+            ];
             return json!({"ok": true, "mapped": format!("{}.{}.{}.{}:{port}", ip[0], ip[1], ip[2], ip[3])});
         }
         i += 4 + l + ((4 - l % 4) % 4);
@@ -2418,7 +2816,13 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
     }
     let body = match read_body(&mut req) {
         Ok(b) if b.is_object() => b,
-        Ok(_) => return reply(req, 400, &json!({"error": "the body must be a JSON object"})),
+        Ok(_) => {
+            return reply(
+                req,
+                400,
+                &json!({"error": "the body must be a JSON object"}),
+            )
+        }
         Err(e) => return reply(req, 400, &json!({"error": e})),
     };
     let model_id = body.get("model").map(py_str).unwrap_or_default();
@@ -2428,7 +2832,13 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
     // waits on it.
     let Some((engine, model)) = ["fastvideo", "h3", "fastwan", "longlive", "ltx"]
         .iter()
-        .find_map(|e| state.worker.catalog.model(e, &model_id).map(|m| (e.to_string(), m.clone())))
+        .find_map(|e| {
+            state
+                .worker
+                .catalog
+                .model(e, &model_id)
+                .map(|m| (e.to_string(), m.clone()))
+        })
     else {
         return reply(
             req,

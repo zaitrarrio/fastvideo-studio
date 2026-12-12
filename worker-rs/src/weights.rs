@@ -69,7 +69,11 @@ impl Download {
         let finished = *self.finished.lock().unwrap();
         let bytes_done = self.bytes_done.load(Ordering::Relaxed);
         let elapsed = finished.unwrap_or(now) - self.started;
-        let rate = if elapsed > 0.0 { bytes_done as f64 / elapsed } else { 0.0 };
+        let rate = if elapsed > 0.0 {
+            bytes_done as f64 / elapsed
+        } else {
+            0.0
+        };
         let left = self.bytes.saturating_sub(bytes_done);
         json!({
             "tree": self.tree,
@@ -287,6 +291,33 @@ pub struct WeightsResolver {
     pub download: Arc<Mutex<Option<Arc<Download>>>>,
 }
 
+/// `dir` holds nothing but (directories of) symlinks, each resolving to the
+/// same relative path under `target`: linking `dir -> target` loses nothing.
+fn nested_links_only(dir: &Path, target: &Path) -> bool {
+    fn walk(dir: &Path, target: &Path) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            let t = target.join(e.file_name());
+            if is_symlink(&p) {
+                if !exists(&t) || realpath(&p) != realpath(&t) {
+                    return false;
+                }
+            } else if p.is_dir() {
+                if !walk(&p, &t) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+    target.is_dir() && walk(dir, target)
+}
+
 fn is_symlink(p: &Path) -> bool {
     std::fs::symlink_metadata(p)
         .map(|m| m.file_type().is_symlink())
@@ -474,7 +505,11 @@ impl WeightsResolver {
                 })
                 .unwrap_or_default()
         } else {
-            subs_s.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()
+            subs_s
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
         };
         let mut need = 0u64;
         for sub in subs {
@@ -490,7 +525,10 @@ impl WeightsResolver {
                     continue;
                 };
                 let d = dst.join(f.strip_prefix(&src).unwrap());
-                let have = std::fs::metadata(&d).ok().filter(|m| m.is_file()).map(|m| m.len());
+                let have = std::fs::metadata(&d)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| m.len());
                 if have != Some(size) {
                     need += size;
                 }
@@ -579,7 +617,9 @@ impl WeightsResolver {
         }
         let overlaps = |name: &str| {
             keep.iter().any(|k| {
-                k == name || k.starts_with(&format!("{name}/")) || name.starts_with(&format!("{k}/"))
+                k == name
+                    || k.starts_with(&format!("{name}/"))
+                    || name.starts_with(&format!("{k}/"))
             })
         };
         let gb = |b: u64| b as f64 / 1e9;
@@ -667,7 +707,12 @@ impl WeightsResolver {
         } else {
             return;
         };
-        if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&marker) {
+        if let Ok(f) = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&marker)
+        {
             let _ = f.set_modified(std::time::SystemTime::now());
         }
     }
@@ -741,18 +786,29 @@ impl WeightsResolver {
     /// `link -> target`, never writing through an existing symlinked parent.
     fn link(&self, link: &Path, target: &Path) -> anyhow::Result<()> {
         if exists(link) || is_symlink(link) {
-            if is_symlink(link) && realpath(link) == realpath(target) {
+            // Already the target, directly or through a linked parent (the
+            // whole tree linked before one of its parts): nothing to do, and
+            // nothing under it may be touched.
+            if realpath(link) == realpath(target) {
                 return Ok(());
             }
             if is_symlink(link) {
                 std::fs::remove_file(link)?;
             } else if link.is_dir() {
-                // A real directory under the link root (parent of nested links):
-                // only replace it when it is empty.
-                if std::fs::read_dir(link)?.next().is_some() {
+                // Reached through a linked parent: the directory is the
+                // link's target (the volume, add-only), never ours to remove.
+                if realpath(link) != std::path::absolute(link)? {
                     return Ok(());
                 }
-                std::fs::remove_dir(link)?;
+                // A real directory under the link root (parent of nested links,
+                // e.g. LongLive's `wan22-ti2v-5b/text_encoder` before the whole
+                // `wan22-ti2v-5b`): replace it when it is empty or holds only
+                // links to the same places inside `target`, which the whole
+                // link still reaches; keep anything else.
+                if !nested_links_only(link, target) {
+                    return Ok(());
+                }
+                std::fs::remove_dir_all(link)?;
             } else {
                 std::fs::remove_file(link)?;
             }
@@ -1042,10 +1098,17 @@ impl WeightsResolver {
                 let path = f["path"].as_str().unwrap_or("").to_string();
                 let size = f["size"].as_u64().unwrap_or(0);
                 Fetch {
-                    src: store.presign_get(&self.weights_bucket, &format!("{prefix}{path}"), PRESIGN_S),
+                    src: store.presign_get(
+                        &self.weights_bucket,
+                        &format!("{prefix}{path}"),
+                        PRESIGN_S,
+                    ),
                     dest: tree_dst.join(&path),
                     size,
-                    sha256: f["sha256"].as_str().filter(|h| weights::is_sha256(h)).map(str::to_string),
+                    sha256: f["sha256"]
+                        .as_str()
+                        .filter(|h| weights::is_sha256(h))
+                        .map(str::to_string),
                 }
             })
             .collect();
@@ -1096,7 +1159,10 @@ impl WeightsResolver {
             .into_iter()
             .filter(|f| {
                 !(f.dest.is_file()
-                    && std::fs::metadata(&f.dest).map(|m| m.len()).unwrap_or(u64::MAX) == f.size)
+                    && std::fs::metadata(&f.dest)
+                        .map(|m| m.len())
+                        .unwrap_or(u64::MAX)
+                        == f.size)
             })
             .collect();
         let dl = Arc::new(Download {
@@ -1126,7 +1192,9 @@ impl WeightsResolver {
             .map(|f| {
                 // `LocalStore` presigns `file://<path>?…` (tests, local runs): a local copy.
                 let src = match f.src.strip_prefix("file://") {
-                    Some(rest) => weights::Source::Path(PathBuf::from(rest.split('?').next().unwrap_or(rest))),
+                    Some(rest) => {
+                        weights::Source::Path(PathBuf::from(rest.split('?').next().unwrap_or(rest)))
+                    }
                     None => weights::Source::Url(f.src.clone()),
                 };
                 let mut it = weights::Item::new(src, f.dest.clone(), Some(f.size));
@@ -1138,15 +1206,26 @@ impl WeightsResolver {
             .collect();
         let names: Vec<String> = todo
             .iter()
-            .map(|f| f.dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .map(|f| {
+                f.dest
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
             .collect();
         let ev = Arc::clone(&dl);
-        let local = items.iter().all(|i| matches!(i.src, weights::Source::Path(_)));
+        let local = items
+            .iter()
+            .all(|i| matches!(i.src, weights::Source::Path(_)));
         let opts = weights::Options {
             jobs: FETCH_JOBS,
             progress_s: 0,
             // A local copy (tests, a local store) has nothing transient to retry.
-            retries: if local { 1 } else { weights::Options::default().retries },
+            retries: if local {
+                1
+            } else {
+                weights::Options::default().retries
+            },
             on_event: Some(Arc::new(move |e| match e {
                 weights::Event::Range { item, bytes } => {
                     ev.bytes_done.fetch_add(bytes, Ordering::Relaxed);
@@ -1259,7 +1338,10 @@ impl WeightsResolver {
                 sha256: None,
             })
             .collect();
-        let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| base.clone());
+        let name = dst
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| base.clone());
         let n = self.fetch_objects(&name, plan)?;
         std::fs::write(
             dst.join(COMPLETE_MARKER),
@@ -1418,8 +1500,10 @@ mod tests {
         );
         let d = "1bdabc2e9fce20b1db563b96bcf6e46adcad4c1964f423676436bf266cc7416c";
         assert_eq!(
-            TreeEntry::parse(&format!("https:huggingface.co/o/r/resolve/abc/a.safetensors=d/a.safetensors#sha256:{d}"))
-                .unwrap(),
+            TreeEntry::parse(&format!(
+                "https:huggingface.co/o/r/resolve/abc/a.safetensors=d/a.safetensors#sha256:{d}"
+            ))
+            .unwrap(),
             TreeEntry {
                 kind: "https".into(),
                 source: "huggingface.co/o/r/resolve/abc/a.safetensors".into(),
@@ -1430,7 +1514,8 @@ mod tests {
         assert!(TreeEntry::parse("https:h/x=y#md5:abc").is_err());
         assert!(TreeEntry::parse("https:h/x=y#sha256:abc").is_err());
         assert_eq!(
-            TreeEntry::parse("weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4").unwrap(),
+            TreeEntry::parse("weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4")
+                .unwrap(),
             TreeEntry {
                 kind: "volume".into(),
                 source: "weights/fasth3-trim-8step-nvfp4-comfy".into(),
@@ -1473,6 +1558,40 @@ mod tests {
         assert!(st.volume && st.linked && !st.staged);
         let e = w.ensure_tree("h3-rs/nope").unwrap_err();
         assert!(e.where_ == "stage" && e.message.contains("not on the volume"));
+    }
+
+    /// LongLive links `weights/wan22-ti2v-5b/text_encoder` and `/tokenizer`;
+    /// fv-serve's `wan22-ti2v-5b` then needs the whole tree under the same
+    /// name (a pod that ran LongLive first failed with "weight directory not
+    /// found: /workspace/w/wan22-ti2v-5b/transformer").
+    #[test]
+    fn a_whole_tree_replaces_nested_links_into_it() {
+        let dir = tempdir("w-nested");
+        let r = roots(&dir);
+        for d in [
+            "wan22-ti2v-5b/text_encoder",
+            "wan22-ti2v-5b/tokenizer",
+            "wan22-ti2v-5b/transformer",
+        ] {
+            std::fs::create_dir_all(r.volume_weights.join(d)).unwrap();
+        }
+        let w = resolver(r.clone(), None);
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/text_encoder").unwrap());
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/tokenizer").unwrap());
+        assert!(!is_symlink(&r.link_root.join("wan22-ti2v-5b")));
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b").unwrap());
+        assert!(is_symlink(&r.link_root.join("wan22-ti2v-5b")));
+        assert!(r.link_root.join("wan22-ti2v-5b/transformer").is_dir());
+        // and the other order: the nested ones are reached through the whole link
+        assert!(!w.ensure_tree("weights/wan22-ti2v-5b/tokenizer").unwrap());
+        assert!(r.link_root.join("wan22-ti2v-5b/tokenizer").is_dir());
+        // a real directory holding anything else is kept
+        let other = r.link_root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("local.bin"), b"x").unwrap();
+        std::fs::create_dir_all(r.volume_weights.join("other")).unwrap();
+        assert!(!w.ensure_tree("weights/other").unwrap());
+        assert!(!is_symlink(&other) && other.join("local.bin").is_file());
     }
 
     #[test]
@@ -1611,10 +1730,25 @@ mod tests {
         let w = resolver(r.clone(), Some(Arc::new(store)));
         let e = w.ensure_tree("weights/t").unwrap_err();
         // weights-rs reads the manifest's size and stops short of it.
-        assert!(e.message.contains("3 of 99 bytes") && e.message.starts_with("fetch t:"), "{}", e.message);
-        assert!(!r.stage_dir.join("t/a.bin").exists(), "a short file must not be renamed into place");
+        assert!(
+            e.message.contains("3 of 99 bytes") && e.message.starts_with("fetch t:"),
+            "{}",
+            e.message
+        );
+        assert!(
+            !r.stage_dir.join("t/a.bin").exists(),
+            "a short file must not be renamed into place"
+        );
         let d = w.download_snapshot().unwrap();
-        assert_eq!((d["tree"].as_str(), d["files"].as_u64(), d["bytes"].as_u64(), d["done"].as_bool()), (Some("t"), Some(1), Some(99), Some(true)));
+        assert_eq!(
+            (
+                d["tree"].as_str(),
+                d["files"].as_u64(),
+                d["bytes"].as_u64(),
+                d["done"].as_bool()
+            ),
+            (Some("t"), Some(1), Some(99), Some(true))
+        );
         assert!(d["error"].as_str().unwrap_or("").contains("3 of 99 bytes"));
     }
 
@@ -1748,13 +1882,21 @@ mod tests {
         let w = WeightsResolver {
             stage_reserve: 0,
             disk_free: Arc::new(move |_: &Path| {
-                Some(cap2.load(std::sync::atomic::Ordering::SeqCst).saturating_sub(du(&stage_dir)))
+                Some(
+                    cap2.load(std::sync::atomic::Ordering::SeqCst)
+                        .saturating_sub(du(&stage_dir)),
+                )
             }),
             ..resolver(r.clone(), None)
         };
         let stops = std::cell::Cell::new(0usize);
         let hook = || stops.set(stops.get() + 1);
-        let model = |t: &str| (vec![format!("weights/{t}")], vec![format!("{t}:transformer")]);
+        let model = |t: &str| {
+            (
+                vec![format!("weights/{t}")],
+                vec![format!("{t}:transformer")],
+            )
+        };
         for t in ["a", "b"] {
             let (trees, stage) = model(t);
             let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
@@ -1769,7 +1911,11 @@ mod tests {
         let out = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap();
         assert_eq!(out.evicted, vec!["a".to_string()]);
         assert_eq!(out.staged, stage);
-        assert_eq!(stops.get(), 1, "the sidecars are stopped once, before the first removal");
+        assert_eq!(
+            stops.get(),
+            1,
+            "the sidecars are stopped once, before the first removal"
+        );
         assert!(!r.stage_dir.join("a").exists());
         assert!(r.stage_dir.join("b").join(COMPLETE_MARKER).is_file());
         assert!(r.stage_dir.join("c").join(COMPLETE_MARKER).is_file());
@@ -1789,9 +1935,15 @@ mod tests {
         // A disk too small for the model even when everything else is gone.
         cap.store(900, std::sync::atomic::Ordering::SeqCst);
         let (trees, stage) = model("a");
-        let e = w.ensure_model(&trees, &stage, None, Some(&hook)).unwrap_err();
+        let e = w
+            .ensure_model(&trees, &stage, None, Some(&hook))
+            .unwrap_err();
         assert_eq!(e.where_, "stage");
-        assert!(e.message.contains("container disk") && e.message.contains("raise the pod's disk"), "{}", e.message);
+        assert!(
+            e.message.contains("container disk") && e.message.contains("raise the pod's disk"),
+            "{}",
+            e.message
+        );
         assert!(!r.stage_dir.join("b").exists() && !r.stage_dir.join("d").exists());
         // The model's own trees are never evicted: with d kept, only b's
         // removal was available (already gone), so a smaller need fits.
@@ -1833,19 +1985,28 @@ mod tests {
         // A wrong digest: the part file is removed and nothing is linked.
         let bad = "0".repeat(64);
         let e = w
-            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{bad}"))
+            .ensure_tree(&format!(
+                "https:{host}/a/x.safetensors=d/x.safetensors#sha256:{bad}"
+            ))
             .unwrap_err();
         assert!(e.to_string().contains("sha256"), "{e}");
         assert!(!r.stage_dir.join("d/x.safetensors").exists());
         assert!(!r.stage_dir.join("d/x.safetensors.part").exists());
         // The right digest: fetched once, linked, and a rerun fetches nothing.
         let fetched = w
-            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"))
+            .ensure_tree(&format!(
+                "https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"
+            ))
             .unwrap();
         assert!(fetched);
-        assert_eq!(std::fs::read(r.link_root.join("d/x.safetensors")).unwrap(), body);
+        assert_eq!(
+            std::fs::read(r.link_root.join("d/x.safetensors")).unwrap(),
+            body
+        );
         let again = w
-            .ensure_tree(&format!("https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"))
+            .ensure_tree(&format!(
+                "https:{host}/a/x.safetensors=d/x.safetensors#sha256:{good}"
+            ))
             .unwrap();
         assert!(!again);
     }

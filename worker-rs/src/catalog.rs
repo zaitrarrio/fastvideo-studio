@@ -1326,8 +1326,12 @@ pub mod tests {
         // FASTVIDEO_NVFP4=static_6) beside models that need none: every LTX job failed
         // while loading. The NVFP4 model has a process of its own.
         let c = catalog();
-        let proc = |id: &str| crate::engines::fastvideo::process_of(c.model("fastvideo", id).unwrap());
-        assert_ne!(proc("ltx25-distill-sol-nvfp4-taehv"), proc("ltx25-distill-sol"));
+        let proc =
+            |id: &str| crate::engines::fastvideo::process_of(c.model("fastvideo", id).unwrap());
+        assert_ne!(
+            proc("ltx25-distill-sol-nvfp4-taehv"),
+            proc("ltx25-distill-sol")
+        );
         assert_eq!(proc("ltx25-distill-dense"), proc("ltx25-distill-sol"));
     }
 
@@ -1337,9 +1341,17 @@ pub mod tests {
         let c = catalog();
         for id in ["h3-ref2v-turbo", "h3-ref2v-max"] {
             let m = c.model("fastvideo", id).unwrap();
-            assert!(!m.knobs.iter().any(|k| k == "fv.reference_strength"), "{id}");
+            assert!(
+                !m.knobs.iter().any(|k| k == "fv.reference_strength"),
+                "{id}"
+            );
         }
-        assert!(c.model("fastvideo", "ltx25-ref2v").unwrap().knobs.iter().any(|k| k == "fv.reference_strength"));
+        assert!(c
+            .model("fastvideo", "ltx25-ref2v")
+            .unwrap()
+            .knobs
+            .iter()
+            .any(|k| k == "fv.reference_strength"));
     }
 
     #[test]
@@ -1347,7 +1359,11 @@ pub mod tests {
         // fv-serve refuses any other H3 canvas (`H3 height and width must be
         // positive multiples of 32`): 480x272 failed every fv-h3 model.
         let c = catalog();
-        for m in c.models.iter().filter(|m| m.engine == "fastvideo" && m.family == "fv-h3") {
+        for m in c
+            .models
+            .iter()
+            .filter(|m| m.engine == "fastvideo" && m.family == "fv-h3")
+        {
             for (w, h) in m.sizes.iter().chain(std::iter::once(&m.default_size)) {
                 assert!(w % 32 == 0 && h % 32 == 0, "{}: {w}x{h}", m.id);
             }
@@ -1364,22 +1380,31 @@ pub mod tests {
         let e = c
             .validate(&json!({"engine": "fastvideo", "model": "fasth3-4step-vsa", "prompt": "p", "negative_prompt": "blurry"}))
             .unwrap_err();
-        assert!(e.message.contains("takes no negative_prompt"), "{}", e.message);
+        assert!(
+            e.message.contains("takes no negative_prompt"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]
     fn long_video_cache_must_hold_the_sink_and_a_block() {
         let c = catalog();
-        let long = |o: Value| {
-            json!({"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o})
-        };
-        c.validate(&long(json!({"cache_frames": 6, "sink_frames": 3}))).unwrap();
-        c.validate(&long(json!({"cache_frames": 9, "sink_frames": 6}))).unwrap();
+        let long = |o: Value| json!({"engine": "fastwan", "model": "self-forcing-1.3b", "task": "long", "prompt": "p", "frames": 165, "options": o});
+        c.validate(&long(json!({"cache_frames": 6, "sink_frames": 3})))
+            .unwrap();
+        c.validate(&long(json!({"cache_frames": 9, "sink_frames": 6})))
+            .unwrap();
         let e = c
             .validate(&long(json!({"cache_frames": 6, "sink_frames": 4})))
             .unwrap_err();
         assert_eq!(e.where_, "validate");
-        assert!(e.message.starts_with("option cache_frames must be at least sink_frames + 3"), "{}", e.message);
+        assert!(
+            e.message
+                .starts_with("option cache_frames must be at least sink_frames + 3"),
+            "{}",
+            e.message
+        );
         // The default cache (12) against the largest sink is fine; History
         // Forcing's default cache is 21.
         c.validate(&long(json!({"sink_frames": 6}))).unwrap();

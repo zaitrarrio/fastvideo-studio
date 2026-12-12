@@ -157,9 +157,12 @@ pub struct Worker {
 /// The host RAM this worker may use: the container's cgroup limit when there is one,
 /// else `/proc/meminfo`'s total (GB). `None` when neither is readable.
 pub fn host_ram_gib() -> Option<f64> {
-    let cg = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]
-        .iter()
-        .find_map(|p| std::fs::read_to_string(p).ok());
+    let cg = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read_to_string(p).ok());
     let mi = std::fs::read_to_string("/proc/meminfo").ok();
     parse_host_ram(cg.as_deref(), mi.as_deref())
 }
@@ -1235,13 +1238,25 @@ mod tests {
         // the pod that killed it: 94 GB; the one that ran it: 283 GB
         let e = check_host_ram(m, Some(94.0)).unwrap_err();
         assert_eq!(e.where_, "validate");
-        assert!(e.message.contains("needs about 150 GB of host RAM and this worker has 94 GB"), "{}", e.message);
+        assert!(
+            e.message
+                .contains("needs about 150 GB of host RAM and this worker has 94 GB"),
+            "{}",
+            e.message
+        );
         check_host_ram(m, Some(283.0)).unwrap();
         check_host_ram(m, None).unwrap(); // unknown: let it try
         check_host_ram(c.model("h3", "h3-plug4").unwrap(), Some(8.0)).unwrap(); // no floor
-        // cgroup limit and /proc/meminfo: the smaller wins; "max" is no limit
-        assert_eq!(parse_host_ram(Some("max\n"), Some("MemTotal:  98304000 kB\n")).map(|g| g.round()), Some(101.0));
-        assert_eq!(parse_host_ram(Some("94000000000\n"), Some("MemTotal:  296000000 kB\n")).map(|g| g.round()), Some(94.0));
+                                                                                // cgroup limit and /proc/meminfo: the smaller wins; "max" is no limit
+        assert_eq!(
+            parse_host_ram(Some("max\n"), Some("MemTotal:  98304000 kB\n")).map(|g| g.round()),
+            Some(101.0)
+        );
+        assert_eq!(
+            parse_host_ram(Some("94000000000\n"), Some("MemTotal:  296000000 kB\n"))
+                .map(|g| g.round()),
+            Some(94.0)
+        );
         assert_eq!(parse_host_ram(None, None), None);
     }
 
@@ -1252,18 +1267,35 @@ mod tests {
         let dir = crate::tempdir("worker-helpers");
         let vol = dir.join("vol");
         std::fs::create_dir_all(vol.join("weights/fastwan-public")).unwrap();
-        std::fs::write(vol.join("weights/fastwan-public/realesr-animevideov3.safetensors"), b"x").unwrap();
+        std::fs::write(
+            vol.join("weights/fastwan-public/realesr-animevideov3.safetensors"),
+            b"x",
+        )
+        .unwrap();
         std::fs::create_dir_all(vol.join("weights/auxiliary/tae")).unwrap();
         std::fs::write(vol.join("weights/auxiliary/tae/taeh3.safetensors"), b"x").unwrap();
         let e: EnvMap = [
             ("STUDIO_R2_LOCAL_DIR", dir.join("r2").to_str().unwrap()),
             ("STUDIO_VOLUME", vol.to_str().unwrap()),
-            ("STUDIO_VOLUME_WEIGHTS", vol.join("weights").to_str().unwrap()),
+            (
+                "STUDIO_VOLUME_WEIGHTS",
+                vol.join("weights").to_str().unwrap(),
+            ),
             ("STUDIO_VOLUME_EXTRAS", vol.join("h3-rs").to_str().unwrap()),
             ("STUDIO_LINK_ROOT", dir.join("w").to_str().unwrap()),
             ("STUDIO_STAGE_DIR", dir.join("stage").to_str().unwrap()),
-            ("STUDIO_ESRGAN", dir.join("w/fastwan-public/realesr-animevideov3.safetensors").to_str().unwrap()),
-            ("STUDIO_TAEH3", dir.join("w/auxiliary/tae/taeh3.safetensors").to_str().unwrap()),
+            (
+                "STUDIO_ESRGAN",
+                dir.join("w/fastwan-public/realesr-animevideov3.safetensors")
+                    .to_str()
+                    .unwrap(),
+            ),
+            (
+                "STUDIO_TAEH3",
+                dir.join("w/auxiliary/tae/taeh3.safetensors")
+                    .to_str()
+                    .unwrap(),
+            ),
             ("STUDIO_JOBS_DIR", dir.join("jobs").to_str().unwrap()),
             (
                 "STUDIO_CATALOG",
@@ -1277,7 +1309,11 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let w = Worker::from_env_map(&e, crate::null_log()).unwrap();
-        assert!(w.settings.esrgan.is_some(), "esrgan: {:?}", w.settings.esrgan);
+        assert!(
+            w.settings.esrgan.is_some(),
+            "esrgan: {:?}",
+            w.settings.esrgan
+        );
         assert!(w.settings.taeh3.is_some(), "taeh3: {:?}", w.settings.taeh3);
     }
 

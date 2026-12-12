@@ -1,0 +1,231 @@
+{
+ "model": "wan14b-plug-4step",
+ "id": "story_10deec3a6c48",
+ "request": {
+  "title": "test wan14b-plug-4step",
+  "world": {
+   "premise": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm.",
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "generation": {
+   "model": "wan14b-plug-4step",
+   "segmentSeconds": 4,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  }
+ },
+ "adopted": false,
+ "state": {
+  "id": "story_10deec3a6c48",
+  "title": "test wan14b-plug-4step",
+  "state": "ended",
+  "model": "wan14b-plug-4step",
+  "steering": {
+   "code": "<code>",
+   "channels": [
+    "api",
+    "web",
+    "sms",
+    "whatsapp"
+   ]
+  },
+  "mode": "director",
+  "generation": {
+   "continuity": "native",
+   "segmentSeconds": 4.0,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  },
+  "world": {
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "segments": [
+   {
+    "index": 0,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "the fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods.",
+    "prompt": "the fox's paw prints leave a faint trail in the fresh snow as it strides forward, head low, ears twitching at the crisp air. the fox steps carefully between slender birch trunks, its tail flicking gently behind it as it navigates the uneven terrain. Camera: continuous tracking shot, low angle, following the fox\u2019s path from behind. Lighting: dull, diffused morning light filters through the canopy, casting soft shadows on the snow. Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs. No spoken words. Music: soft, ambient strings swell slightly, mimicking the fox\u2019s cautious pace. nature documentary, 35mm, soft dawn light, shallow depth of field.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054406901,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054418490
+   },
+   {
+    "index": 1,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods.",
+    "prompt": "the fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods. the fox\u2019s paws sink slightly into the snow as it steps between two birch trunks, its tail flicks once more, ears catching a sudden rustle from the left. Camera: continuous tracking shot, low angle, following the fox\u2019s path from behind Lighting: dull, diffused morning light filters through the canopy, casting soft shadows on the snow Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs, a sudden snap of a twig in the underbrush No spoken words. Music: soft, ambient strings swell slightly, mimicking the fox\u2019s cautious pace nature documentary, 35mm, soft dawn light, shallow depth of field.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054423096,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054434672
+   },
+   {
+    "index": 2,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "the fox pauses, ears pinned forward, tail stiffening as it registers the sound \u2014 a single, sharp snap of a twig, followed by a rustle that moves deeper into the underbrush to the left. the fox\u2019s body tenses, paws halting mid-step, but it does not turn \u2014 instead, it lowers its head slightly, nose twitching, as if scenting the air. it waits, frozen for a heartbeat, then begins to shift forward with a slow, deliberate crouch, as if preparing to dart \u2014 but not yet \u2014 still listening. the snow crunches softly beneath its paws as it takes a single, measured step to the left, brushing past a fallen pine cone. the wind picks up slightly, carrying the faint scent of damp earth and pine needles. the camera continues its low-angle tracking, now slightly tighter, capturing the fox\u2019s stillness and the tension in its shoulders. the ambient strings in the score fade into a soft, suspended silence, broken only by the occasional whisper of snow settling on branches \u2014 and the fox\u2019s quiet breath, visible in the cold air as it holds its ground, waiting.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox pauses, ears pinned forward, tail stiffening as it registers the sound \u2014 a single, sharp snap of a twig, followed by a rustle that moves deeper into the underbrush to the left. Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs, a sudden snap of a twig in the underbrush, followed by a soft rustle that moves deeper into the underbrush \u2014 then silence. the fox\u2019s breath is visible in the cold air, a faint puff of white as it holds its ground. No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "failed",
+    "render_id": null,
+    "video_url": null,
+    "duration_sec": null,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips",
+    "planned_at_ms": 1797054443511,
+    "submitted_at_ms": null,
+    "done_at_ms": 1797054455097
+   }
+  ],
+  "queued": 0,
+  "watched": 0,
+  "ready": 0,
+  "lastEvent": 8,
+  "startedMs": 1797054401763,
+  "resumedFrom": null
+ },
+ "events": [
+  {
+   "seq": 1,
+   "at_ms": 1797054401763,
+   "type": "stream.started",
+   "data": {
+    "model": "wan14b-plug-4step",
+    "continuity": "native",
+    "lookahead": 1,
+    "mode": "director"
+   }
+  },
+  {
+   "seq": 2,
+   "at_ms": 1797054406901,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 0,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 4864,
+    "summary": "the fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods.",
+    "prompt": "the fox's paw prints leave a faint trail in the fresh snow as it strides forward, head low, ears twitching at the crisp air. the fox steps carefully between slender birch trunks, its tail flicking gently behind it as it navigates the uneven terrain. Camera: continuous tracking shot, low angle, following the fox\u2019s path from behind. Lighting: dull, diffused morning light filters through the canopy, casting soft shadows on the snow. Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs. No spoken words. Music: soft, ambient strings swell slightly, mimicking the fox\u2019s cautious pace. nature documentary, 35mm, soft dawn light, shallow depth of field."
+   }
+  },
+  {
+   "seq": 3,
+   "at_ms": 1797054418490,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 0,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 4,
+   "at_ms": 1797054423096,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 1,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 4379,
+    "summary": "The fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods.",
+    "prompt": "the fox continues its steady walk through the birch forest, snow crunching under its paws as it moves deeper into the woods. the fox\u2019s paws sink slightly into the snow as it steps between two birch trunks, its tail flicks once more, ears catching a sudden rustle from the left. Camera: continuous tracking shot, low angle, following the fox\u2019s path from behind Lighting: dull, diffused morning light filters through the canopy, casting soft shadows on the snow Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs, a sudden snap of a twig in the underbrush No spoken words. Music: soft, ambient strings swell slightly, mimicking the fox\u2019s cautious pace nature documentary, 35mm, soft dawn light, shallow depth of field."
+   }
+  },
+  {
+   "seq": 5,
+   "at_ms": 1797054434672,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 1,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 6,
+   "at_ms": 1797054443511,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 2,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 8591,
+    "summary": "the fox pauses, ears pinned forward, tail stiffening as it registers the sound \u2014 a single, sharp snap of a twig, followed by a rustle that moves deeper into the underbrush to the left. the fox\u2019s body tenses, paws halting mid-step, but it does not turn \u2014 instead, it lowers its head slightly, nose twitching, as if scenting the air. it waits, frozen for a heartbeat, then begins to shift forward with a slow, deliberate crouch, as if preparing to dart \u2014 but not yet \u2014 still listening. the snow crunches softly beneath its paws as it takes a single, measured step to the left, brushing past a fallen pine cone. the wind picks up slightly, carrying the faint scent of damp earth and pine needles. the camera continues its low-angle tracking, now slightly tighter, capturing the fox\u2019s stillness and the tension in its shoulders. the ambient strings in the score fade into a soft, suspended silence, broken only by the occasional whisper of snow settling on branches \u2014 and the fox\u2019s quiet breath, visible in the cold air as it holds its ground, waiting.",
+    "prompt": "a snow-covered birch forest with low golden light between white trunks the fox: a young red fox with a white-tipped tail and frost on its whiskers the fox pauses, ears pinned forward, tail stiffening as it registers the sound \u2014 a single, sharp snap of a twig, followed by a rustle that moves deeper into the underbrush to the left. Sound: crunching snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs, a sudden snap of a twig in the underbrush, followed by a soft rustle that moves deeper into the underbrush \u2014 then silence. the fox\u2019s breath is visible in the cold air, a faint puff of white as it holds its ground. No spoken words."
+   }
+  },
+  {
+   "seq": 7,
+   "at_ms": 1797054455097,
+   "type": "segment.failed",
+   "data": {
+    "segmentIndex": 2,
+    "error": "`wan14b-plug-4step` can neither stream causally nor build image-anchored clips"
+   }
+  },
+  {
+   "seq": 8,
+   "at_ms": 1797054455097,
+   "type": "stream.ended",
+   "data": {
+    "segments": 3,
+    "reason": "max_segments"
+   }
+  }
+ ]
+}

@@ -1,0 +1,523 @@
+{
+ "model": "fastwan22-ti2v-5b",
+ "id": "fvstream_49dfdc4fdf064805b639e05392209c41",
+ "create": {
+  "created_at": 1797053198,
+  "events": [
+   {
+    "data": {
+     "generation": [
+      {
+       "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+       "frames": 121,
+       "metadata": "",
+       "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+       "ready": false,
+       "seconds": 5.042,
+       "seed": 7
+      }
+     ],
+     "playout": []
+    },
+    "type": "queue_update"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 0,
+     "generation_capacity": 20,
+     "generation_queued": 1,
+     "height": 704,
+     "playing": false,
+     "playing_clip_id": null,
+     "playout_capacity": 10,
+     "playout_queued": 0,
+     "seconds_sent": 0.0,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "move",
+      "pop",
+      "reset",
+      "set_autoplay",
+      "set_clip_seconds",
+      "set_seed"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   },
+   {
+    "data": {
+     "clip": {
+      "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+      "frames": 121,
+      "metadata": "",
+      "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+      "ready": false,
+      "seconds": 5.042,
+      "seed": 7
+     },
+     "prompt_version": null
+    },
+    "type": "build_started"
+   }
+  ],
+  "id": "fvstream_49dfdc4fdf064805b639e05392209c41",
+  "max_seconds": 45,
+  "mode": "clip",
+  "model": "fastwan22-ti2v-5b",
+  "object": "fv.stream",
+  "output": {
+   "codec": "h264",
+   "credentials": "none",
+   "kind": "cloudflare",
+   "playback_format": "whep",
+   "url": null
+  },
+  "pacer": {
+   "effective_fps": 24.0,
+   "ended": null,
+   "fresh_frames": 0,
+   "limit_seconds": 0.0,
+   "pacer_dropped": 0,
+   "repeated_frames": 0,
+   "ticks": 0,
+   "underruns": 0,
+   "unique_fps": 0.0,
+   "video_seconds": 0.0
+  },
+  "playback": {
+   "format": "whep",
+   "iframe_url": "<url>",
+   "live_input_id": "<id>",
+   "provider": "cloudflare",
+   "whep_url": "<url>"
+  },
+  "session": {
+   "aspect": "16:9",
+   "autoplay": true,
+   "clip_seconds": 5.042,
+   "clip_seconds_max": 6.708,
+   "clip_seconds_min": 0.375,
+   "clips_played": 0,
+   "generation_capacity": 20,
+   "generation_queued": 1,
+   "height": 704,
+   "playing": false,
+   "playing_clip_id": null,
+   "playout_capacity": 10,
+   "playout_queued": 0,
+   "seconds_sent": 0.0,
+   "seed": 8,
+   "valid_commands": [
+    "enqueue",
+    "get_queue",
+    "get_state",
+    "move",
+    "pop",
+    "reset",
+    "set_autoplay",
+    "set_clip_seconds",
+    "set_seed"
+   ],
+   "width": 1248
+  },
+  "status": {
+   "audio_packets_sent": 0,
+   "encoder": null,
+   "end_reason": null,
+   "error": null,
+   "first_frame_ms": null,
+   "forced_idrs": 0,
+   "frames_sent": 0,
+   "height": null,
+   "keyframe_requests": 0,
+   "keyframe_requests_covered": 0,
+   "keyframes_sent": 0,
+   "output_error": null,
+   "output_state": "provisioning",
+   "sink_restarts": 0,
+   "started_ms": 1797053198400,
+   "state": "starting",
+   "streaming_ms": null,
+   "ticks_dropped": 0,
+   "video_codec": null,
+   "video_send_errors": 0,
+   "whip_resource": null,
+   "width": null
+  },
+  "ttff": null,
+  "studio_model": "fastwan22-ti2v-5b",
+  "load_s": 0.0
+ },
+ "states": [
+  [
+   "starting",
+   "provisioning",
+   0.7
+  ],
+  [
+   "publishing",
+   "connecting",
+   10.7
+  ],
+  [
+   "streaming",
+   "publishing",
+   13.4
+  ]
+ ],
+ "last": {
+  "created_at": 1797053198,
+  "events": [
+   {
+    "data": {
+     "generation": [
+      {
+       "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+       "frames": 121,
+       "metadata": "",
+       "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+       "ready": false,
+       "seconds": 5.042,
+       "seed": 7
+      }
+     ],
+     "playout": []
+    },
+    "type": "queue_update"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 0,
+     "generation_capacity": 20,
+     "generation_queued": 1,
+     "height": 704,
+     "playing": false,
+     "playing_clip_id": null,
+     "playout_capacity": 10,
+     "playout_queued": 0,
+     "seconds_sent": 0.0,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "move",
+      "pop",
+      "reset",
+      "set_autoplay",
+      "set_clip_seconds",
+      "set_seed"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   },
+   {
+    "data": {
+     "clip": {
+      "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+      "frames": 121,
+      "metadata": "",
+      "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+      "ready": false,
+      "seconds": 5.042,
+      "seed": 7
+     },
+     "prompt_version": null
+    },
+    "type": "build_started"
+   },
+   {
+    "data": {
+     "clip": {
+      "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+      "frames": 121,
+      "metadata": "",
+      "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+      "ready": true,
+      "seconds": 5.042,
+      "seed": 7
+     }
+    },
+    "type": "clip_generated"
+   },
+   {
+    "data": {
+     "generation": [],
+     "playout": [
+      {
+       "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+       "frames": 121,
+       "metadata": "",
+       "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+       "ready": true,
+       "seconds": 5.042,
+       "seed": 7
+      }
+     ]
+    },
+    "type": "queue_update"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 0,
+     "generation_capacity": 20,
+     "generation_queued": 0,
+     "height": 704,
+     "playing": false,
+     "playing_clip_id": null,
+     "playout_capacity": 10,
+     "playout_queued": 1,
+     "seconds_sent": 0.0,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "move",
+      "play",
+      "pop",
+      "reset",
+      "set_autoplay",
+      "set_clip_seconds",
+      "set_seed"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   },
+   {
+    "data": {
+     "generation": [],
+     "playout": []
+    },
+    "type": "queue_update"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 0,
+     "generation_capacity": 20,
+     "generation_queued": 0,
+     "height": 704,
+     "playing": true,
+     "playing_clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+     "playout_capacity": 10,
+     "playout_queued": 0,
+     "seconds_sent": 0.0,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "reset",
+      "set_autoplay",
+      "set_clip_seconds",
+      "set_seed",
+      "stop"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   },
+   {
+    "data": {
+     "clip": {
+      "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+      "frames": 121,
+      "metadata": "",
+      "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+      "ready": true,
+      "seconds": 5.042,
+      "seed": 7
+     }
+    },
+    "type": "clip_started"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 0,
+     "generation_capacity": 20,
+     "generation_queued": 0,
+     "height": 704,
+     "playing": true,
+     "playing_clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+     "playout_capacity": 10,
+     "playout_queued": 0,
+     "seconds_sent": 0.0,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "reset",
+      "set_autoplay",
+      "set_clip_seconds",
+      "set_seed",
+      "stop"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   },
+   {
+    "data": {
+     "clip": {
+      "clip_id": "f2aad44f-300a-4837-99d3-7b26d0e08ed3",
+      "frames": 121,
+      "metadata": "",
+      "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+      "ready": true,
+      "seconds": 5.042,
+      "seed": 7
+     },
+     "seconds_sent": 5.04
+    },
+    "type": "clip_finished"
+   },
+   {
+    "data": {
+     "aspect": "16:9",
+     "autoplay": true,
+     "clip_seconds": 5.042,
+     "clip_seconds_max": 6.708,
+     "clip_seconds_min": 0.375,
+     "clips_played": 1,
+     "generation_capacity": 20,
+     "generation_queued": 0,
+     "height": 704,
+     "playing": false,
+     "playing_clip_id": null,
+     "playout_capacity": 10,
+     "playout_queued": 0,
+     "seconds_sent": 5.04,
+     "seed": 8,
+     "valid_commands": [
+      "enqueue",
+      "get_queue",
+      "get_state",
+      "reset",
+      "set_autoplay",
+      "set_canvas",
+      "set_clip_seconds",
+      "set_seed"
+     ],
+     "width": 1248
+    },
+    "type": "state_update"
+   }
+  ],
+  "id": "fvstream_49dfdc4fdf064805b639e05392209c41",
+  "max_seconds": 45,
+  "mode": "clip",
+  "model": "fastwan22-ti2v-5b",
+  "object": "fv.stream",
+  "output": {
+   "codec": "h264",
+   "credentials": "none",
+   "kind": "cloudflare",
+   "playback_format": "whep",
+   "url": null
+  },
+  "pacer": {
+   "effective_fps": 24.0,
+   "ended": null,
+   "fresh_frames": 121,
+   "limit_seconds": 24.375,
+   "pacer_dropped": 0,
+   "repeated_frames": 464,
+   "ticks": 585,
+   "underruns": 0,
+   "unique_fps": 4.96,
+   "video_seconds": 24.375
+  },
+  "playback": {
+   "format": "whep",
+   "iframe_url": "<url>",
+   "live_input_id": "<id>",
+   "provider": "cloudflare",
+   "whep_url": "<url>"
+  },
+  "session": {
+   "aspect": "16:9",
+   "autoplay": true,
+   "clip_seconds": 5.042,
+   "clip_seconds_max": 6.708,
+   "clip_seconds_min": 0.375,
+   "clips_played": 1,
+   "generation_capacity": 20,
+   "generation_queued": 0,
+   "height": 704,
+   "playing": false,
+   "playing_clip_id": null,
+   "playout_capacity": 10,
+   "playout_queued": 0,
+   "seconds_sent": 5.04,
+   "seed": 8,
+   "valid_commands": [
+    "enqueue",
+    "get_queue",
+    "get_state",
+    "reset",
+    "set_autoplay",
+    "set_canvas",
+    "set_clip_seconds",
+    "set_seed"
+   ],
+   "width": 1248
+  },
+  "status": {
+   "audio_packets_sent": 0,
+   "encoder": "Nvenc",
+   "end_reason": null,
+   "error": null,
+   "first_frame_ms": 9609,
+   "forced_idrs": 0,
+   "frames_sent": 553,
+   "height": 704,
+   "keyframe_requests": 1,
+   "keyframe_requests_covered": 1,
+   "keyframes_sent": 24,
+   "output_error": null,
+   "output_state": "publishing",
+   "sink_restarts": 0,
+   "started_ms": 1797053198400,
+   "state": "streaming",
+   "streaming_ms": 12138,
+   "ticks_dropped": 3,
+   "video_codec": "H264",
+   "video_send_errors": 0,
+   "whip_resource": "<url>",
+   "width": 1248
+  },
+  "ttff": null
+ }
+}

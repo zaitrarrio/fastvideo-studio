@@ -1,0 +1,147 @@
+{
+ "model": "fasth3-4step-vsa-480p-taeh3",
+ "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+ "segments": [
+  {
+   "request": {
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "segment_index": 0,
+    "model": "fasth3-4step-vsa-480p-taeh3",
+    "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "text",
+    "created_at": 1797050978,
+    "duration_sec": 4.458333333333333,
+    "error": null,
+    "finished_at": 1797050985,
+    "fps": 24,
+    "frames": 107,
+    "height": 480,
+    "id": "fvseg_7c318263d95949e4b2300a001f5b88b1",
+    "metrics": {
+     "encode_ms": 346.411337,
+     "generation_ms": 6627.285307
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.458333333333333,
+    "planned_frames": 107,
+    "seam": null,
+    "segment_index": 0,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "segment_index": 1,
+    "model": "fasth3-4step-vsa-480p-taeh3",
+    "prompt": "the fox stops at a frozen stream and looks up as snow begins to fall",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "anchor",
+    "created_at": 1797050987,
+    "duration_sec": 4.416666666666667,
+    "error": null,
+    "finished_at": 1797050997,
+    "fps": 24,
+    "frames": 106,
+    "height": 480,
+    "id": "fvseg_d7bfc85c547f49c0bae92bef8bcf08ec",
+    "metrics": {
+     "encode_ms": 343.315709,
+     "generation_ms": 10037.297019
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.416666666666667,
+    "planned_frames": 106,
+    "seam": {
+     "anchor_diff": 78.8,
+     "step_diff": 79.047
+    },
+    "segment_index": 1,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "segment_index": 2,
+    "model": "fasth3-4step-vsa-480p-taeh3",
+    "prompt": "the fox leaps across the stream and disappears between the birches",
+    "duration_sec": 4,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "audio": true,
+    "blocks": null,
+    "continuity": "anchor",
+    "created_at": 1797050999,
+    "duration_sec": 4.416666666666667,
+    "error": null,
+    "finished_at": 1797051007,
+    "fps": 24,
+    "frames": 106,
+    "height": 480,
+    "id": "fvseg_7a50717912cf4ff599bb1c6bfc95dd5f",
+    "metrics": {
+     "encode_ms": 343.873857,
+     "generation_ms": 7152.665931
+    },
+    "object": "fv.segment",
+    "planned_duration_sec": 4.416666666666667,
+    "planned_frames": 106,
+    "seam": {
+     "anchor_diff": 65.88,
+     "step_diff": 65.523
+    },
+    "segment_index": 2,
+    "session": {
+     "discarded_blocks": 0,
+     "restarted": false,
+     "stale_blocks": 0
+    },
+    "status": "succeeded",
+    "stream_id": "t-fasth3-4step-vsa-480p-taeh3-1797050978",
+    "trim_head_sec": 0.0,
+    "video_url": "<url>",
+    "width": 832,
+    "fv_video_url": "<url>"
+   }
+  }
+ ]
+}

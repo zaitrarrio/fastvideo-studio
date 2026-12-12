@@ -1,0 +1,99 @@
+{
+ "model": "h3-turbo8",
+ "stream_id": "t-h3-turbo8-1797048672",
+ "segments": [
+  {
+   "request": {
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 0,
+    "model": "h3-turbo8",
+    "prompt": "a red fox trots through fresh snow in a birch forest at dawn, soft light, the camera tracks beside it",
+    "duration_sec": 5,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "id": "h3seg-7f9b8bc906c3",
+    "object": "segment",
+    "status": "succeeded",
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 0,
+    "studio_model": "h3-turbo8",
+    "engine": "h3",
+    "planned_duration_sec": 5.166666666666667,
+    "continuity": "none",
+    "video_url": "<url>",
+    "fps": 24,
+    "frames": 124,
+    "width": 832,
+    "height": 480,
+    "seed": 7,
+    "duration_sec": 5.166666666666667,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 1,
+    "model": "h3-turbo8",
+    "prompt": "the fox stops at a frozen stream and looks up as snow begins to fall",
+    "duration_sec": 5,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "id": "h3seg-ed0303c4df25",
+    "object": "segment",
+    "status": "succeeded",
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 1,
+    "studio_model": "h3-turbo8",
+    "engine": "h3",
+    "planned_duration_sec": 5.166666666666667,
+    "continuity": "last-frame",
+    "video_url": "<url>",
+    "fps": 24,
+    "frames": 124,
+    "width": 832,
+    "height": 480,
+    "seed": 7,
+    "duration_sec": 5.166666666666667,
+    "fv_video_url": "<url>"
+   }
+  },
+  {
+   "request": {
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 2,
+    "model": "h3-turbo8",
+    "prompt": "the fox leaps across the stream and disappears between the birches",
+    "duration_sec": 5,
+    "resolution": "480p",
+    "aspect_ratio": "16:9",
+    "seed": 7
+   },
+   "segment": {
+    "id": "h3seg-4d27e99792f8",
+    "object": "segment",
+    "status": "succeeded",
+    "stream_id": "t-h3-turbo8-1797048672",
+    "segment_index": 2,
+    "studio_model": "h3-turbo8",
+    "engine": "h3",
+    "planned_duration_sec": 5.166666666666667,
+    "continuity": "last-frame",
+    "video_url": "<url>",
+    "fps": 24,
+    "frames": 124,
+    "width": 832,
+    "height": 480,
+    "seed": 7,
+    "duration_sec": 5.166666666666667,
+    "fv_video_url": "<url>"
+   }
+  }
+ ]
+}

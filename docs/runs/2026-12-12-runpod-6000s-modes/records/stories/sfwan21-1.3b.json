@@ -1,0 +1,289 @@
+{
+ "model": "sfwan21-1.3b",
+ "id": "story_6310b60d5ea5",
+ "request": {
+  "title": "test sfwan21-1.3b",
+  "world": {
+   "premise": "A quiet winter morning. A red fox crosses a birch forest to reach its den before a snowstorm.",
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "generation": {
+   "model": "sfwan21-1.3b",
+   "segmentSeconds": 4,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  }
+ },
+ "adopted": false,
+ "state": {
+  "id": "story_6310b60d5ea5",
+  "title": "test sfwan21-1.3b",
+  "state": "ended",
+  "model": "sfwan21-1.3b",
+  "steering": {
+   "code": "<code>",
+   "channels": [
+    "api",
+    "web",
+    "sms",
+    "whatsapp"
+   ]
+  },
+  "mode": "director",
+  "generation": {
+   "continuity": "native",
+   "segmentSeconds": 4.0,
+   "lookahead": 1,
+   "bufferSegments": 3,
+   "maxSegments": 3,
+   "upsample": true,
+   "resolution": "480p",
+   "aspectRatio": "16:9",
+   "seed": 7
+  },
+  "world": {
+   "style": "nature documentary, 35mm, soft dawn light, shallow depth of field.",
+   "entities": [
+    {
+     "id": "fox",
+     "kind": "character",
+     "name": "the fox",
+     "descriptor": "a young red fox with a white-tipped tail and frost on its whiskers"
+    },
+    {
+     "id": "forest",
+     "kind": "location",
+     "name": "the birch forest",
+     "descriptor": "a snow-covered birch forest with low golden light between white trunks"
+    }
+   ]
+  },
+  "segments": [
+   {
+    "index": 0,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "the fox steps over a snowdrift, pausing to sniff the air before continuing its path",
+    "prompt": "the fox\u2019s paws sink slightly into the fresh snow as it pauses, head tilted, nose twitching toward the wind the fox\u2019s tail flicks upward as it sniffs the air, then it lifts one paw to brush against a low branch, before stepping forward with careful, deliberate gait Camera: steady, low-angle tracking shot following the fox\u2019s path through the forest Lighting: diffused morning light filtering through the bare birch trees, casting long, soft shadows Sound: soft crunch of snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs No spoken words. Music: minimal ambient strings swell faintly in the background, then fade nature documentary, 35mm, soft dawn light, shallow depth of field.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_bd2a4000daf043aab94ba966e5773d8b",
+    "video_url": "<url>",
+    "duration_sec": 4.0,
+    "error": null,
+    "planned_at_ms": 1797054732419,
+    "submitted_at_ms": 1797054733258,
+    "done_at_ms": 1797054737884
+   },
+   {
+    "index": 1,
+    "direction_id": "d1",
+    "source_ids": [
+     "d1"
+    ],
+    "summary": "The fox reacts to a sudden sound and sprints toward its den",
+    "prompt": "the fox\u2019s ears snap forward, body coiling like a spring as it launches forward with a low, urgent growl in its throat \u2014 the sound swallowed by the forest\u2019s hush \u2014 paws kicking up snow in a cloud as it sprints between the birch trunks, tail whipping like a whip behind it the fox\u2019s body tucks into a low, crouched sprint, limbs pumping rhythmically, snow spraying from under its paws as it darts between Sound: the fox\u2019s heavy, wet breaths \u2014 a low, urgent snort \u2014 the crunch of snow under paws, the wind\u2019s whisper rising in pitch as the fox\u2019s speed increases, the distant, faint rustle of snow settling on twigs \u2014 then, suddenly, a sharp, brittle snap of a branch overhead, swallowed by the fox\u2019s gallop \u2014 silence follows, broken only by the fox\u2019s pounding paws and the wind\u2019s howl No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_225dba3b640749699e2b5ca7d721a6a3",
+    "video_url": "<url>",
+    "duration_sec": 4.0,
+    "error": null,
+    "planned_at_ms": 1797054743706,
+    "submitted_at_ms": 1797054744507,
+    "done_at_ms": 1797054747458
+   },
+   {
+    "index": 2,
+    "direction_id": null,
+    "source_ids": [],
+    "summary": "The fox reaches the den\u2019s entrance, pausing mid-stride as snowflakes swirl around its muzzle, tail still flicking in rhythm with its breath. The den\u2019s shadowed mouth is just visible ahead \u2014 a narrow slit between the trunks, barely lit by the pale dawn. The fox\u2019s nose dips low, sniffing the air \u2014 not for prey, but for warmth. The wind hushes as the fox slows, paws sinking slightly into the snow at the threshold, tail curling around its body in a half-circle as if to shield itself from the approaching storm. A single snowflake lands on its shoulder \u2014 then another. The forest holds its breath.",
+    "prompt": "The fox\u2019s paws sink slightly into the snow at the den\u2019s entrance as it pauses, breath shallow, tail curled around its body, sniffing the air \u2014 not for prey, but for warmth. The fox\u2019s nose dips low, sniffing the air \u2014 not for prey, but for warmth. The fox\u2019s tail curls around its body, paws sinking slightly into the snow at the threshold. Snowflakes swirl around its muzzle, drifting down like frozen dust. Sound: the fox\u2019s soft, wet breaths \u2014 a low, steady snort \u2014 the crunch of snow under paws, the wind\u2019s whisper now almost gone, replaced by the faint rustle of snow settling on twigs \u2014 then, suddenly, a soft, brittle snap of a branch overhead, swallowed by the fox\u2019s stillness \u2014 silence follows, broken only by the fox\u2019s shallow breathing and the wind\u2019s distant howl. No spoken words.",
+    "expanded_by": "llm",
+    "expand_error": null,
+    "cut": false,
+    "status": "succeeded",
+    "render_id": "fvseg_1bd87edc9739457eb91a3ab6308a92f6",
+    "video_url": "<url>",
+    "duration_sec": 4.0,
+    "error": null,
+    "planned_at_ms": 1797054754410,
+    "submitted_at_ms": 1797054755211,
+    "done_at_ms": 1797054759063
+   }
+  ],
+  "queued": 0,
+  "watched": 3,
+  "ready": 3,
+  "lastEvent": 13,
+  "startedMs": 1797054729550,
+  "resumedFrom": null
+ },
+ "events": [
+  {
+   "seq": 1,
+   "at_ms": 1797054729550,
+   "type": "stream.started",
+   "data": {
+    "model": "sfwan21-1.3b",
+    "continuity": "native",
+    "lookahead": 1,
+    "mode": "director"
+   }
+  },
+  {
+   "seq": 2,
+   "at_ms": 1797054732419,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 0,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 2634,
+    "summary": "the fox steps over a snowdrift, pausing to sniff the air before continuing its path",
+    "prompt": "the fox\u2019s paws sink slightly into the fresh snow as it pauses, head tilted, nose twitching toward the wind the fox\u2019s tail flicks upward as it sniffs the air, then it lifts one paw to brush against a low branch, before stepping forward with careful, deliberate gait Camera: steady, low-angle tracking shot following the fox\u2019s path through the forest Lighting: diffused morning light filtering through the bare birch trees, casting long, soft shadows Sound: soft crunch of snow under paws, distant wind whispering through branches, faint rustle of snow settling on twigs No spoken words. Music: minimal ambient strings swell faintly in the background, then fade nature documentary, 35mm, soft dawn light, shallow depth of field."
+   }
+  },
+  {
+   "seq": 3,
+   "at_ms": 1797054733258,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 0,
+    "renderId": "fvseg_bd2a4000daf043aab94ba966e5773d8b",
+    "fromText": true
+   }
+  },
+  {
+   "seq": 4,
+   "at_ms": 1797054736980,
+   "type": "direction.queued",
+   "data": {
+    "directionId": "d1",
+    "channel": "api",
+    "queued": 1
+   }
+  },
+  {
+   "seq": 5,
+   "at_ms": 1797054737884,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 0,
+    "directionId": null,
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 6,
+   "at_ms": 1797054743706,
+   "type": "direction.accepted",
+   "data": {
+    "directionId": "d1",
+    "segmentIndex": 1,
+    "votes": 3,
+    "folded": [
+     "d1"
+    ]
+   }
+  },
+  {
+   "seq": 7,
+   "at_ms": 1797054743706,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 1,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 5637,
+    "summary": "The fox reacts to a sudden sound and sprints toward its den",
+    "prompt": "the fox\u2019s ears snap forward, body coiling like a spring as it launches forward with a low, urgent growl in its throat \u2014 the sound swallowed by the forest\u2019s hush \u2014 paws kicking up snow in a cloud as it sprints between the birch trunks, tail whipping like a whip behind it the fox\u2019s body tucks into a low, crouched sprint, limbs pumping rhythmically, snow spraying from under its paws as it darts between Sound: the fox\u2019s heavy, wet breaths \u2014 a low, urgent snort \u2014 the crunch of snow under paws, the wind\u2019s whisper rising in pitch as the fox\u2019s speed increases, the distant, faint rustle of snow settling on twigs \u2014 then, suddenly, a sharp, brittle snap of a branch overhead, swallowed by the fox\u2019s gallop \u2014 silence follows, broken only by the fox\u2019s pounding paws and the wind\u2019s howl No spoken words."
+   }
+  },
+  {
+   "seq": 8,
+   "at_ms": 1797054744507,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 1,
+    "renderId": "fvseg_225dba3b640749699e2b5ca7d721a6a3",
+    "fromText": false
+   }
+  },
+  {
+   "seq": 9,
+   "at_ms": 1797054747458,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 1,
+    "directionId": "d1",
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 10,
+   "at_ms": 1797054754410,
+   "type": "segment.expanded",
+   "data": {
+    "segmentIndex": 2,
+    "by": "llm",
+    "cut": false,
+    "latencyMs": 6714,
+    "summary": "The fox reaches the den\u2019s entrance, pausing mid-stride as snowflakes swirl around its muzzle, tail still flicking in rhythm with its breath. The den\u2019s shadowed mouth is just visible ahead \u2014 a narrow slit between the trunks, barely lit by the pale dawn. The fox\u2019s nose dips low, sniffing the air \u2014 not for prey, but for warmth. The wind hushes as the fox slows, paws sinking slightly into the snow at the threshold, tail curling around its body in a half-circle as if to shield itself from the approaching storm. A single snowflake lands on its shoulder \u2014 then another. The forest holds its breath.",
+    "prompt": "The fox\u2019s paws sink slightly into the snow at the den\u2019s entrance as it pauses, breath shallow, tail curled around its body, sniffing the air \u2014 not for prey, but for warmth. The fox\u2019s nose dips low, sniffing the air \u2014 not for prey, but for warmth. The fox\u2019s tail curls around its body, paws sinking slightly into the snow at the threshold. Snowflakes swirl around its muzzle, drifting down like frozen dust. Sound: the fox\u2019s soft, wet breaths \u2014 a low, steady snort \u2014 the crunch of snow under paws, the wind\u2019s whisper now almost gone, replaced by the faint rustle of snow settling on twigs \u2014 then, suddenly, a soft, brittle snap of a branch overhead, swallowed by the fox\u2019s stillness \u2014 silence follows, broken only by the fox\u2019s shallow breathing and the wind\u2019s distant howl. No spoken words."
+   }
+  },
+  {
+   "seq": 11,
+   "at_ms": 1797054755211,
+   "type": "segment.submitted",
+   "data": {
+    "segmentIndex": 2,
+    "renderId": "fvseg_1bd87edc9739457eb91a3ab6308a92f6",
+    "fromText": false
+   }
+  },
+  {
+   "seq": 12,
+   "at_ms": 1797054759063,
+   "type": "segment.ready",
+   "data": {
+    "segmentIndex": 2,
+    "directionId": null,
+    "videoUrl": "<url>"
+   }
+  },
+  {
+   "seq": 13,
+   "at_ms": 1797054759063,
+   "type": "stream.ended",
+   "data": {
+    "segments": 3,
+    "reason": "max_segments"
+   }
+  }
+ ]
+}

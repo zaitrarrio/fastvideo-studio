@@ -135,6 +135,8 @@ all four.
   ltx-rs and LongLive alike: the worker does not parse `ltx generate` / `longlive long` output. Each
   ltx-rs job took 410–447 s, most of it loading the 22B checkpoint from the volume, since the CLI runs
   once per job; LongLive 2.0's cold job 99.6 s, its knob jobs 42–49 s, LongLive 1.0's 33–56 s.
+  Fixed afterwards: `run_cli` reads both CLIs' load / encode / denoise / decode lines (and
+  ltx-rs's `\rstep i/n` progress).
 - `scripts/runpod/pod.py` puts the account's `RUNPOD_API_KEY` into the pod's env; this run left it
   out so the pod used the pod-scoped key RunPod injects (the serve's self-termination needs only
   that) and kept a local backstop that deleted each pod.

@@ -539,6 +539,15 @@ async function segmentsFlow(browser, base) {
   await page.click('#models [data-model="sfwan21-1.3b"]');
   await page.click('#modes [data-mode="segments"]');
   await page.waitForSelector("#segments:not([hidden])");
+  // fv-serve chains only a causal model or a clip model with image to video: the text-only clip models
+  // are marked and refused on the page (2026-12-12: the pod answered 400 for fasth3-trim-nvfp4).
+  const unfitSeg = await page.$$eval("#models .card.unfit", (xs) => xs.map((x) => `${x.dataset.model}: ${x.dataset.unfit}`).join(" | "));
+  if (unfitSeg !== "wan14b-plug-4step: not causal and no image-to-video task | fastwan21-1.3b: not causal and no image-to-video task") throw new Error(`unfit segment cards: ${unfitSeg}`);
+  await page.click('#models [data-model="fastwan21-1.3b"]');
+  const segNope = await page.$eval("#go", (b) => [b.textContent, b.disabled]);
+  if (segNope[0] !== "Pick another model (FastWan 2.1 1.3B (fastvideo-rs): not causal and no image-to-video task)" || !segNope[1]) throw new Error(`segments on a text-only clip model: ${segNope}`);
+  console.log(`  text-only clip model: "${segNope[0]}"; cards marked: ${unfitSeg}`);
+  await page.click('#models [data-model="sfwan21-1.3b"]');
   for (const text of ["a harbour at night", "the rain stops", "a boat leaves"]) {
     await page.fill("#prompt", text);
     await page.click("#go");

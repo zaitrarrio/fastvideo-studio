@@ -88,6 +88,8 @@ pub struct ServeConfig {
     pub tunnel: bool,
     /// `STUDIO_API`: the Studio Worker's origin the tunnel name is announced to.
     pub api: Option<String>,
+    /// `STUDIO_PREWARM`: models warmed as soon as the pod serves, in order.
+    pub prewarm: Vec<String>,
 }
 
 impl ServeConfig {
@@ -156,6 +158,7 @@ impl ServeConfig {
             vast_api_key,
             tunnel,
             api,
+            prewarm: prewarm_list(e.get("STUDIO_PREWARM").map(String::as_str)),
         })
     }
 
@@ -2476,39 +2479,114 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
         Err(e) => return reply(req, 400, &json!({"error": e})),
     };
     let model_id = body.get("model").map(py_str).unwrap_or_default();
-    // A fastvideo-rs model is staged and its fv-serve started; an h3 / fastwan model has its
-    // weights fetched and staged only (its engine starts with the first job, segment or story,
-    // whose own flags decide the sidecar), so a cold pod shows the download before anything
-    // waits on it.
+    let (code, v) = warm_begin(state, &model_id);
+    reply(req, code, &v)
+}
+
+/// What a warm-up of `model` would take from under something else on the pod: a job running or
+/// queued, an open stream or segment session, a story still going, on another model. Staging can
+/// evict that model's weights and stop every engine, and starting an engine can take another's
+/// memory or its sidecar: a warm-up for the next model killed a running story's engine
+/// (2026-12-12, `docs/runs/2026-12-12-runpod-6000s-modes`). A warm-up of the model already in
+/// use disturbs nothing.
+fn warm_conflict(state: &Arc<State>, model: &crate::catalog::Model) -> Option<Value> {
+    let mut others: Vec<String> = Vec::new();
+    {
+        let jobs = state.jobs.lock().unwrap();
+        let mut ids: Vec<String> = state.queue.lock().unwrap().iter().cloned().collect();
+        ids.extend(state.running.lock().unwrap().clone());
+        for id in ids {
+            if let Some(j) = jobs.get(&id) {
+                let m = j.input.get("model").map(py_str).unwrap_or_default();
+                if m != model.id && j.input.get("op").map(py_str).is_none_or(|op| op == "generate") {
+                    others.push(format!("job {id} on {m}"));
+                }
+            }
+        }
+    }
+    for (id, (_, m)) in state.live.lock().unwrap().iter() {
+        if *m != model.id {
+            others.push(format!("live stream {id} on {m}"));
+        }
+    }
+    for (id, (_, m)) in state.seg_streams.lock().unwrap().iter() {
+        if *m != model.id {
+            others.push(format!("segment stream {id} on {m}"));
+        }
+    }
+    for (id, st) in state.h3_streams.lock().unwrap().iter() {
+        if st.model != model.id {
+            others.push(format!("segment stream {id} on {}", st.model));
+        }
+    }
+    for (id, g) in state.stories.lock().unwrap().iter() {
+        let g = g.lock().unwrap();
+        if g.cfg.model != model.id && !matches!(g.state, crate::story::State::Stopped | crate::story::State::Ended) {
+            others.push(format!("story {id} on {}", g.cfg.model));
+        }
+    }
+    if others.is_empty() {
+        return None;
+    }
+    others.sort();
+    others.dedup();
+    Some(json!({
+        "error": format!("the pod is busy with {}: warming {} now would take its engine or its weights; warm it when that is done", others.join(", "), model.id),
+        "where": "engine",
+        "busy": others,
+    }))
+}
+
+/// Nothing is running or waiting to run: an engine can be started without taking the GPU from
+/// a job.
+fn pod_idle(state: &Arc<State>) -> bool {
+    state.running.lock().unwrap().is_none() && state.queue.lock().unwrap().is_empty()
+}
+
+/// Start a model's warm-up on a thread (`POST /warm`, and the boot's pre-warm): the answer's
+/// status and body. A fastvideo-rs model is staged and its fv-serve started. An h3 / fastwan
+/// model has its weights fetched and staged and then, when the pod is idle, its engine started
+/// at the recipe's defaults (`Worker::start_resident`), so the first job, segment or story at
+/// those defaults starts on a resident model instead of paying the load itself (the first
+/// segment after a "ready" warm-up took 146 s on h3-plug4, 2026-12-12). With a job in the way
+/// the engine is left for that job to start (`weights_only: true`), as before. longlive-rs and
+/// ltx-rs models are staged only: their CLI loads per job.
+fn warm_begin(state: &Arc<State>, model_id: &str) -> (u16, Value) {
     let Some((engine, model)) = ["fastvideo", "h3", "fastwan", "longlive", "ltx"]
         .iter()
-        .find_map(|e| state.worker.catalog.model(e, &model_id).map(|m| (e.to_string(), m.clone())))
+        .find_map(|e| state.worker.catalog.model(e, model_id).map(|m| (e.to_string(), m.clone())))
     else {
-        return reply(
-            req,
-            400,
-            &json!({"error": format!("unknown model {}", crate::py::py_str_repr(&model_id))}),
-        );
+        return (400, json!({"error": format!("unknown model {}", crate::py::py_str_repr(model_id))}));
     };
     if engine == "fastvideo" {
         if let Some(c) = session_conflict(state, &model) {
-            return reply(req, 409, &c);
+            return (409, c);
         }
     }
     {
         let mut w = state.warming.lock().unwrap();
         if let Some(cur) = w.get(&model.id) {
             if cur["state"] == "loading" {
-                return reply(req, 200, cur);
+                return (200, cur.clone());
             }
-            // A finished warm-up stays ready while what it made is still there (fv-serve
+        }
+        // Checked under the warm-ups' lock, so two warm-ups cannot both pass it; and before
+        // "still ready", since the warm-up in flight may be taking this model's engine over.
+        if let Some(other) = w.iter().find(|(id, v)| **id != model.id && v["state"] == "loading").map(|(id, _)| id.clone()) {
+            return (409, json!({"error": format!("{other} is warming: one warm-up at a time (they share the disk and the GPU)"), "where": "engine", "busy": [format!("warm-up of {other}")]}));
+        }
+        if let Some(cur) = w.get(&model.id) {
+            // A finished warm-up stays ready while what it made is still there (the engine
             // holding the model; the weights linked). The Worker and the page ask again before
             // every story, stream and segment, and restarting here turned a ready model back
             // into `loading`: every story start answered "not ready yet: loading the model"
-            // (2026-12-09). A failed one, or a model fv-serve has since swapped out, is warmed again.
-            if cur["state"] == "ready" && warm_holds(state, &engine, &model) {
-                return reply(req, 200, cur);
+            // (2026-12-09). A failed one, or a model since swapped out, is warmed again.
+            if cur["state"] == "ready" && warm_holds(state, &engine, &model, cur) {
+                return (200, cur.clone());
             }
+        }
+        if let Some(c) = warm_conflict(state, &model) {
+            return (409, c);
         }
         w.insert(
             model.id.clone(),
@@ -2517,6 +2595,7 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
     }
     let st = Arc::clone(state);
     let id = model.id.clone();
+    let model_id = model.id.clone();
     let started = now_s();
     let spawned = std::thread::Builder::new().name("serve-warm".into()).spawn(move || {
         // The engine's progress records (`stage`: staging | loading, `detail`) land on the
@@ -2528,16 +2607,25 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
             }
         };
         let result = if engine == "fastvideo" {
-            st.worker.fastvideo_serve(&id, Some(&progress)).map(|(_, load_s)| (load_s, false))
+            st.worker.fastvideo_serve(&id, Some(&progress)).map(|(_, load_s)| (load_s, false, 0.0))
         } else {
             st.worker
                 .weights
                 .ensure_model(&model.trees, &model.stage, Some(&|d: &str| progress(&json!({"stage": "staging", "detail": d}))), Some(&|| st.worker.sidecars.stop_all()))
-                .map(|_| (0.0, true))
+                .and_then(|staged| {
+                    // The engine too, when it keeps one resident and nothing is in its way.
+                    if st.worker.resident_key(&engine, &model).is_none() || !pod_idle(&st) || warm_conflict(&st, &model).is_some() {
+                        return Ok((0.0, true, staged.stage_s));
+                    }
+                    let report = crate::progress::Reporter::new(Some(&progress), &engine, &model.id);
+                    report.force("loading");
+                    st.worker.start_resident(&engine, &model, &report).map(|load_s| (load_s, false, staged.stage_s))
+                })
         };
         let out = match result {
-            Ok((load_s, weights_only)) => json!({
+            Ok((load_s, weights_only, stage_s)) => json!({
                 "model": id, "state": "ready", "load_s": crate::py::round_to(load_s, 1),
+                "stage_s": crate::py::round_to(stage_s, 1),
                 "weights_only": weights_only,
                 "elapsed_s": crate::py::round_to(now_s() - started, 1),
             }),
@@ -2549,34 +2637,66 @@ fn handle_warm(state: &Arc<State>, mut req: Request, method: Method, path: &str)
                 v
             }
         };
-        (st.log)(&format!("serve: warm {id}: {}", out["state"]));
+        (st.log)(&format!("serve: warm {id}: {} {}", out["state"], if out["state"] == "ready" { format!("(staged {} s, loaded {} s{})", out["stage_s"], out["load_s"], if out["weights_only"] == true { ", weights only" } else { "" }) } else { String::new() }));
         st.warming.lock().unwrap().insert(id, out);
     });
     if let Err(e) = spawned {
-        state.warming.lock().unwrap().remove(&model.id);
-        return reply(req, 500, &json!({"error": format!("warm thread: {e}")}));
+        state.warming.lock().unwrap().remove(&model_id);
+        return (500, json!({"error": format!("warm thread: {e}")}));
     }
-    reply(
-        req,
-        202,
-        &json!({"model": model.id, "state": "loading", "started_at": started}),
-    )
+    (202, json!({"model": model_id, "state": "loading", "started_at": started}))
 }
 
-/// Whether a ready warm-up still holds: a fastvideo-rs model resident in its fv-serve, an
-/// h3 / fastwan model's trees linked (`weights_only`).
-fn warm_holds(state: &Arc<State>, engine: &str, model: &crate::catalog::Model) -> bool {
+/// `STUDIO_PREWARM="model[,model…]"`: warm these as soon as the pod serves, one after another,
+/// so their weights are on the disk (and the first one's engine resident) before anyone asks.
+/// A model the pod is busy for, or that fails, is skipped: the next request warms it as usual.
+fn prewarm(state: Arc<State>, models: Vec<String>) {
+    for m in models {
+        if state.stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let (code, v) = warm_begin(&state, &m);
+        (state.log)(&format!("serve: prewarm {m}: {code} {}", v.get("state").or(v.get("error")).map(py_str).unwrap_or_default()));
+        if code != 202 {
+            continue;
+        }
+        while !state.stop.load(Ordering::SeqCst) && state.warming.lock().unwrap().get(&m).is_some_and(|w| w["state"] == "loading") {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+/// The models of `STUDIO_PREWARM`, in order, without repeats or blanks.
+pub fn prewarm_list(v: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in v.unwrap_or("").split([',', ' ']).map(str::trim).filter(|m| !m.is_empty()) {
+        if !out.iter().any(|x| x == m) {
+            out.push(m.to_string());
+        }
+    }
+    out
+}
+
+/// Whether a ready warm-up still holds: a fastvideo-rs model resident in its fv-serve; an
+/// h3 / fastwan model's trees linked and, when the warm-up started its engine, that engine
+/// still up for the same recipe (`weights_only` warm-ups hold on the weights alone).
+fn warm_holds(state: &Arc<State>, engine: &str, model: &crate::catalog::Model, entry: &Value) -> bool {
     if engine == "fastvideo" {
-        crate::engines::fastvideo::is_resident(
+        return crate::engines::fastvideo::is_resident(
             &state.worker.sidecars,
             model,
             state.worker.cfg.fv_fake,
-        )
-    } else {
-        state
-            .worker
-            .weights
-            .model_present(&model.trees, &model.stage)
+        );
+    }
+    if !state.worker.weights.model_present(&model.trees, &model.stage) {
+        return false;
+    }
+    if entry["weights_only"] != false {
+        return true;
+    }
+    match (state.worker.resident_key(engine, model), state.worker.sidecars.get(engine)) {
+        (Some(key), Some(sc)) => sc.alive() && sc.key == key,
+        _ => false,
     }
 }
 
@@ -2670,6 +2790,15 @@ pub fn serve(
             .spawn(move || st.run_jobs())
             .map_err(|e| format!("serve: jobs thread: {e}"))?
     };
+    // The boot's pre-warm (`STUDIO_PREWARM`): detached, it stops with the server.
+    if !cfg.prewarm.is_empty() {
+        let (st, models) = (Arc::clone(&state), cfg.prewarm.clone());
+        log(&format!("serve: prewarm {}", models.join(", ")));
+        std::thread::Builder::new()
+            .name("serve-prewarm".into())
+            .spawn(move || prewarm(st, models))
+            .map_err(|e| format!("serve: prewarm thread: {e}"))?;
+    }
     let deadline = state.started + cfg.pod_hours * 3600.0;
     let mut capped = false;
     while !stop.load(Ordering::SeqCst) {

@@ -515,6 +515,185 @@ fn serve_warms_a_model_in_the_background_so_no_request_outlives_the_proxy() {
     assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
 }
 
+/// A stand-in `h3` binary: `h3 serve --addr HOST:PORT …` answers `/api/info` ready after a
+/// moment and appends a line to `<bin dir>/h3.starts` each time it is started.
+fn fake_h3(bin_dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(bin_dir).unwrap();
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+args = sys.argv[1:]
+here = os.path.dirname(os.path.abspath(__file__))
+if not args or args[0] != "serve":
+    print("h3 0.0.0-fake"); sys.exit(0)
+host, port = args[args.index("--addr") + 1].rsplit(":", 1)
+with open(os.path.join(here, "h3.starts"), "a") as f:
+    f.write(" ".join(args) + "\n")
+t0 = time.time()
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        body = json.dumps({"ready": time.time() - t0 > 0.4, "tasks": ["t2va", "fl2va"], "tables": "engine"}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+HTTPServer((host, int(port)), H).serve_forever()
+"#;
+    let path = bin_dir.join("h3");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A volume holding (empty stand-ins of) the trees h3-plug4 and h3-turbo4 name.
+fn fake_h3_volume(dir: &std::path::Path, env: &mut HashMap<String, String>) {
+    let w = dir.join("vol/weights");
+    for sub in ["transformer", "text_encoder", "tokenizer", "vae", "audio_vae"] {
+        std::fs::create_dir_all(w.join("h3-base").join(sub)).unwrap();
+        std::fs::write(w.join("h3-base").join(sub).join("x.safetensors"), b"weights").unwrap();
+    }
+    for t in ["h3-ref2va", "h3-turbo-fl2v"] {
+        std::fs::create_dir_all(w.join(t)).unwrap();
+        std::fs::write(w.join(t).join("x.safetensors"), b"weights").unwrap();
+    }
+    std::fs::create_dir_all(dir.join("vol/h3-rs/plug4")).unwrap();
+    std::fs::write(dir.join("vol/h3-rs/plug4/plug4.tables"), b"tables").unwrap();
+    for (k, v) in [
+        ("STUDIO_VOLUME_WEIGHTS", "vol/weights"),
+        ("STUDIO_VOLUME_EXTRAS", "vol/h3-rs"),
+        ("STUDIO_STAGE_DIR", "stage"),
+        ("STUDIO_LINK_ROOT", "w"),
+        ("STUDIO_BIN_DIR", "bin"),
+    ] {
+        env.insert(k.into(), dir.join(v).to_string_lossy().into_owned());
+    }
+    fake_h3(&dir.join("bin"));
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn wait_warm(pod: &Pod, model: &str) -> Value {
+    for _ in 0..400 {
+        let (code, g) = pod.call("GET", &format!("/warm/{model}"), None, true);
+        assert_eq!(code, 200, "{g}");
+        if g["state"] != "loading" {
+            return g;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{model} still loading");
+}
+
+#[test]
+fn a_warm_up_starts_the_engine_so_the_first_job_finds_it_resident() {
+    // An h3 model's warm-up used to stage its weights only: the page said "ready" and the first
+    // segment then loaded the model itself (146 s on h3-plug4, 2026-12-12). On an idle pod the
+    // warm-up now starts `h3 serve` at the recipe's defaults too.
+    let dir = fvstudio::tempdir("serve-warm-h3");
+    let mut env = env_map(&dir);
+    fake_h3_volume(&dir, &mut env);
+    env.insert("STUDIO_H3_PORT".into(), free_port().to_string());
+    let pod = Pod::start(env);
+    let starts = || std::fs::read_to_string(dir.join("bin/h3.starts")).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-plug4"})), true);
+    assert_eq!((code, w["state"].as_str()), (202, Some("loading")), "{w}");
+    let done = wait_warm(&pod, "h3-plug4");
+    assert_eq!(done["state"], "ready", "{done}");
+    assert_eq!(done["weights_only"], false, "the engine was started: {done}");
+    assert!(done["load_s"].as_f64().unwrap() > 0.0 && done["stage_s"].is_number(), "{done}");
+    let s = starts();
+    assert_eq!(s.len(), 1, "{s:?}");
+    assert!(s[0].contains("--variant h3-plug4") && s[0].contains("plug4.tables"), "{}", s[0]);
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["sidecars"]["h3"]["alive"], true, "{h}");
+
+    // Asked again, the warm-up holds while that engine is up: no second load.
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-plug4"})), true);
+    assert_eq!((code, w["state"].as_str()), (200, Some("ready")), "{w}");
+    assert_eq!(starts().len(), 1);
+
+    // Another model of the engine takes the sidecar over; the first's warm-up no longer holds
+    // and is run again when asked.
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-turbo4"})), true);
+    assert_eq!(code, 202, "{w}");
+    // One warm-up at a time: they share the disk and the GPU.
+    let (code, busy) = pod.call("POST", "/warm", Some(json!({"model": "h3-plug4"})), true);
+    assert_eq!(code, 409, "{busy}");
+    assert!(busy["error"].as_str().unwrap().contains("h3-turbo4 is warming"), "{busy}");
+    assert_eq!(wait_warm(&pod, "h3-turbo4")["weights_only"], false);
+    assert_eq!(starts().len(), 2);
+    assert!(starts()[1].contains("--variant h3-turbo4"));
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-plug4"})), true);
+    assert_eq!((code, w["state"].as_str()), (202, Some("loading")), "{w}");
+    assert_eq!(wait_warm(&pod, "h3-plug4")["state"], "ready");
+    assert_eq!(starts().len(), 3);
+}
+
+#[test]
+fn a_warm_up_is_refused_while_the_pod_works_on_another_model() {
+    // A warm-up for the next model stopped the engine a running story was using (2026-12-12).
+    // With a job running or queued, or a session open, on another model, the pod says what it
+    // is busy with (409) and touches nothing; the same model's warm-up is still taken.
+    let dir = fvstudio::tempdir("serve-warm-busy");
+    let mut env = env_map(&dir);
+    fake_h3_volume(&dir, &mut env);
+    env.insert("STUDIO_H3_PORT".into(), free_port().to_string());
+    let pod = Pod::start(env);
+    // An open h3 segment stream on h3-plug4 (its first segment is a queued job).
+    let (code, a) = pod.call(
+        "POST",
+        "/segments",
+        Some(json!({"stream_id": "s1", "segment_index": 0, "model": "h3-plug4", "prompt": "a fox", "resolution": "480p", "aspect_ratio": "16:9"})),
+        true,
+    );
+    assert_eq!(code, 202, "{a}");
+    let (code, busy) = pod.call("POST", "/warm", Some(json!({"model": "h3-turbo4"})), true);
+    assert_eq!(code, 409, "{busy}");
+    let msg = busy["error"].as_str().unwrap();
+    assert!(msg.contains("the pod is busy with") && msg.contains("on h3-plug4") && msg.contains("warming h3-turbo4"), "{msg}");
+    assert!(busy["busy"].as_array().unwrap().iter().any(|b| b.as_str().unwrap().starts_with("segment stream s1")), "{busy}");
+    assert_eq!(pod.call("GET", "/warm/h3-turbo4", None, true).0, 404, "nothing was started");
+    // The model in use may be warmed: it disturbs nothing.
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-plug4"})), true);
+    assert!(code == 202 || code == 200, "{code} {w}");
+    wait_warm(&pod, "h3-plug4");
+    // With the stream closed and its job over, the other model warms.
+    pod.wait(a["job_id"].as_str().unwrap());
+    assert_eq!(pod.call("DELETE", "/segments/streams/s1", None, true).0, 200);
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "h3-turbo4"})), true);
+    assert_eq!(code, 202, "{w}");
+    assert_eq!(wait_warm(&pod, "h3-turbo4")["state"], "ready");
+}
+
+#[test]
+fn the_boot_prewarms_the_models_it_is_given() {
+    // STUDIO_PREWARM: the weights are staged (and the first model's engine started) before
+    // anyone asks, one model after another; an unknown model is skipped.
+    assert_eq!(fvstudio::serve::prewarm_list(Some(" h3-plug4, h3-turbo4 ,,h3-plug4 ")), ["h3-plug4", "h3-turbo4"]);
+    assert!(fvstudio::serve::prewarm_list(None).is_empty());
+    let dir = fvstudio::tempdir("serve-prewarm");
+    let mut env = env_map(&dir);
+    fake_h3_volume(&dir, &mut env);
+    env.insert("STUDIO_H3_PORT".into(), free_port().to_string());
+    env.insert("STUDIO_PREWARM".into(), "nope,h3-plug4".into());
+    let pod = Pod::start(env);
+    let t0 = Instant::now();
+    loop {
+        let (code, g) = pod.call("GET", "/warm/h3-plug4", None, true);
+        if code == 200 && g["state"] == "ready" {
+            assert_eq!(g["weights_only"], false, "{g}");
+            break;
+        }
+        assert!(code == 404 || g["state"] == "loading", "{code} {g}");
+        assert!(t0.elapsed() < Duration::from_secs(30), "the boot did not prewarm: {g}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(dir.join("stage/h3-base/transformer/x.safetensors").is_file(), "staged onto the disk");
+    assert_eq!(pod.call("GET", "/warm/nope", None, true).0, 404);
+}
+
 #[test]
 fn netcheck_reads_the_mapped_address_of_a_stun_reply() {
     // A local UDP "STUN server" answers one binding request with an XOR-MAPPED-ADDRESS.

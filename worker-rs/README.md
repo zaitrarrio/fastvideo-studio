@@ -72,7 +72,11 @@ The same variables as the Python worker (`worker/README.md`,
 7861 / 7862 / 8000 / 18080, volume / stage / link roots, jobs dir, backend,
 synthetic, image, URL TTL, ESRGAN / TAEH3 weights, `STUDIO_R2_LOCAL_DIR`,
 `STUDIO_STAGE_DRY_RUN`, `STUDIO_KEEP_JOB_DIRS`), `FV_R2_*` /
-`STUDIO_R2_*` for R2, `RUNPOD_*` from the platform.
+`STUDIO_R2_*` for R2, `RUNPOD_*` from the platform. Of this worker only:
+`STUDIO_PREWARM` (`serve`: models warmed at boot, in order), `STUDIO_AUTO_STAGE`
+(default on: a model without catalog `stage` entries has its volume trees
+copied to the container disk) and `STUDIO_AUTO_STAGE_MAX_GB` (100: the largest
+tree copied that way); `docs/pod-mode.md` has both.
 
 ## How it maps to the Python modules
 

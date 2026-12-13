@@ -14,6 +14,7 @@ import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
 import { warmText, warmLabel, podDownloadText } from "./warm.js";
+import { prewarmBlock, prewarmKey, isBusyRefusal, bootPrewarm } from "./prewarm.js";
 import { renderQueue, queueSummary, clearSummary, clearedIds, isActive as jobActive } from "./queue.js";
 import { createLog, renderLog, filterEntries, toJsonl, SOURCES } from "./log.js";
 import { clipPhase, warmPhase, podPhase, streamPhase, segmentPhase, storyPhase, createTracker, stepsFor, stepsHtml, phaseLine, transitionText, skippedStages, POD_STEPS, WARM_STEPS, STREAM_STEPS } from "./phases.js";
@@ -33,6 +34,7 @@ const POLL_MS = 2000;
 const HEALTH_MS = 15000;
 const QUEUE_MS = 4000;     // while a job is queued or running
 const QUEUE_ALL_KEY = "studio.queue.all";
+const PREWARM_KEY = "studio.prewarm";
 const LOG_LEVEL_KEY = "studio.log.level";
 const LOG_VERBOSE_KEY = "studio.log.verbose";
 const EXAMPLES = [
@@ -58,6 +60,7 @@ const S = {
   backend: api.store(BACKEND_KEY) === "pod" ? "pod" : "serverless",
   pod: null,             // the last /api/pod summary
   warm: null,            // the model warm-up a start is waiting on (web/js/warm.js)
+  prewarm: { on: api.store(PREWARM_KEY) !== "0", model: null, state: null, done: null, timer: 0 }, // warming the picked model ahead (web/js/prewarm.js)
   podTimer: 0, podBusy: false,
   podOptions: null,      // /api/pod/options: providers with a key, the RunPod GPU list, volume, defaults
   provider: "runpod",    // the provider tab for a new pod
@@ -134,6 +137,7 @@ function renderActivity() {
 function renderPhasebar() {
   const groups = [];
   if (S.backend === "pod") { const p = podPhase(S.pod); if (p.state === "active") groups.push(stepsHtml(stepsFor(POD_STEPS, p.key, { detail: p.detail }), "Pod")); }
+  if (!S.warm && S.prewarm.state?.state === "loading" && S.prewarm.model) { const w = warmPhase(S.prewarm.model, S.prewarm.state); groups.push(stepsHtml(stepsFor(WARM_STEPS, w.key, { detail: w.detail }), `Warming ahead · ${S.prewarm.model}`)); }
   if (S.warm?.state === "loading" && S.warmModel) { const w = warmPhase(S.warmModel, S.warm); groups.push(stepsHtml(stepsFor(WARM_STEPS, w.key, { detail: w.detail }), `Warm-up · ${S.warmModel}`)); }
   $("phasebar").hidden = !groups.length;
   $("phasebar").innerHTML = groups.map((g) => `<div class="phases">${g}</div>`).join("");
@@ -287,6 +291,58 @@ function podReady() { return S.backend !== "pod" || (S.pod?.state === "running" 
 // each phase, downloading first, until the warm-up is ready: nothing says "starting" before that.
 // Throws on a failed warm-up (its cause) or when the pod goes away.
 const WARM_POLL_MS = 2000;
+
+// Warming the picked model ahead of the first job (web/js/prewarm.js): asked when the pod turns
+// ready and a moment after a model is picked, only while nothing is running or queued. The pod
+// has the last word: it refuses (409) while it works on another model, which is taken quietly.
+const PREWARM_DELAY_MS = 1500;
+function prewarmState() {
+  return {
+    enabled: S.prewarm.on, locked: S.locked, backend: S.backend, podReady: podReady() && S.pod?.state === "running", podId: S.pod?.id,
+    model: S.model, unfit: S.model ? !!modelUnfit(S.model) : false, busy: S.busy || S.segBusy || S.storyBusy || S.streamBusy, warming: !!S.warm,
+    prewarming: S.prewarm.model, activeJobs: S.queue.jobs.filter(jobActive).length, done: S.prewarm.done,
+    stream: !!S.stream && !isLiveTerminal(S.stream),
+    segment: !!S.seg?.items.some((it) => !["succeeded", "failed"].includes(it.status)),
+    story: !!S.story?.view && !["stopped", "ended"].includes(S.story.view.state),
+  };
+}
+function schedulePrewarm(ms = PREWARM_DELAY_MS) {
+  clearTimeout(S.prewarm.timer);
+  if (prewarmBlock(prewarmState())) return;
+  S.prewarm.timer = setTimeout(runPrewarm, ms);
+}
+async function runPrewarm() {
+  if (prewarmBlock(prewarmState())) return;
+  const modelId = S.model.id, podId = S.pod?.id;
+  S.prewarm.model = modelId;
+  try {
+    let s = await api.warmModel(modelId);
+    if (s.state === "loading") log.info("warm", "warm.ahead", `Warming ${modelId} ahead of the first job`, { model: modelId });
+    while (s.state === "loading") {
+      S.prewarm.state = s; renderPhasebar();
+      await new Promise((r) => setTimeout(r, WARM_POLL_MS));
+      if (S.locked || S.pod?.id !== podId) return;
+      s = await api.getWarm(modelId);
+    }
+    if (s.state === "ready") {
+      S.prewarm.done = prewarmKey(podId, modelId);
+      if (s.load_s != null || s.stage_s != null) log.info("warm", "warm.ahead.ready", `${modelId} is warm${s.stage_s != null ? `: staged in ${s.stage_s} s` : ""}${s.load_s != null ? `, loaded in ${s.load_s} s` : ""}`, { model: modelId, stage_s: s.stage_s, load_s: s.load_s, weights_only: s.weights_only });
+    } else if (s.state === "failed") {
+      // Not retried on its own: the start that needs the model reports the cause.
+      S.prewarm.done = prewarmKey(podId, modelId);
+      log.warn("warm", "warm.ahead.failed", `Warming ${modelId} ahead failed`, { model: modelId, error: typeof s.error === "string" ? s.error : undefined });
+    }
+  } catch (e) {
+    if (e instanceof api.AuthError) return;
+    if (isBusyRefusal(e)) log.debug("warm", "warm.ahead.busy", `The pod is busy: ${modelId} is not warmed ahead yet`, { model: modelId });
+    else log.debug("warm", "warm.ahead.error", `Warming ${modelId} ahead: ${e.message}`, { model: modelId });
+  } finally {
+    S.prewarm.model = null; S.prewarm.state = null; renderPhasebar();
+    // Another model was picked meanwhile.
+    if (S.model?.id !== modelId) schedulePrewarm();
+  }
+}
+
 async function warmModel(modelId, onState) {
   let s = await api.warmModel(modelId);
   S.warmModel = modelId;
@@ -884,6 +940,8 @@ function renderPod(p) {
   else text = `${who} is ${p.state}${p.status_msg ? ` (${p.status_msg.slice(0, 80)})` : p.error ? ` (${p.error})` : ""}…`;
   $("pod-text").textContent = text;
   updateGo();
+  if (!live) S.prewarm.done = null;
+  schedulePrewarm();
   if (storyMode() && !S.story) resumeStory();
 }
 
@@ -973,6 +1031,9 @@ function syncPick() {
 function podCreateBody() {
   const o = S.picked;
   const body = { provider: S.provider, hours: +$("pod-hours").value || undefined, label: $("pod-label").value.trim() || undefined };
+  // The pod warms the picked model while it boots (STUDIO_PREWARM).
+  const pre = bootPrewarm(S.model, S.prewarm.on);
+  if (pre.length) body.prewarm = pre;
   if (!o) return body;
   if (S.provider === "runpod") Object.assign(body, { gpu: o.gpu, volume: !$("pod-volume-box").hidden && $("pod-volume").checked });
   else Object.assign(body, { offer_id: o.offer_id, gpu: o.label, price_per_hour: o.price_per_hour });
@@ -1055,6 +1116,7 @@ function pickFamily(id, keepModel) {
 function pickModel(id) {
   const m = modelById(S.cat, id); if (!m) return;
   S.model = m;
+  schedulePrewarm();
   renderModels($("models"), S.cat, S.family, m.id, S.cardLimit, modelUnfit);
   const saved = loadForm().byModel?.[m.id] || {};
   S.values = { ...knobDefaults(S.cat, m), ...(saved.values || {}) };
@@ -1474,6 +1536,8 @@ $("seg-next").onclick = nextSegment;
 $("seg-close").onclick = closeSegments;
 $("pod-start").onclick = startPod;
 $("pod-stop").onclick = stopPod;
+$("pod-prewarm").checked = S.prewarm.on;
+$("pod-prewarm").onchange = (e) => { S.prewarm.on = e.target.checked; api.store(PREWARM_KEY, S.prewarm.on ? "1" : "0"); schedulePrewarm(); };
 $("pod-refresh").onclick = () => { refreshPod(); if (!podLive(S.pod) && S.podOptions) loadOffers(); };
 for (const b of $("prov-tabs").children) b.onclick = () => {
   if (b.disabled || S.provider === b.dataset.p) return;

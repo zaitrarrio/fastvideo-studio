@@ -254,6 +254,10 @@ pub const LAST_USED_MARKER: &str = ".last-used";
 /// Bytes kept free on the container disk after staging: job directories,
 /// part files, the engines' own scratch.
 pub const STAGE_RESERVE_BYTES: u64 = 8 << 30;
+/// The largest volume tree a model without `stage` entries has copied to the container disk on
+/// its own (`auto_stage`): a larger one (all of `h3-base`) stays on the volume, where only a
+/// catalog `stage` entry naming its parts moves it.
+pub const AUTO_STAGE_MAX_BYTES: u64 = 100 << 30;
 
 /// Free bytes on the filesystem holding `path` (`df`): None when unknown.
 pub fn disk_free_bytes(path: &Path) -> Option<u64> {
@@ -283,12 +287,18 @@ pub struct WeightsResolver {
     pub disk_free: Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>,
     /// Bytes kept free after staging (`STAGE_RESERVE_BYTES`; tests: 0).
     pub stage_reserve: u64,
+    /// A model that names no `stage` entries has its volume trees copied to the container disk
+    /// anyway (`STUDIO_AUTO_STAGE=0` turns it off), each up to `auto_stage_max` bytes.
+    pub auto_stage: bool,
+    pub auto_stage_max: u64,
     /// The R2 fetch in flight, or the last one (`download_snapshot`).
     pub download: Arc<Mutex<Option<Arc<Download>>>>,
 }
 
-/// `dir` holds nothing but (directories of) symlinks, each resolving to the
-/// same relative path under `target`: linking `dir -> target` loses nothing.
+/// `dir` holds nothing but (directories of) symlinks, each to a path `target` has too: linking
+/// `dir -> target` loses nothing. A nested link need not resolve into `target` itself: a part
+/// staged on its own points at its copy on the container disk while the whole tree's link goes
+/// to the volume (or the other way round), and it is the same file either way.
 fn nested_links_only(dir: &Path, target: &Path) -> bool {
     fn walk(dir: &Path, target: &Path) -> bool {
         let Ok(rd) = std::fs::read_dir(dir) else { return false };
@@ -296,7 +306,7 @@ fn nested_links_only(dir: &Path, target: &Path) -> bool {
             let p = e.path();
             let t = target.join(e.file_name());
             if is_symlink(&p) {
-                if !exists(&t) || realpath(&p) != realpath(&t) {
+                if !exists(&t) {
                     return false;
                 }
             } else if p.is_dir() {
@@ -310,6 +320,37 @@ fn nested_links_only(dir: &Path, target: &Path) -> bool {
         true
     }
     target.is_dir() && walk(dir, target)
+}
+
+/// Every nested link of `dir` resolves to the same place inside `target`.
+fn nested_links_into(dir: &Path, target: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    rd.flatten().all(|e| {
+        let (p, t) = (e.path(), target.join(e.file_name()));
+        if is_symlink(&p) {
+            realpath(&p) == realpath(&t)
+        } else {
+            p.is_dir() && nested_links_into(&p, &t)
+        }
+    })
+}
+
+/// Give `dir` (real directories of links) a link for each entry of `target` it lacks.
+fn fill_links(dir: &Path, target: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(target)?.flatten() {
+        let d = dir.join(e.file_name());
+        if is_symlink(&d) {
+            continue;
+        }
+        if d.is_dir() {
+            if e.path().is_dir() {
+                fill_links(&d, &e.path())?;
+            }
+        } else if !exists(&d) {
+            std::os::unix::fs::symlink(e.path(), &d)?;
+        }
+    }
+    Ok(())
 }
 
 fn is_symlink(p: &Path) -> bool {
@@ -358,6 +399,8 @@ impl WeightsResolver {
             https_scheme: "https".into(),
             disk_free: Arc::new(disk_free_bytes),
             stage_reserve: STAGE_RESERVE_BYTES,
+            auto_stage: true,
+            auto_stage_max: AUTO_STAGE_MAX_BYTES,
             download: Arc::new(Mutex::new(None)),
         }
     }
@@ -454,7 +497,7 @@ impl WeightsResolver {
                 .map(|s| s.split_once(':').map(|(t, _)| t).unwrap_or(s).to_string()),
         );
         let need: u64 = stage.iter().map(|s| self.stage_missing_bytes(s)).sum();
-        let evicted = if need > 0 {
+        let mut evicted = if need > 0 {
             self.make_disk_room(need, &keep, progress, before_evict)?
         } else {
             Vec::new()
@@ -465,6 +508,36 @@ impl WeightsResolver {
             }
             if self.stage(s)? {
                 staged.push(s.clone());
+            }
+        }
+        // A model with no `stage` entries: its volume trees are copied anyway. The volume is a
+        // network filesystem the loaders page at ~0.2 GB/s and `cp` reads at 2-3 GB/s in
+        // parallel, so a model loaded straight from it spent minutes in the load (wan14b:
+        // 361 s for its first job, ltx-rs 410-447 s for every job, 2026-12-12). This is an
+        // optimisation only: whatever cannot be staged stays linked to the volume, as before.
+        if stage.is_empty() && self.auto_stage && !self.dry_run {
+            let units = self.auto_units(trees);
+            let need: u64 = units.iter().map(|(_, missing)| *missing).sum();
+            let room = if need > 0 {
+                self.make_disk_room(need, &keep, progress, before_evict)
+            } else {
+                Ok(Vec::new())
+            };
+            match room {
+                Ok(e) => {
+                    evicted.extend(e);
+                    for (name, _) in &units {
+                        if let Some(p) = progress {
+                            p(&format!("staging {name}"));
+                        }
+                        match self.stage_unit(name) {
+                            Ok(true) => staged.push(name.clone()),
+                            Ok(false) => {}
+                            Err(e) => (self.log)(&format!("auto-stage {name}: left on the volume ({e:#})")),
+                        }
+                    }
+                }
+                Err(e) => (self.log)(&format!("auto-stage: left on the volume ({})", e.message)),
             }
         }
         for name in &keep {
@@ -522,6 +595,93 @@ impl WeightsResolver {
             }
         }
         need
+    }
+
+    /// The volume entries of `trees` to stage on their own, as (name, bytes still to copy): each
+    /// tree, sub-tree or file a model names that is on the volume under its own name and no
+    /// larger than `auto_stage_max`. A renamed entry (`weights/a=b`) and one that is not on the
+    /// volume (an R2 fetch is on the container disk already) are left as they are.
+    pub fn auto_units(&self, trees: &[String]) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = Vec::new();
+        for entry in trees {
+            let Ok(t) = TreeEntry::parse(entry) else { continue };
+            if t.kind != "volume" || out.iter().any(|(n, _)| *n == t.name) {
+                continue;
+            }
+            let Some(src) = self.volume_path(&t) else { continue };
+            // Under its own name only: staging keys the copy and the link by the name.
+            if !exists(&src) || self.unit_source(&t.name).map(|p| realpath(&p)) != Some(realpath(&src)) {
+                continue;
+            }
+            let dst = self.roots.stage_dir.join(&t.name);
+            let mut files = Vec::new();
+            if src.is_file() {
+                files.push(src.clone());
+            } else {
+                files_under(&src, &mut files);
+            }
+            let (mut total, mut missing) = (0u64, 0u64);
+            for f in &files {
+                let Ok(size) = std::fs::metadata(f).map(|m| m.len()) else { continue };
+                total += size;
+                let d = if src.is_file() { dst.clone() } else { dst.join(f.strip_prefix(&src).unwrap()) };
+                let have = std::fs::metadata(&d).ok().filter(|m| m.is_file()).map(|m| m.len());
+                if have != Some(size) {
+                    missing += size;
+                }
+            }
+            if total == 0 {
+                continue;
+            }
+            if total > self.auto_stage_max {
+                (self.log)(&format!(
+                    "auto-stage {}: {:.0} GB is over the {:.0} GB limit, left on the volume (name its parts in the catalog's `stage`)",
+                    t.name,
+                    total as f64 / 1e9,
+                    self.auto_stage_max as f64 / 1e9
+                ));
+                continue;
+            }
+            out.push((t.name, missing));
+        }
+        out
+    }
+
+    /// Where a unit of that name lives on the volume: a directory or a file.
+    fn unit_source(&self, name: &str) -> Option<PathBuf> {
+        let p = self.roots.volume_weights.join(name);
+        if exists(&p) {
+            return Some(p);
+        }
+        let p = self.roots.volume_extras.join(name.strip_prefix("h3-rs/")?);
+        exists(&p).then_some(p)
+    }
+
+    /// Copy one unit (`auto_units`) to the container disk and point its link at the copy: a
+    /// directory through `stage`, a single file here. True when something was copied.
+    fn stage_unit(&self, name: &str) -> anyhow::Result<bool> {
+        let src = self
+            .unit_source(name)
+            .ok_or_else(|| anyhow::anyhow!("{name} is not on the volume"))?;
+        if src.is_dir() {
+            return Ok(self.stage(name)?);
+        }
+        let dst = self.roots.stage_dir.join(name);
+        let t0 = now_s();
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let copied = self.copy_parallel(&[(src.clone(), dst.clone())])?;
+        let size = std::fs::metadata(&src)?.len();
+        if std::fs::metadata(&dst).map(|m| m.len()).ok() != Some(size) {
+            anyhow::bail!("{name}: wrong size after the copy");
+        }
+        if copied > 0 {
+            let dt = (now_s() - t0).max(1e-6);
+            (self.log)(&format!("staged {name}: {size} bytes in {dt:.1} s ({:.0} MB/s)", size as f64 / dt / 1e6));
+        }
+        self.link(&self.roots.link_root.join(name), &dst)?;
+        Ok(copied > 0)
     }
 
     /// The staged trees and fetched files on the container disk, as (name
@@ -763,8 +923,24 @@ impl WeightsResolver {
         None
     }
 
+    /// The nearest directory above `link` (below the link root) that is itself a link.
+    fn linked_ancestor(&self, link: &Path) -> Option<PathBuf> {
+        let mut p = link.parent();
+        while let Some(q) = p {
+            if q == self.roots.link_root {
+                return None;
+            }
+            if is_symlink(q) {
+                return Some(q.to_path_buf());
+            }
+            p = q.parent();
+        }
+        None
+    }
+
     /// `link -> target`, never writing through an existing symlinked parent.
     fn link(&self, link: &Path, target: &Path) -> anyhow::Result<()> {
+        let mut through_parent = false;
         if exists(link) || is_symlink(link) {
             // Already the target, directly or through a linked parent (the
             // whole tree linked before one of its parts): nothing to do, and
@@ -774,18 +950,26 @@ impl WeightsResolver {
             }
             if is_symlink(link) {
                 std::fs::remove_file(link)?;
+            } else if self.linked_ancestor(link).is_some() {
+                // Reached through a linked parent: the file or directory is inside the
+                // link's target (the volume, add-only), never ours to remove. The parent
+                // loop below decides whether the parent can be opened up.
+                through_parent = true;
             } else if link.is_dir() {
-                // Reached through a linked parent: the directory is the
-                // link's target (the volume, add-only), never ours to remove.
-                if realpath(link) != std::path::absolute(link)? {
-                    return Ok(());
-                }
                 // A real directory under the link root (parent of nested links,
                 // e.g. LongLive's `wan22-ti2v-5b/text_encoder` before the whole
                 // `wan22-ti2v-5b`): replace it when it is empty or holds only
                 // links to the same places inside `target`, which the whole
                 // link still reaches; keep anything else.
                 if !nested_links_only(link, target) {
+                    return Ok(());
+                }
+                // Links that already reach `target`, or a copy on the container disk taking
+                // over from links into the volume: one link replaces the directory. A link
+                // to the volume must not replace links to staged copies: there the directory
+                // stays and gains links for whatever of `target` it lacks.
+                if !nested_links_into(link, target) && !under(&realpath(target), &self.roots.stage_dir) {
+                    fill_links(link, target)?;
                     return Ok(());
                 }
                 std::fs::remove_dir_all(link)?;
@@ -808,15 +992,33 @@ impl WeightsResolver {
                     if realpath(link) == realpath(target) {
                         return Ok(());
                     }
-                    return Err(JobError::stage(format!(
-                        "cannot link {}: its parent {} is a link into the volume",
-                        link.display(),
-                        q.display()
-                    ))
-                    .into());
+                    // The parent is the whole tree's link into the volume and one part of it
+                    // now lives elsewhere (staged on its own): the parent becomes a directory
+                    // of links to the volume's entries, so this one can point at its copy.
+                    // Nothing under the volume is touched.
+                    let entries: Vec<(std::ffi::OsString, PathBuf)> = std::fs::read_dir(&real)?
+                        .flatten()
+                        .map(|e| (e.file_name(), e.path()))
+                        .collect();
+                    std::fs::remove_file(q)?;
+                    std::fs::create_dir_all(q)?;
+                    for (name, path) in entries {
+                        std::os::unix::fs::symlink(&path, q.join(&name))?;
+                    }
+                    (self.log)(&format!("link {}: a directory of links into {}", q.display(), real.display()));
+                    if is_symlink(link) {
+                        std::fs::remove_file(link)?;
+                    }
+                    through_parent = self.linked_ancestor(link).is_some();
+                    break;
                 }
             }
             p = q.parent();
+        }
+        if through_parent {
+            // Inside a parent linked somewhere that is not the volume (a staged copy of the
+            // whole tree): already served from there.
+            return Ok(());
         }
         std::fs::create_dir_all(&parent)?;
         std::os::unix::fs::symlink(target, link)?;
@@ -1539,6 +1741,224 @@ mod tests {
         std::fs::create_dir_all(r.volume_weights.join("other")).unwrap();
         assert!(!w.ensure_tree("weights/other").unwrap());
         assert!(!is_symlink(&other) && other.join("local.bin").is_file());
+    }
+
+    /// Every file under `p` (through links) resolves outside the volume.
+    fn off_the_volume(r: &Roots, p: &Path) -> bool {
+        let mut files = Vec::new();
+        if p.is_file() {
+            files.push(p.to_path_buf());
+        } else {
+            files_under(p, &mut files);
+        }
+        !files.is_empty() && files.iter().all(|f| !realpath(f).starts_with(realpath(&r.volume)))
+    }
+
+    #[test]
+    fn a_model_without_stage_entries_has_its_volume_trees_copied() {
+        let dir = tempdir("w-auto");
+        let r = roots(&dir);
+        for (f, n) in [
+            ("ltx25/transformer/a.safetensors", 40),
+            ("ltx25/vae/b.safetensors", 10),
+            ("wan22/text_encoder/t.safetensors", 30),
+            ("wan22/tokenizer/tok.json", 2),
+            ("wan22/transformer/big.safetensors", 50),
+            ("longlive-rs/longlive2-5b.safetensors", 20),
+            ("longlive-rs/other.safetensors", 70),
+        ] {
+            let p = r.volume_weights.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, vec![b'x'; n]).unwrap();
+        }
+        let before = {
+            let mut v = Vec::new();
+            files_under(&r.volume, &mut v);
+            v.len()
+        };
+        let w = resolver(r.clone(), None);
+        // a whole tree
+        let trees = vec!["weights/ltx25".to_string()];
+        let rep = w.ensure_model(&trees, &[], None, None).unwrap();
+        assert_eq!(rep.staged, ["ltx25"]);
+        assert!(off_the_volume(&r, &r.link_root.join("ltx25")));
+        assert!(w.model_present(&trees, &[]));
+        // again: nothing to copy
+        assert!(w.ensure_model(&trees, &[], None, None).unwrap().staged.is_empty());
+        // parts of a tree and one file of another: only those are copied
+        let trees: Vec<String> = [
+            "weights/wan22/text_encoder",
+            "weights/wan22/tokenizer",
+            "weights/longlive-rs/longlive2-5b.safetensors",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let rep = w.ensure_model(&trees, &[], None, None).unwrap();
+        assert_eq!(rep.staged.len(), 3);
+        assert!(off_the_volume(&r, &r.link_root.join("wan22/text_encoder")));
+        assert!(off_the_volume(&r, &r.link_root.join("longlive-rs/longlive2-5b.safetensors")));
+        assert!(!r.stage_dir.join("wan22/transformer").exists());
+        assert!(!r.stage_dir.join("longlive-rs/other.safetensors").exists());
+        // then a model that names the whole tree: the staged parts stay, the rest is copied
+        let whole = vec!["weights/wan22".to_string()];
+        w.ensure_model(&whole, &[], None, None).unwrap();
+        assert!(off_the_volume(&r, &r.link_root.join("wan22")));
+        assert_eq!(
+            std::fs::read(r.link_root.join("wan22/transformer/big.safetensors")).unwrap().len(),
+            50
+        );
+        // the volume was only read
+        let mut after = Vec::new();
+        files_under(&r.volume, &mut after);
+        assert_eq!(after.len(), before);
+    }
+
+    #[test]
+    fn a_part_staged_after_the_whole_tree_was_linked_to_the_volume() {
+        let dir = tempdir("w-auto-explode");
+        let r = roots(&dir);
+        for f in ["t/text_encoder/a.bin", "t/transformer/b.bin", "t/config.json"] {
+            let p = r.volume_weights.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"abcdef").unwrap();
+        }
+        let mut w = resolver(r.clone(), None);
+        // the whole tree is over the limit: it stays a link to the volume
+        w.auto_stage_max = 15;
+        let rep = w.ensure_model(&["weights/t".to_string()], &[], None, None).unwrap();
+        assert!(rep.staged.is_empty());
+        assert!(is_symlink(&r.link_root.join("t")));
+        // one part is under it: the link becomes a directory, the part its copy, the rest the volume
+        let rep = w.ensure_model(&["weights/t/text_encoder".to_string()], &[], None, None).unwrap();
+        assert_eq!(rep.staged, ["t/text_encoder"]);
+        assert!(off_the_volume(&r, &r.link_root.join("t/text_encoder")));
+        assert!(r.link_root.join("t/transformer/b.bin").is_file());
+        assert!(r.link_root.join("t/config.json").is_file());
+        assert!(!r.volume_weights.join("t/text_encoder/.complete").exists());
+        let mut v = Vec::new();
+        files_under(&r.volume, &mut v);
+        assert_eq!(v.len(), 3, "the volume was written: {v:?}");
+        // and the whole tree is still served for the model that names it
+        assert!(w.ensure_model(&["weights/t".to_string()], &[], None, None).is_ok());
+        assert!(r.link_root.join("t/transformer/b.bin").is_file());
+        assert!(off_the_volume(&r, &r.link_root.join("t/text_encoder")));
+    }
+
+    #[test]
+    fn a_file_staged_from_a_tree_linked_to_the_volume_leaves_the_volume_alone() {
+        let dir = tempdir("w-auto-file");
+        let r = roots(&dir);
+        for (f, n) in [("ll/a.safetensors", 8), ("ll/b.safetensors", 9)] {
+            let p = r.volume_weights.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, vec![b'x'; n]).unwrap();
+        }
+        let mut w = resolver(r.clone(), None);
+        w.auto_stage = false;
+        w.ensure_model(&["weights/ll".to_string()], &[], None, None).unwrap();
+        assert!(is_symlink(&r.link_root.join("ll")));
+        w.auto_stage = true;
+        let rep = w
+            .ensure_model(&["weights/ll/a.safetensors".to_string()], &[], None, None)
+            .unwrap();
+        assert_eq!(rep.staged, ["ll/a.safetensors"]);
+        assert!(off_the_volume(&r, &r.link_root.join("ll/a.safetensors")));
+        assert_eq!(std::fs::read(r.volume_weights.join("ll/a.safetensors")).unwrap().len(), 8);
+        assert_eq!(std::fs::read(r.link_root.join("ll/b.safetensors")).unwrap().len(), 9);
+        let mut v = Vec::new();
+        files_under(&r.volume, &mut v);
+        assert_eq!(v.len(), 2);
+    }
+
+    #[test]
+    fn every_catalog_model_without_stage_entries_is_served_from_the_disk() {
+        let cat = crate::catalog::Catalog::load(Some(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../catalog/catalog.json"),
+        ))
+        .unwrap();
+        let dir = tempdir("w-auto-catalog");
+        let r = roots(&dir);
+        // A volume holding every volume tree the catalog names: a path with an extension is a
+        // file, any other a directory of two files.
+        let mut models = Vec::new();
+        for m in cat.models.iter() {
+            for e in m.trees.iter() {
+                let t = TreeEntry::parse(e).unwrap();
+                if t.kind != "volume" {
+                    continue;
+                }
+                let Some(rest) = t.source.strip_prefix("weights/") else { continue };
+                let p = r.volume_weights.join(rest);
+                if Path::new(rest).extension().is_some() {
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    std::fs::write(&p, b"file").unwrap();
+                } else {
+                    std::fs::create_dir_all(p.join("sub")).unwrap();
+                    std::fs::write(p.join("config.json"), b"{}").unwrap();
+                    std::fs::write(p.join("sub/w.safetensors"), b"weights").unwrap();
+                }
+            }
+            if m.stage.is_empty() && m.trees.iter().all(|e| !e.starts_with("r2:") && !e.starts_with("https:")) {
+                models.push(m.clone());
+            }
+        }
+        assert!(models.len() > 10);
+        let count = |d: &Path| {
+            let mut v = Vec::new();
+            files_under(d, &mut v);
+            v.len()
+        };
+        let before = count(&r.volume);
+        let w = resolver(r.clone(), None);
+        // Twice, so every model also runs after every other has made its links.
+        for _ in 0..2 {
+            for m in &models {
+                w.ensure_model(&m.trees, &m.stage, None, None)
+                    .unwrap_or_else(|e| panic!("{}: {}", m.id, e.message));
+                assert!(w.model_present(&m.trees, &m.stage), "{}", m.id);
+                for e in &m.trees {
+                    let t = TreeEntry::parse(e).unwrap();
+                    let p = r.link_root.join(&t.name);
+                    assert!(exists(&p), "{}: {} is not linked", m.id, t.name);
+                    if t.source == format!("weights/{}", t.name) {
+                        assert!(off_the_volume(&r, &p), "{}: {} still reads the volume", m.id, t.name);
+                    }
+                }
+            }
+        }
+        assert_eq!(count(&r.volume), before, "the volume was written");
+    }
+
+    #[test]
+    fn auto_staging_never_fails_a_model() {
+        let dir = tempdir("w-auto-full");
+        let r = roots(&dir);
+        let p = r.volume_weights.join("big/a.bin");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, vec![0u8; 100]).unwrap();
+        let trees = vec!["weights/big".to_string()];
+        // a disk that cannot hold it: the model loads from the volume as before
+        let mut w = resolver(r.clone(), None);
+        w.disk_free = Arc::new(|_| Some(10));
+        w.stage_reserve = 0;
+        let rep = w.ensure_model(&trees, &[], None, None).unwrap();
+        assert!(rep.staged.is_empty());
+        assert!(realpath(&r.link_root.join("big/a.bin")).starts_with(realpath(&r.volume)));
+        // switched off
+        let mut w = resolver(r.clone(), None);
+        w.auto_stage = false;
+        assert!(w.ensure_model(&trees, &[], None, None).unwrap().staged.is_empty());
+        assert!(!r.stage_dir.join("big").exists());
+        // a model with `stage` entries is staged by them alone
+        let w = resolver(r.clone(), None);
+        std::fs::create_dir_all(r.volume_weights.join("other/sub")).unwrap();
+        std::fs::write(r.volume_weights.join("other/sub/x.bin"), b"x").unwrap();
+        let rep = w
+            .ensure_model(&trees, &["other:sub".to_string()], None, None)
+            .unwrap();
+        assert_eq!(rep.staged, ["other:sub"]);
+        assert!(!r.stage_dir.join("big").exists());
     }
 
     #[test]

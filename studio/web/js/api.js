@@ -19,18 +19,27 @@ export function store(k, v) {
 export function getToken() { return store(TOKEN_KEY) || ""; }
 export function setToken(t) { store(TOKEN_KEY, t ? t.trim() : null); }
 
+// The page's log watches every call: `fn({method, path, status, ms, error?, rid?})` once it has
+// answered or failed (`rid` is the Worker's X-Request-Id, the same id as its own log line's).
+let observer = null;
+export function observe(fn) { observer = fn; }
+
 async function call(path, { method = "GET", body, headers = {}, raw = false, signal } = {}) {
   const h = { Accept: "application/json", ...headers };
   const token = getToken();
   if (token && path !== "/api/catalog") h.Authorization = `Bearer ${token}`;
   if (body !== undefined && !raw) { h["Content-Type"] = "application/json"; body = JSON.stringify(body); }
+  const t0 = Date.now();
+  const tell = (status, error, rid) => { try { observer?.({ method, path, status, ms: Date.now() - t0, error, rid: rid || undefined }); } catch { /* the log never fails a call */ } };
   let r;
   try { r = await fetch(path, { method, headers: h, body, cache: "no-store", signal }); }
-  catch (e) { throw new ApiError(0, `The studio is unreachable (${e?.message || e}).`); }
+  catch (e) { const m = `The studio is unreachable (${e?.message || e}).`; tell(0, m); throw new ApiError(0, m); }
+  const rid = r.headers.get("X-Request-Id");
   let data = null;
   try { data = await r.json(); } catch { data = null; }
-  if (r.status === 401) throw new AuthError(data?.error || "unlock the studio with its token");
-  if (!r.ok) throw new ApiError(r.status, data?.error || `The studio answered ${r.status}.`);
+  if (r.status === 401) { const m = data?.error || "unlock the studio with its token"; tell(401, m, rid); throw new AuthError(m); }
+  if (!r.ok) { const m = data?.error || `The studio answered ${r.status}.`; tell(r.status, m, rid); throw new ApiError(r.status, m); }
+  tell(r.status, undefined, rid);
   return data;
 }
 

@@ -43,6 +43,9 @@ POD_MIN_RAM_GB = "150"
 # The Studio bucket's S3 endpoint for the pod (the endpoint's STUDIO_R2_ENDPOINT).
 STUDIO_R2_ENDPOINT = "https://0cd06fd37ee4e07de370821cb3852a8a.r2.cloudflarestorage.com"
 STUDIO_R2_BUCKET = "fastvideo-studio"
+# The request log's floor (log.js): debug | info | warn | error. At info a read that succeeds (the
+# page's polls) is not logged; every change and every failure is.
+LOG_LEVEL = "info"
 
 # Secrets (never in this file): `npx wrangler@4 secret put <NAME>`
 #   RUNPOD_API_KEY       the RunPod API key (the queue endpoint and, for the pod, REST v2)

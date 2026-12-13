@@ -7,6 +7,9 @@
 //   node studio/tests/screenshot.cjs --family ltx       … and for LTX-2.5
 //   node studio/tests/screenshot.cjs --queue            the Queue panel: list, cancel one, clear the queue,
 //                                                    save docs/screenshot-queue.png
+//   node studio/tests/screenshot.cjs --layout           the shell at three sizes: dock, pins, tabs, folds, the
+//                                                    log and its phase records, in-place editing; saves
+//                                                    docs/screenshot-{wide,log}.png
 //   node studio/tests/screenshot.cjs --serve [--port N] keep the mock server up for manual use
 //
 // The mock walks a job through the progress stages over ~3 s and completes
@@ -35,6 +38,7 @@ const LIVE = args.includes("--live");
 const SEGMENTS = args.includes("--segments");
 const SERVE = args.includes("--serve");
 const QUEUE = args.includes("--queue");
+const LAYOUT = args.includes("--layout");
 const PORT = Number(opt("--port", 0));
 
 // ---- the mock media ----------------------------------------------------------------
@@ -350,9 +354,16 @@ async function h3Flow(browser, base) {
   await pp.goto(base + "/");
   await pp.waitForSelector("#eng-dot.ok", { timeout: 10000 });
   await pp.waitForFunction(() => document.querySelectorAll("#history .clip").length >= 1);
+  // One view at a time on a phone: the form first, the tabs at the bottom.
+  if ((await pp.$eval("#app", (a) => `${a.dataset.size}:${a.dataset.active}`)) !== "narrow:compose") throw new Error("the phone does not open on the form");
+  let overflow = 0;
+  for (const view of ["compose", "queue", "session", "log", "endpoint", "output"]) {
+    await pp.click(`#vtabs [data-view="${view}"]`);
+    await pp.waitForSelector(`#view-${view}[data-shown="yes"]`);
+    overflow = Math.max(overflow, await pp.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[...document.querySelectorAll(".main, .formscroll, .vtabs, .topbar")].map((e) => e.scrollWidth - e.clientWidth))));
+  }
   await pp.screenshot({ path: path.join(DOCS, "screenshot-phone.png") });
   if (process.env.STUDIO_FULLPAGE) await pp.screenshot({ path: path.join(process.env.STUDIO_FULLPAGE, "full-phone.png"), fullPage: true });
-  const overflow = await pp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   console.log(`  phone horizontal overflow: ${overflow}px`);
   await phone.close();
   if (overflow > 0) throw new Error(`the phone layout scrolls horizontally by ${overflow}px`);
@@ -406,19 +417,47 @@ async function storyFlow(browser, base) {
   if (!/Developed by claude-opus-5-5: 2 in the cast, 1 location, 1 prop/.test(dev.hint)) throw new Error(`hint: ${dev.hint}`);
   if (mockBibleCalls.length !== 1 || mockBibleCalls[0].genre !== "noir") throw new Error(`bible request: ${JSON.stringify(mockBibleCalls)}`);
   console.log(`  developed: "${dev.title}", ${dev.cast} cast, ${dev.loc} location, ${dev.props} prop; ${dev.hint.slice(0, 70)}`);
-  // A card edited by hand: Tom's descriptor changes; one removed; one added from text.
-  await page.fill('#story-cards-character .ecard:nth-child(2) [data-field="descriptor"]', "a gaunt young man, shaved head, a torn yellow raincoat");
-  await page.click('#story-cards-prop .ecard button');
+  // A card is edited in place: Edit opens its fields where it stands, Cancel puts back what it said,
+  // Save changes it. Tom's descriptor changes; one card is removed; one is added from text.
+  const tom = "#story-cards-character .ecard:nth-child(2)";
+  if (await page.$(`${tom} [data-field]`)) throw new Error("a card shows its fields before Edit");
+  await page.click(`${tom} .ip-edit`);
+  await page.fill(`${tom} [data-field="descriptor"]`, "a gaunt young man in a red scarf");
+  await page.click(`${tom} .ip-cancel`);
+  if (!/grey blanket/.test(await page.$eval(`${tom} .desc`, (e) => e.textContent))) throw new Error("Cancel did not put the card back");
+  await page.click(`${tom} .ip-edit`);
+  await page.fill(`${tom} [data-field="descriptor"]`, "");
+  await page.click(`${tom} .ip-save`);
+  if (!/descriptor is required/.test(await page.$eval(`${tom} .ip-err`, (e) => e.textContent))) throw new Error("a card saved without a descriptor");
+  await page.fill(`${tom} [data-field="descriptor"]`, "a gaunt young man, shaved head, a torn yellow raincoat");
+  await page.press(`${tom} [data-field="descriptor"]`, "Control+Enter");
+  if (!/yellow raincoat/.test(await page.$eval(`${tom} .desc`, (e) => e.textContent)) || (await page.$(`${tom} [data-field]`))) throw new Error("Ctrl+Enter did not save the card");
+  console.log("  a card in place: Cancel restores, an empty descriptor is refused, Ctrl+Enter saves");
+  await page.click('#story-cards-prop .ecard .foot button:has-text("Remove")');
   await page.click("#story-bible details summary");
   await page.fill("#story-cast", "gull | character | the gull | a one-legged herring gull");
   await page.click("#story-cast-import");
   await page.waitForFunction(() => document.querySelectorAll("#story-bible .ecard").length === 4, null, { timeout: 5000 });
+  // A new card opens for editing and joins the bible when it is saved; a story does not start over an open card.
   await page.click('#story-bible [data-add="prop"]');
   await page.fill('#story-cards-prop .ecard [data-field="name"]', "The Knife");
   await page.fill('#story-cards-prop .ecard [data-field="descriptor"]', "a short fish knife with a cracked bone handle");
   await page.$eval('#story-cards-prop .ecard [data-field="name"]', (i) => i.blur());
   const knifeId = await page.$eval('#story-cards-prop .ecard [data-field="id"]', (i) => i.value);
   if (knifeId !== "the-knife") throw new Error(`id from the name: ${knifeId}`);
+  await page.click("#story-start");
+  if (!/open for editing/.test(await page.$eval("#story-err", (e) => e.textContent)) || stories.size) throw new Error("a story started over a card still open for editing");
+  await page.click("#story-cards-prop .ecard.editing .ip-save");
+  await page.waitForFunction(() => !document.querySelector("#story-bible .ecard.editing"));
+  // The logline is edited in place too: Escape cancels, Enter saves.
+  await page.click("#story-logline .ip-edit");
+  await page.fill("#story-logline .ip-input", "thrown away");
+  await page.press("#story-logline .ip-input", "Escape");
+  if (!/One night/.test(await page.$eval("#story-logline .ip-text", (e) => e.textContent))) throw new Error("Escape did not cancel the logline edit");
+  await page.click("#story-logline .ip-edit");
+  await page.fill("#story-logline .ip-input", "One night, one boat, one brother.");
+  await page.press("#story-logline .ip-input", "Enter");
+  if ((await page.$eval("#story-logline .ip-text", (e) => e.textContent)) !== "One night, one boat, one brother.") throw new Error("Enter did not save the logline");
   // The cards survive a reload (localStorage), then the story starts with them as the engine's entities.
   await page.reload();
   await page.waitForSelector("#story:not([hidden])");
@@ -609,13 +648,14 @@ async function queueFlow(browser, base) {
   page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
   page.on("dialog", (d) => d.accept());
   await unlock(page, base);
+  await page.click('#vtabs [data-view="queue"]');
   await page.waitForFunction(() => document.querySelectorAll("#queue .item").length === 4, null, { timeout: 8000 });
+  if ((await page.$eval('#vtabs [data-view="queue"] .badge', (b) => b.textContent)) !== "4") throw new Error("the Queue tab does not count its jobs");
   const rows = () => page.$$eval("#queue .item", (xs) => xs.map((x) => `${x.dataset.job}:${x.querySelector(".st").textContent}`));
   console.log(`  queue: ${(await rows()).join(" · ")}`);
   console.log(`  sub: ${await page.$eval("#queue-sub", (e) => e.textContent)}`);
-  await page.$eval("#queue", (e) => e.closest(".panel").scrollIntoView());
   fs.mkdirSync(DOCS, { recursive: true });
-  await page.locator("#queue").locator("xpath=..").screenshot({ path: path.join(DOCS, "screenshot-queue.png") });
+  await page.locator("#view-queue").screenshot({ path: path.join(DOCS, "screenshot-queue.png") });
   // Cancel one queued job from its row.
   await page.click('#queue [data-cancel="pod_3f9a-3"]');
   await page.waitForFunction(() => !document.querySelector('#queue [data-job="pod_3f9a-3"]'), null, { timeout: 8000 });
@@ -636,6 +676,163 @@ async function queueFlow(browser, base) {
   console.log(`  screenshot: ${path.relative(ROOT, path.join(DOCS, "screenshot-queue.png"))}`);
 }
 
+// The shell: what each screen size shows, pins and tabs, folds, the log and the phases, a value edited in place.
+async function layoutFlow(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 950 }, deviceScaleFactor: 1, colorScheme: "light" });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  const shell = () => page.evaluate(() => ({
+    size: document.getElementById("app").dataset.size, active: document.getElementById("app").dataset.active, sidebar: document.getElementById("app").dataset.sidebar,
+    tabs: [...document.querySelectorAll("#vtabs [data-view]")].map((b) => b.dataset.view),
+    docked: [...document.querySelectorAll("#dock > .view")].map((v) => v.dataset.view),
+    shown: [...document.querySelectorAll(".view[data-shown='yes']")].map((v) => v.dataset.view).sort(),
+  }));
+  const expect = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`); };
+  const overflow = () => page.evaluate(() => Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[...document.querySelectorAll(".main, .formscroll, .dock, .dock .vbody, .vtabs, .topbar, .statusbar")].filter((e) => e.offsetParent).map((e) => e.scrollWidth - e.clientWidth)));
+  await unlock(page, base);
+
+  // Wide: the form is a sidebar, Queue and Session are pinned in the dock, the rest are tabs.
+  let s = await shell();
+  expect("wide tabs", s.tabs, ["output", "log", "endpoint"]);
+  expect("wide dock", s.docked, ["queue", "session"]);
+  expect("wide shown", s.shown, ["compose", "output", "queue", "session"]);
+  console.log(`  wide (1600): sidebar + tabs ${s.tabs.join(", ")} + dock ${s.docked.join(", ")}`);
+
+  // A job: the header's chip follows its phase, and every phase is a record in the log.
+  await page.click('#families [data-family="h3"]');
+  await page.click('#models [data-model="fasth3-v2"]');
+  await page.fill("#seed", "7");
+  await page.click("#go");
+  await page.waitForFunction(() => /^Clip · /.test(document.getElementById("activity-text").textContent) && document.getElementById("activity").classList.contains("on"), null, { timeout: 8000 });
+  const chip = await page.$eval("#activity-text", (e) => e.textContent);
+  await page.waitForFunction(() => document.querySelectorAll(".stage.done").length >= 8, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.getElementById("activity-text").textContent === "Idle");
+  await page.waitForFunction(() => /Done/.test(document.getElementById("fs-stages").textContent));
+  console.log(`  the chip while it ran: "${chip}"; after: "Idle"; the Phases fold reads "${await page.$eval("#fs-stages", (e) => e.textContent)}"`);
+  await page.click('#vtabs [data-view="log"]');
+  await page.waitForSelector("#log .logrow");
+  const rows = () => page.$$eval("#log .logrow", (xs) => xs.map((x) => ({ lv: x.querySelector(".lv").textContent, src: x.querySelector(".src").textContent, ev: x.querySelector(".ev").textContent, m: x.querySelector(".m").textContent })));
+  let log = await rows();
+  const evs = log.map((r) => r.ev);
+  for (const want of ["studio.unlocked", "job.submitted", "request.ok", "phase.changed"]) if (!evs.includes(want)) throw new Error(`the log has no ${want}: ${evs.join(", ")}`);
+  const phases = log.filter((r) => r.ev === "phase.changed" && r.src === "job").map((r) => r.m).reverse();
+  if (phases.length < 2 || !/^Clip mock-\S+: Queue · waiting for a worker$/.test(phases[0]) || !/→ Done after [\d.]+ s · 2\.70 s total$/.test(phases.at(-1))) throw new Error(`phase records: ${phases.join(" | ")}`);
+  console.log(`  log: ${log.length} records; the job's phases: ${phases.map((m) => m.replace(/^Clip \S+: /, "")).join("  |  ")}`);
+  // A record opens to its fields; the stored log is JSON lines with the job's id on each of its records.
+  await page.click("#log details.logrow:has(.ev:text-is('job.submitted')) summary");
+  const fields = JSON.parse(await page.$eval("#log details.logrow[open] pre", (e) => e.textContent));
+  if (fields.model !== "fasth3-v2" || fields.backend !== "serverless" || fields.seed !== 7 || !/^mock-/.test(fields.job)) throw new Error(`job.submitted fields: ${JSON.stringify(fields)}`);
+  const stored = await page.evaluate(() => { window.dispatchEvent(new Event("pagehide")); return JSON.parse(localStorage.getItem("studio.log")); });
+  const done = stored.find((e) => e.event === "phase.changed" && e.to === "completed");
+  if (!done || done.job !== fields.job || done.timings?.total_s !== 2.7 || typeof done.ms !== "number" || JSON.stringify(stored).includes(TOKEN)) throw new Error(`the stored log: ${JSON.stringify(done)}`);
+  console.log(`  a record's fields: ${Object.keys(fields).join(", ")}; the completed record carries timings and ${done.elapsed_ms} ms elapsed`);
+  // Filters: words, a level floor.
+  await page.fill("#log-text", "job.submitted");
+  await page.waitForFunction(() => document.querySelectorAll("#log .logrow").length === 1);
+  await page.fill("#log-text", "");
+  await page.selectOption("#log-level", "warn");
+  await page.waitForFunction(() => /Nothing matches/.test(document.getElementById("log").textContent));
+  await page.selectOption("#log-level", "info");
+  await page.waitForSelector("#log .logrow");
+  // A failure is a record too, and it marks the tab when the log is not in view.
+  await page.click('#vtabs [data-view="output"]');
+  await page.evaluate(async () => { const api = await import("/js/api.js"); await api.getJob("nope").catch(() => {}); });
+  await page.waitForFunction(() => document.querySelector('#vtabs [data-view="log"] .badge')?.textContent === "1", null, { timeout: 5000 });
+  if (!/GET \/api\/jobs\/nope → 404/.test(await page.$eval("#sb-log", (e) => e.textContent)) || (await page.$eval("#sb-log", (e) => e.className)) !== "warn") throw new Error("the status bar does not show the failed request");
+  await page.click("#sb-log");
+  await page.waitForFunction(() => document.getElementById("app").dataset.active === "log" && document.querySelector('#vtabs [data-view="log"] .badge').hidden);
+  await page.screenshot({ path: path.join(DOCS, "screenshot-log.png") });
+
+  // Pin the log beside the tabs; collapse a docked panel; unpin one back to a tab.
+  await page.click('#view-log [data-pin="log"]');
+  s = await shell();
+  expect("docked after a pin", s.docked, ["queue", "session", "log"]);
+  expect("tabs after a pin", s.tabs, ["output", "endpoint"]);
+  await page.click('#view-queue [data-collapse="queue"]');
+  if (await page.isVisible("#queue") || (await page.$eval("#view-queue", (v) => v.dataset.collapsed)) !== "yes") throw new Error("the docked Queue did not collapse");
+  await page.click('#view-session [data-pin="session"]');
+  s = await shell();
+  expect("docked after an unpin", s.docked, ["queue", "log"]);
+  expect("active after an unpin", s.active, "session");
+  await page.click('#vtabs [data-view="output"]');
+  // Folds close to a one-line summary of what they hold; the sidebar folds away.
+  await page.click('details[data-fold="model"] > summary');
+  if (await page.isVisible("#models") || (await page.$eval("#fs-model", (e) => e.textContent)) !== "FastH3 V2 · 8 steps") throw new Error("the Model fold did not close to its summary");
+  const before = await page.$eval("#main", (m) => m.clientWidth);
+  await page.click("#side-toggle");
+  if (await page.isVisible("#form") || (await page.$eval("#main", (m) => m.clientWidth)) <= before) throw new Error("the sidebar did not fold away");
+  // All of it survives a reload.
+  await page.reload();
+  await page.waitForSelector("#eng-dot.ok");
+  s = await shell();
+  expect("docked after a reload", s.docked, ["queue", "log"]);
+  expect("sidebar after a reload", s.sidebar, "closed");
+  if ((await page.$eval("#view-queue", (v) => v.dataset.collapsed)) !== "yes" || (await page.$eval('details[data-fold="model"]', (d) => d.open))) throw new Error("the collapsed panel or the closed fold did not survive a reload");
+  if (!(await page.$$eval("#log .logrow .ev", (xs) => xs.map((x) => x.textContent))).includes("job.submitted")) throw new Error("the log did not survive a reload");
+  await page.click("#side-toggle");
+  await page.click('#view-queue [data-collapse="queue"]');
+  await page.click('details[data-fold="model"] > summary');
+  console.log("  pin, collapse, unpin, folds, the sidebar and the log: all kept across a reload");
+
+  // In place: the clip's name. Escape cancels, Enter saves; the session shows it and a reload keeps it.
+  await page.waitForFunction(() => !document.getElementById("clip-title").hidden);
+  await page.click("#clip-title .ip-edit");
+  await page.fill("#clip-title .ip-input", "thrown away");
+  await page.press("#clip-title .ip-input", "Escape");
+  if ((await page.$eval("#clip-title .ip-text", (e) => e.textContent)) !== "Untitled clip") throw new Error("Escape did not cancel the name");
+  await page.click("#clip-title .ip-edit");
+  await page.fill("#clip-title .ip-input", "Rain street, take 1");
+  await page.click("#clip-title .ip-save");
+  await page.reload();
+  await page.waitForSelector("#eng-dot.ok");
+  await page.waitForFunction(() => document.querySelector("#clip-title .ip-text")?.textContent === "Rain street, take 1" && document.querySelector("#history .clip .text")?.textContent === "Rain street, take 1");
+  if (!/rain-street-take-1\.mp4$/.test(await page.$eval("#links a[download]", (a) => a.getAttribute("download")))) throw new Error("the download does not take the clip's name");
+  console.log("  in place: the clip named, kept by the session, used for the download");
+  if (await overflow() > 0) throw new Error(`the wide layout overflows by ${await overflow()}px`);
+  await page.evaluate(() => localStorage.setItem("studio.layout", JSON.stringify({ pinned: ["queue", "log"] })));
+  await page.reload();
+  await page.waitForSelector("#eng-dot.ok");
+  await page.waitForFunction(() => document.getElementById("video").readyState >= 2, null, { timeout: 15000 });
+  fs.mkdirSync(DOCS, { recursive: true });
+  await page.screenshot({ path: path.join(DOCS, "screenshot-wide.png") });
+
+  // Medium: no dock, the pinned views are tabs again. Narrow: one view at a time, the form among them.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.waitForFunction(() => document.getElementById("app").dataset.size === "medium");
+  s = await shell();
+  expect("medium tabs", s.tabs, ["output", "queue", "session", "log", "endpoint"]);
+  expect("medium dock", s.docked, []);
+  expect("medium shown", s.shown, ["compose", "output"]);
+  if (await page.isVisible("#dock") || await overflow() > 0) throw new Error(`medium: the dock shows or the layout overflows (${await overflow()}px)`);
+  for (const v of ["queue", "session", "log", "endpoint", "output"]) { await page.click(`#vtabs [data-view="${v}"]`); if (await overflow() > 0) throw new Error(`medium ${v}: overflows by ${await overflow()}px`); }
+  console.log(`  medium (1000): sidebar + tabs ${s.tabs.join(", ")}, no dock`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(() => document.getElementById("app").dataset.size === "narrow");
+  s = await shell();
+  expect("narrow tabs", s.tabs, ["compose", "output", "queue", "session", "log", "endpoint"]);
+  expect("narrow shown", s.shown, [s.active]);
+  for (const v of s.tabs) {
+    await page.click(`#vtabs [data-view="${v}"]`);
+    expect(`narrow ${v} shown`, (await shell()).shown, [v]);
+    if (await overflow() > 0) throw new Error(`narrow ${v}: overflows by ${await overflow()}px`);
+  }
+  // Generating from the form brings the output forward.
+  await page.click('#vtabs [data-view="compose"]');
+  await page.click("#go");
+  await page.waitForFunction(() => document.getElementById("app").dataset.active === "output", null, { timeout: 8000 });
+  await page.waitForSelector(".stage.active, .stage.done");
+  console.log("  narrow (390): one view at a time; Generate brings the output forward; no horizontal overflow at any size");
+  // Back on a wide screen the dock returns as it was.
+  await page.setViewportSize({ width: 1600, height: 950 });
+  await page.waitForFunction(() => document.getElementById("app").dataset.size === "wide");
+  expect("wide again", (await shell()).docked, ["queue", "log"]);
+  await ctx.close();
+  if (errors.filter((e) => !/404/.test(e)).length) throw new Error(`page errors: ${errors.join(" | ")}`);
+  console.log(`  layout flow OK; screenshots: docs/screenshot-wide.png, docs/screenshot-log.png`);
+}
+
 async function main() {
   const media = makeMedia();
   const server = await startServer(media);
@@ -645,7 +842,8 @@ async function main() {
   const { chromium } = require("playwright");
   const browser = await chromium.launch();
   try {
-    if (QUEUE) await queueFlow(browser, base);
+    if (LAYOUT) await layoutFlow(browser, base);
+    else if (QUEUE) await queueFlow(browser, base);
     else if (SEGMENTS) await segmentsFlow(browser, base);
     else if (LIVE) await liveFlow(browser, base);
     else if (STORY) await storyFlow(browser, base);

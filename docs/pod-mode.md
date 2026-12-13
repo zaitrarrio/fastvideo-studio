@@ -258,6 +258,22 @@ a GPU yet (the pod and the engines here are stand-ins in the tests):
   model, and it takes the pod's 409 quietly (a debug line in the log). A start that needs the model
   joins the same warm-up.
 
+### ltx-rs stays loaded (2026-12-13)
+
+`ltx generate` loaded the DiT, the text encoder, the VAEs and the vocoder for every job. ltx-rs
+has `ltx serve` since ltx-rs#13 (the models loaded once, `POST /api/generate` per clip), and the
+worker uses it when the image's `ltx` has the subcommand (`ltx serve --help` at start;
+`STUDIO_LTX_SERVE=0 | 1` decides instead): `engines/longlive.rs::run_ltx_resident` keeps one
+`ltx serve` sidecar per recipe (`flags::ltx_serve_key`: model dir, `--weights`, `--attn8`, audio;
+port `STUDIO_LTX_PORT`, 7863) whose `--out-dir` is the jobs directory, and a job is one request
+for `<job>/out`. Another prompt, seed, canvas or length is the same process; another recipe
+restarts it. The warm-up starts it (`weights_only: false`). With an older `ltx` nothing changes:
+one `ltx generate` per job. A clip the engine fails is the job's error with the engine's reason
+and log tail; the process stays up. Checked against a stand-in `ltx`
+(`ltx_stays_loaded_between_jobs_when_its_binary_has_serve`); the real `ltx serve` is checked on
+ltx-rs's synthetic CPU stack; neither on a GPU. longlive-rs has no `serve`: one `longlive long`
+per job still.
+
 ### Models without `stage` entries are staged too (2026-12-13)
 
 Only the h3-engine models had catalog `stage` entries; the others (fastvideo-rs's Wan / LTX / H3

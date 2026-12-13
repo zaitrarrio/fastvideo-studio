@@ -569,6 +569,134 @@ fn fake_h3_volume(dir: &std::path::Path, env: &mut HashMap<String, String>) {
     fake_h3(&dir.join("bin"));
 }
 
+/// A stand-in `ltx`: with `serve` (ltx-rs#13) it answers `/api/info` and writes a 2-frame clip
+/// for each `POST /api/generate`, logging its starts and requests beside itself; `old` is an
+/// `ltx` from before `serve` (the subcommand is refused).
+fn fake_ltx(dir: &std::path::Path, env: &mut HashMap<String, String>, old: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+args = sys.argv[1:]
+here = os.path.dirname(os.path.abspath(__file__))
+OLD = __OLD__
+if args[:1] == ["serve"] and OLD:
+    sys.stderr.write("error: unrecognized subcommand 'serve'\n"); sys.exit(2)
+if args[:2] == ["serve", "--help"]:
+    print("ltx serve"); sys.exit(0)
+if args[:1] != ["serve"]:
+    print("ltx 0.0.0-fake"); sys.exit(0)
+host, port = args[args.index("--addr") + 1].rsplit(":", 1)
+out_dir = args[args.index("--out-dir") + 1]
+with open(os.path.join(here, "ltx.starts"), "a") as f:
+    f.write(" ".join(args) + "\n")
+t0 = time.time()
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        self.send(200, {"engine": "ltx", "ready": time.time() - t0 > 0.3, "error": None})
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open(os.path.join(here, "ltx.requests"), "a") as f:
+            f.write(json.dumps(req) + "\n")
+        if req["prompt"] == "fail":
+            return self.send(500, {"error": "CUDA out of memory (stand-in)"})
+        w, h = req["width"], req["height"]
+        stem = os.path.join(out_dir, req["out"])
+        os.makedirs(os.path.dirname(stem), exist_ok=True)
+        with open(stem + ".y4m", "wb") as f:
+            f.write(("YUV4MPEG2 W%d H%d F%d:1 Ip A1:1 C420jpeg\n" % (w, h, req["fps"])).encode())
+            for _ in range(2):
+                f.write(b"FRAME\n" + bytes([128]) * (w * h * 3 // 2))
+        self.send(200, {"out": stem, "frames": 2, "seconds": {"prompt": 0.1, "denoise": 0.2, "decode": 0.05, "audio": 0.01, "total": 0.4}})
+HTTPServer((host, int(port)), H).serve_forever()
+"#
+    .replace("__OLD__", if old { "True" } else { "False" });
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let path = dir.join("bin/ltx");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let w = dir.join("vol/weights/ltx25/transformer");
+    std::fs::create_dir_all(&w).unwrap();
+    std::fs::write(w.join("x.safetensors"), b"weights").unwrap();
+    for (k, v) in [("STUDIO_VOLUME_WEIGHTS", "vol/weights"), ("STUDIO_STAGE_DIR", "stage"), ("STUDIO_LINK_ROOT", "w"), ("STUDIO_BIN_DIR", "bin")] {
+        env.insert(k.into(), dir.join(v).to_string_lossy().into_owned());
+    }
+    env.insert("STUDIO_LTX_PORT".into(), free_port().to_string());
+}
+
+#[test]
+fn ltx_stays_loaded_between_jobs_when_its_binary_has_serve() {
+    // `ltx generate` loaded the model for every job (410-447 s per job on a pod, 2026-12-12).
+    // With an `ltx` that has `serve`, the warm-up starts it and every job of the recipe is a
+    // request to the same process.
+    let dir = fvstudio::tempdir("serve-ltx-resident");
+    let mut env = env_map(&dir);
+    fake_ltx(&dir, &mut env, false);
+    let pod = Pod::start(env);
+    let lines = |f: &str| std::fs::read_to_string(dir.join("bin").join(f)).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!((code, w["state"].as_str()), (202, Some("loading")), "{w}");
+    let done = wait_warm(&pod, "ltx25-rs");
+    assert_eq!((done["state"].as_str(), done["weights_only"].as_bool()), (Some("ready"), Some(false)), "{done}");
+    let starts = lines("ltx.starts");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    let jobs_dir = dir.join("jobs");
+    assert!(starts[0].contains("--model-dir /workspace/w/ltx25") && starts[0].contains(&format!("--out-dir {}", jobs_dir.display())), "{}", starts[0]);
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["sidecars"]["ltx"]["alive"], true, "{h}");
+
+    // Two jobs: two requests, no second load. (The clip is then muxed by ffmpeg, which this
+    // machine may not have: what is checked is what reached the engine.)
+    let submit = |prompt: &str, seed: u64| {
+        let (code, s) = pod.call("POST", "/jobs", Some(json!({"engine": "ltx", "model": "ltx25-rs", "prompt": prompt, "seed": seed, "frames": 49})), true);
+        assert_eq!(code, 202, "{s}");
+        pod.wait(s["id"].as_str().unwrap())
+    };
+    let a = submit("a fox in the snow", 5);
+    let b = submit("an owl at night", 6);
+    let reqs: Vec<Value> = lines("ltx.requests").iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 2, "{a} {b}");
+    assert_eq!((reqs[0]["prompt"].as_str(), reqs[0]["seed"].as_u64(), reqs[0]["frames"].as_u64()), (Some("a fox in the snow"), Some(5), Some(49)));
+    assert_eq!((reqs[0]["width"].as_u64(), reqs[0]["height"].as_u64(), reqs[0]["fps"].as_u64()), (Some(832), Some(480), Some(24)));
+    assert_eq!(reqs[1]["prompt"], "an owl at night");
+    assert_ne!(reqs[0]["out"], reqs[1]["out"]);
+    assert!(reqs[0]["out"].as_str().unwrap().ends_with("/out"));
+    assert_eq!(lines("ltx.starts").len(), 1, "the model was loaded once");
+    if fvstudio::mux::ffmpeg_path().is_some() {
+        assert_eq!(a["status"], "COMPLETED", "{a}");
+        assert_eq!(a["output"]["timings"]["denoise_s"].as_f64(), Some(0.2), "{a}");
+    }
+
+    // A clip the engine fails is the job's error, with the engine's reason; the process stays.
+    let f = submit("fail", 1);
+    assert_eq!(f["status"], "FAILED", "{f}");
+    assert!(f.to_string().contains("CUDA out of memory (stand-in)"), "{f}");
+    assert_eq!(lines("ltx.starts").len(), 1);
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["sidecars"]["ltx"]["alive"], true, "{h}");
+}
+
+#[test]
+fn an_ltx_without_serve_is_still_one_generate_per_job() {
+    let dir = fvstudio::tempdir("serve-ltx-cli");
+    let mut env = env_map(&dir);
+    fake_ltx(&dir, &mut env, true);
+    let pod = Pod::start(env);
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!(code, 202, "{w}");
+    let done = wait_warm(&pod, "ltx25-rs");
+    assert_eq!((done["state"].as_str(), done["weights_only"].as_bool()), (Some("ready"), Some(true)), "{done}");
+    assert!(!dir.join("bin/ltx.starts").exists());
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert!(h["sidecars"]["ltx"].is_null(), "{h}");
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }

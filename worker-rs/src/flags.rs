@@ -189,6 +189,9 @@ pub struct EngineSettings {
     pub fastwan_bin: String,
     pub longlive_bin: String,
     pub ltx_bin: String,
+    /// `ltx serve` exists in this image's `ltx` (ltx-rs#13): the model stays loaded between
+    /// jobs. Without it every job is one `ltx generate`.
+    pub ltx_serve: bool,
     pub backend: String,
     pub synthetic: bool,
     /// realesr-animevideov3.safetensors
@@ -205,6 +208,7 @@ impl Default for EngineSettings {
             fastwan_bin: "fastwan".into(),
             longlive_bin: "longlive".into(),
             ltx_bin: "ltx".into(),
+            ltx_serve: false,
             backend: "cuda".into(),
             synthetic: false,
             esrgan: None,
@@ -1053,6 +1057,54 @@ pub fn ltx_generate_argv(
     Ok(argv)
 }
 
+/// `ltx serve`: `generate`'s flags that decide what is loaded; the clip's own (prompt, seed,
+/// canvas, length, fps) go in each request (`ltx_request`). `--prompt` is only the default of
+/// a request without one, which the worker never sends.
+pub fn ltx_serve_argv(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    port: u16,
+    out_dir: &Path,
+) -> JobResult<Vec<String>> {
+    let r = &job.model.recipe;
+    let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "serve".into(), "--backend".into(), s.backend.clone()];
+    if s.synthetic {
+        argv.push("--synthetic".into());
+    } else {
+        let Some(md) = recipe_str(r, "model_dir") else {
+            return Err(JobError::validate(format!("{}: recipe has no model_dir for ltx serve", job.model.id)));
+        };
+        argv.extend(["--model-dir".into(), md.into()]);
+        argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
+    }
+    if !job.model.audio {
+        argv.push("--no-audio".into());
+    }
+    argv.extend([
+        "--prompt".into(),
+        String::new(),
+        "--addr".into(),
+        format!("127.0.0.1:{port}"),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+    ]);
+    Ok(argv)
+}
+
+/// What an `ltx serve` process is loaded for: a job with another key restarts it.
+pub fn ltx_serve_key(job: &Job, s: &EngineSettings, knobs: &IndexMap<String, Knob>) -> JobResult<String> {
+    Ok(ltx_serve_argv(job, s, knobs, 0, Path::new(""))?.join(" "))
+}
+
+/// `POST /api/generate` of `ltx serve`; `out` is relative to its `--out-dir`.
+pub fn ltx_request(job: &Job, seed: i64, out: &str) -> Value {
+    serde_json::json!({
+        "out": out, "prompt": job.prompt, "seed": seed,
+        "width": job.width, "height": job.height, "frames": job.frames, "fps": job.fps_for(),
+    })
+}
+
 // ---- fastvideo -------------------------------------------------------------------
 
 /// `media_urls`: `first_image` / `last_image` / `audio` / `video` and
@@ -1698,6 +1750,34 @@ mod tests {
         let syn = EngineSettings { synthetic: true, backend: "cpu".into(), ..s };
         let argv = ltx_generate_argv(&j, &syn, &c.knobs, Path::new("out"), 5).unwrap();
         assert!(argv.contains(&"--synthetic".to_string()) && !argv.contains(&"--model-dir".to_string()));
+    }
+
+    #[test]
+    fn ltx_serve_is_keyed_by_what_it_loads_not_by_the_clip() {
+        let c = catalog();
+        let s = EngineSettings { ltx_bin: "/b/ltx".into(), ..Default::default() };
+        let job = |extra: Value| {
+            let mut j = json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "a fox"});
+            for (k, v) in extra.as_object().unwrap() {
+                j[k] = v.clone();
+            }
+            c.validate(&j).unwrap()
+        };
+        let a = job(json!({"options": {"weights": "mxfp8", "attn8": "pv8"}}));
+        let argv = ltx_serve_argv(&a, &s, &c.knobs, 7863, Path::new("/jobs")).unwrap();
+        assert_eq!(&argv[..6], ["/b/ltx", "serve", "--backend", "cuda", "--model-dir", "/workspace/w/ltx25"]);
+        let line = argv.join(" ");
+        assert!(line.contains("--weights mxfp8 --attn8 pv8") && line.ends_with("--addr 127.0.0.1:7863 --out-dir /jobs"), "{line}");
+        for per_clip in ["--seed", "--frames", "--width", "--height", "--fps", "a fox"] {
+            assert!(!argv.iter().any(|x| x == per_clip), "{per_clip} in {line}");
+        }
+        // Another prompt, seed, canvas or length is the same process; another recipe is not.
+        let key = ltx_serve_key(&a, &s, &c.knobs).unwrap();
+        let b = job(json!({"prompt": "an owl", "seed": 9, "frames": 49, "width": 480, "height": 832, "options": {"weights": "mxfp8", "attn8": "pv8"}}));
+        assert_eq!(ltx_serve_key(&b, &s, &c.knobs).unwrap(), key);
+        assert_ne!(ltx_serve_key(&job(json!({})), &s, &c.knobs).unwrap(), key);
+        let r = ltx_request(&b, 9, "j1/out");
+        assert_eq!(r, json!({"out": "j1/out", "prompt": "an owl", "seed": 9, "width": 480, "height": 832, "frames": 49, "fps": 24}));
     }
 
     #[test]

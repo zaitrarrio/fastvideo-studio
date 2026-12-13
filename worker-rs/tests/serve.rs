@@ -409,6 +409,34 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
         "{js}"
     );
 
+    // The queue behind it: listed in order with their places, then cleared with DELETE /jobs
+    // (the held job too, which the thread has taken but not started); `jid` is resubmitted.
+    let mut behind = Vec::new();
+    for p in ["a heron", "a crane"] {
+        let (_, s) = pod.call("POST", "/jobs", Some(json!({"op": "info", "prompt": p})), true);
+        behind.push(s["id"].as_str().unwrap().to_string());
+    }
+    let (_, list) = pod.call("GET", "/jobs", None, true);
+    let listed = list["jobs"].as_array().unwrap();
+    assert_eq!(listed[0]["id"], behind[1].as_str(), "{list}");
+    assert_eq!(listed[0]["prompt"], "a crane");
+    assert_eq!(listed[0]["position"], 2, "{list}");
+    assert_eq!(listed[1]["position"], 1, "{list}");
+    assert_eq!(listed[0]["status"], "IN_QUEUE");
+    let (code, cleared) = pod.call("DELETE", "/jobs", None, true);
+    assert_eq!(code, 200, "{cleared}");
+    let ids: Vec<&str> = cleared["cancelled"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(ids, vec![jid.as_str(), behind[0].as_str(), behind[1].as_str()], "{cleared}");
+    assert_eq!(cleared["stopped"], json!([]));
+    for j in ids {
+        let (_, s) = pod.call("GET", &format!("/jobs/{j}"), None, true);
+        assert_eq!(s["status"], "CANCELLED", "{s}");
+    }
+    let (_, h) = pod.call("GET", "/health", None, true);
+    assert_eq!(h["queued"], 0, "{h}");
+    let (_, sub) = pod.call("POST", "/jobs", Some(json!({"op": "info"})), true);
+    let jid = sub["id"].as_str().unwrap().to_string();
+
     // Steer, read, stop.
     let (code, c) = pod.call(
         "POST",

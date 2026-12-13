@@ -81,7 +81,9 @@ browser ── Studio page (static) ── Studio Worker (Cloudflare, holds the 
 - **Studio Worker** (`studio/`): a Cloudflare Worker with static assets. It
   holds `RUNPOD_API_KEY` / `RUNPOD_ENDPOINT_ID`, exposes
   `/api/catalog`, `POST /api/jobs`, `GET /api/jobs/:id`,
-  `POST /api/jobs/:id/cancel`, `POST /api/uploads` (R2 binding), and
+  `POST /api/jobs/:id/cancel`, the queue (`GET /api/jobs`: RunPod lists no
+  jobs, so the Worker indexes the ones it submits in R2; `DELETE /api/jobs`:
+  RunPod `/purge-queue` and the pod's `DELETE /jobs`), `POST /api/uploads` (R2 binding), and
   `GET /api/health` (the endpoint's `/health`). Access is gated by a shared
   secret (`STUDIO_TOKEN`, entered once, kept in localStorage): the endpoint
   costs money per job.

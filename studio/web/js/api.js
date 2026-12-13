@@ -38,6 +38,9 @@ export const getCatalog = () => call("/api/catalog");
 export const getHealth = () => call("/api/health");
 export const submitJob = (input) => call("/api/jobs", { method: "POST", body: input });
 export const getJob = (id) => call(`/api/jobs/${encodeURIComponent(id)}`);
+// The queue: every job the studio started; clearing it cancels the queued ones (running: the running too).
+export const listJobs = () => call("/api/jobs", { signal: AbortSignal.timeout(40_000) });
+export const clearQueue = ({ running = false, backend = "all" } = {}) => call(`/api/jobs?backend=${encodeURIComponent(backend)}${running ? "&running=1" : ""}`, { method: "DELETE", signal: AbortSignal.timeout(90_000) });
 export const cancelJob = (id) => call(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
 export const getInfo = () => call("/api/info", { method: "POST", signal: AbortSignal.timeout(70_000) });
 export const getPod = () => call("/api/pod", { signal: AbortSignal.timeout(30_000) });

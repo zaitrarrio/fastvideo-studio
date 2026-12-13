@@ -226,6 +226,18 @@
         <p class="msg bad" id="story-err" hidden></p>
       </section>
 
+      <section class="panel" aria-labelledby="queue-h">
+        <div class="qhead"><h2 id="queue-h">Queue</h2><span class="hint" id="queue-sub"></span></div>
+        <div class="queue" id="queue"><p class="hint">Unlock the studio to see its jobs.</p></div>
+        <div class="controls qctl">
+          <label class="check"><input type="checkbox" id="queue-all"> Show finished</label>
+          <button type="button" class="ghost small" id="queue-refresh">Refresh</button>
+          <button type="button" class="ghost small" id="queue-clear" title="Cancel every queued job (serverless and pod); running jobs go on">Clear queue</button>
+          <button type="button" class="ghost small" id="queue-stop" title="Cancel every queued and running job">Cancel all</button>
+        </div>
+        <p class="msg note" id="queue-msg" hidden></p>
+      </section>
+
       <section class="panel" aria-labelledby="hist-h">
         <h2 id="hist-h">This session</h2>
         <div class="history" id="history"></div>

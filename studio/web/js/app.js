@@ -12,6 +12,7 @@ import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
 import { warmText, warmLabel, podDownloadText } from "./warm.js";
+import { renderQueue, queueSummary, clearSummary, clearedIds, isActive as jobActive } from "./queue.js";
 
 const $ = (id) => document.getElementById(id);
 const FORM_KEY = "studio.form";
@@ -24,6 +25,8 @@ const LIVE_MS = 2000;
 const POD_MS = 10000;
 const POLL_MS = 2000;
 const HEALTH_MS = 15000;
+const QUEUE_MS = 4000;     // while a job is queued or running
+const QUEUE_ALL_KEY = "studio.queue.all";
 const EXAMPLES = [
   ["Fox at dawn", "A red fox trots through fresh snow in a birch forest at dawn, its breath steaming, low golden sunlight, shallow depth of field; snow crunches softly under its paws and a distant woodpecker taps.", "nature"],
   ["Rain street", "Cinematic tracking shot along a rain-soaked Tokyo side street at night, neon signs doubled in the puddles, a woman in a yellow raincoat walking away from camera, anamorphic flares, 35 mm film grain.", "cinematic"],
@@ -38,6 +41,7 @@ const S = {
   size: null, frames: null, values: {},
   inputs: {},            // name → [{file?, url?, name, mime, kind, thumb?}]
   items: loadSession(),  // "This session"
+  queue: { jobs: [], timer: 0, busy: false, all: api.store(QUEUE_ALL_KEY) === "1" }, // the Queue panel
   current: null,         // the item shown in the Clip panel
   polling: null,         // the job id being polled
   pollTimer: 0, healthTimer: 0,
@@ -93,6 +97,68 @@ async function refreshHealth() {
   }
   updateGo();
   scheduleHealth(HEALTH_MS);
+}
+
+// ---- the queue (GET / DELETE /api/jobs) ------------------------------------------------
+function scheduleQueue(ms) { clearTimeout(S.queue.timer); S.queue.timer = setTimeout(refreshQueue, ms); }
+async function refreshQueue() {
+  clearTimeout(S.queue.timer);
+  if (S.locked) return;
+  if (document.hidden) { scheduleQueue(HEALTH_MS); return; }
+  let r;
+  try { r = await api.listJobs(); }
+  catch (e) {
+    if (e instanceof api.AuthError) { lock("That token was refused."); return; }
+    queueMsg(`The queue could not be read: ${e.message}`); scheduleQueue(HEALTH_MS); return;
+  }
+  S.queue.jobs = r.jobs || [];
+  const errs = Object.entries(r.errors || {}).map(([k, v]) => `${k}: ${v}`);
+  $("queue-sub").textContent = queueSummary(r) + (errs.length ? ` · ${errs.join(" · ")}` : "");
+  renderQueueNow();
+  // Jobs this browser follows: a job that ended here is ended in the session too.
+  let changed = false;
+  for (const j of S.queue.jobs) {
+    const it = findItem(S.items, j.id);
+    if (it && !isTerminal(it.status) && ["CANCELLED", "EXPIRED"].includes(j.status)) { S.items = updateHistory(S.items, j.id, { status: j.status === "EXPIRED" ? "FAILED" : j.status, ...(j.status === "EXPIRED" ? { error: "RunPod no longer knows this job" } : {}) }); changed = true; if (S.polling === j.id) stopPolling(); }
+  }
+  if (changed) { saveSession(S.items); renderAll(); }
+  scheduleQueue(S.queue.jobs.some(jobActive) ? QUEUE_MS : HEALTH_MS);
+}
+function renderQueueNow() {
+  renderQueue($("queue"), S.queue.jobs, { showAll: S.queue.all, labelOf: (j) => modelById(S.cat, j.model, j.engine)?.label || j.model || j.op || "job" });
+  const active = S.queue.jobs.filter(jobActive);
+  $("queue-clear").disabled = S.queue.busy || !active.some((j) => j.status === "IN_QUEUE");
+  $("queue-stop").disabled = S.queue.busy || !active.length;
+}
+function queueMsg(t) { $("queue-msg").textContent = t || ""; $("queue-msg").hidden = !t; }
+function endInSession(ids) {
+  let changed = false;
+  for (const id of ids) {
+    const it = findItem(S.items, id);
+    if (it && !isTerminal(it.status)) { S.items = updateHistory(S.items, id, { status: "CANCELLED" }); changed = true; if (S.polling === id) stopPolling(); }
+  }
+  if (changed) { saveSession(S.items); renderAll(); }
+}
+async function cancelQueued(id, btn) {
+  if (btn) btn.disabled = true;
+  try { await api.cancelJob(id); endInSession([id]); queueMsg(""); }
+  catch (e) { if (e instanceof api.AuthError) { lock("The studio token was refused."); return; } queueMsg(`Cancel failed: ${e.message}`); }
+  refreshQueue();
+}
+async function clearQueue(running) {
+  const q = S.queue.jobs.filter((j) => j.status === "IN_QUEUE").length, r = S.queue.jobs.filter((j) => j.status === "IN_PROGRESS").length;
+  const what = running ? `Cancel every job: ${q} queued and ${r} running?` : `Clear the queue: cancel ${q} queued job${q === 1 ? "" : "s"}? Running jobs go on.`;
+  if (!confirm(`${what}\n\nOn the serverless endpoint this also removes queued jobs that were not started from this studio.`)) return;
+  S.queue.busy = true; renderQueueNow();
+  try {
+    const out = await api.clearQueue({ running });
+    queueMsg(clearSummary(out));
+    endInSession(clearedIds(out));
+    // Purged serverless jobs are gone from RunPod: every queued one this browser follows is ended.
+    if (out.serverless && !out.serverless.error) endInSession(S.queue.jobs.filter((j) => j.backend === "serverless" && j.status === "IN_QUEUE").map((j) => j.id));
+  } catch (e) { if (e instanceof api.AuthError) { lock("The studio token was refused."); return; } queueMsg(`Clearing failed: ${e.message}`); }
+  finally { S.queue.busy = false; }
+  refreshQueue();
 }
 
 // ---- the pod backend (docs/pod-mode.md) --------------------------------------------
@@ -791,6 +857,7 @@ async function unlock() {
   }
   $("unlock").hidden = true; $("token").value = "";
   refreshHealth();
+  refreshQueue();
   resumePolling();
   if (S.backend === "pod") refreshPod();
 }
@@ -1013,6 +1080,7 @@ async function generate(e) {
     S.items = addHistory(S.items, item); saveSession(S.items);
     openItem(item.id);
     startPolling(item.id);
+    refreshQueue();
   } catch (err) {
     if (err instanceof api.AuthError) lock("The studio token was refused: unlock again.");
     else showError(err.message);
@@ -1047,7 +1115,7 @@ async function pollJob() {
   if (s.error) patch.error = s.error;
   S.items = updateHistory(S.items, id, patch); saveSession(S.items);
   renderAll();
-  if (isTerminal(s.status)) { stopPolling(); refreshHealth(); return; }
+  if (isTerminal(s.status)) { stopPolling(); refreshHealth(); refreshQueue(); return; }
   S.pollTimer = setTimeout(pollJob, POLL_MS);
 }
 // After a reload, keep following the newest job that has not finished.
@@ -1059,7 +1127,7 @@ function resumePolling() {
 async function cancel() {
   const id = S.current; if (!id) return;
   $("cancel").disabled = true;
-  try { await api.cancelJob(id); S.items = updateHistory(S.items, id, { status: "CANCELLED" }); saveSession(S.items); if (S.polling === id) stopPolling(); renderAll(); }
+  try { await api.cancelJob(id); S.items = updateHistory(S.items, id, { status: "CANCELLED" }); saveSession(S.items); if (S.polling === id) stopPolling(); renderAll(); refreshQueue(); }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showJobError(e.message); }
   $("cancel").disabled = false;
 }
@@ -1184,7 +1252,8 @@ async function boot() {
   for (const el of $("backends").querySelectorAll("[data-backend]")) el.setAttribute("aria-pressed", String(el.dataset.backend === S.backend));
   $("podbox").hidden = S.backend !== "pod";
   renderMode();
-  if (S.locked) lock(); else { setEngine("wait", "Checking the endpoint…"); refreshHealth(); resumePolling(); if (S.backend === "pod") refreshPod(); }
+  $("queue-all").checked = S.queue.all;
+  if (S.locked) lock(); else { setEngine("wait", "Checking the endpoint…"); refreshHealth(); refreshQueue(); resumePolling(); if (S.backend === "pod") refreshPod(); }
   if (S.items[0]) openItem(S.items[0].id);
 }
 
@@ -1243,6 +1312,17 @@ $("form").addEventListener("submit", generate);
 $("copy").onclick = () => copyText($("cmd").textContent, $("copy"));
 $("job-copy").onclick = () => copyText($("job-cmd").textContent, $("job-copy"));
 $("cancel").onclick = cancel;
+$("queue-refresh").onclick = () => { queueMsg(""); refreshQueue(); };
+$("queue-clear").onclick = () => clearQueue(false);
+$("queue-stop").onclick = () => clearQueue(true);
+$("queue-all").onchange = (e) => { S.queue.all = e.target.checked; api.store(QUEUE_ALL_KEY, S.queue.all ? "1" : null); renderQueueNow(); };
+$("queue").onclick = (e) => {
+  const c = e.target.closest("[data-cancel]");
+  if (c) { cancelQueued(c.dataset.cancel, c); return; }
+  const row = e.target.closest("[data-job]");
+  if (row && findItem(S.items, row.dataset.job)) reopen(row.dataset.job);
+};
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !S.locked) refreshQueue(); });
 $("unlock-go").onclick = unlock;
 $("token").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); unlock(); } });
 $("history").onclick = (e) => { const id = e.target.closest("[data-id]")?.dataset.id; if (id) reopen(id); };

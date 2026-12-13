@@ -5,6 +5,8 @@
 //                                                    clip, save docs/screenshot-{light,dark,phone}.png
 //   node studio/tests/screenshot.cjs --family fastwan   check the form regenerates for FastWan (no screenshots)
 //   node studio/tests/screenshot.cjs --family ltx       … and for LTX-2.5
+//   node studio/tests/screenshot.cjs --queue            the Queue panel: list, cancel one, clear the queue,
+//                                                    save docs/screenshot-queue.png
 //   node studio/tests/screenshot.cjs --serve [--port N] keep the mock server up for manual use
 //
 // The mock walks a job through the progress stages over ~3 s and completes
@@ -32,6 +34,7 @@ const STORY = args.includes("--story");
 const LIVE = args.includes("--live");
 const SEGMENTS = args.includes("--segments");
 const SERVE = args.includes("--serve");
+const QUEUE = args.includes("--queue");
 const PORT = Number(opt("--port", 0));
 
 // ---- the mock media ----------------------------------------------------------------
@@ -135,6 +138,16 @@ function storyRoute(req, res, url, body, origin, send) {
 }
 
 // ---- the server ----------------------------------------------------------------
+// The queue's other jobs: a pod running one and holding two, one more on the serverless queue.
+const T0 = Date.now();
+const seeded = [
+  { id: "pod_3f9a-1", backend: "pod", status: "IN_PROGRESS", stage: "denoising", engine: "h3", model: "fasth3-v2", task: "t2v", prompt: "A lighthouse keeper climbs the spiral stairs at dusk, lantern swinging, rain on the glass.", submitted: T0 - 240_000 },
+  { id: "pod_3f9a-2", backend: "pod", status: "IN_QUEUE", position: 1, engine: "fastwan", model: "fastwan-1.3b", task: "t2v", prompt: "Macro shot of dew sliding down a blade of grass at sunrise.", submitted: T0 - 180_000 },
+  { id: "pod_3f9a-3", backend: "pod", status: "IN_QUEUE", position: 2, engine: "h3", model: "fasth3-v2", task: "t2v", prompt: "Two kids race paper boats down a flooded street, splashing, golden hour.", submitted: T0 - 120_000 },
+  { id: "rp-7c21", backend: "serverless", status: "IN_QUEUE", engine: "ltx", model: "ltx25-distill-sol", task: "t2v", prompt: "A slow dolly through a greenhouse full of hanging ferns, mist in the air.", submitted: T0 - 60_000 },
+  { id: "rp-6b10", backend: "serverless", status: "COMPLETED", engine: "h3", model: "fasth3-v2", task: "t2v", prompt: "A red fox trots through fresh snow in a birch forest at dawn.", submitted: T0 - 3_600_000 },
+];
+
 function startServer(media) {
   const catalog = JSON.parse(fs.readFileSync(CATALOG, "utf8"));
   const jobs = new Map();
@@ -156,6 +169,24 @@ function startServer(media) {
       if ((req.headers.authorization || "") !== `Bearer ${TOKEN}`) return send(res, 401, { error: "unlock the studio with its token" });
       const body = await new Promise((r) => { const c = []; req.on("data", (d) => c.push(d)); req.on("end", () => r(Buffer.concat(c))); });
       if (url.pathname === "/api/health") return send(res, 200, { label: "mock endpoint", workers: { idle: 1, ready: 0, running: 0 }, jobs: { inQueue: 0, inProgress: 0 } });
+      if (url.pathname === "/api/jobs" && req.method === "GET") {
+        const mine = [...jobs.values()].map((j) => ({ ...jobView(j, Date.now(), origin), backend: "serverless", engine: j.input.engine, model: j.input.model, prompt: j.input.prompt, submitted: j.started }))
+          .map(({ output, progress, ...j }) => ({ ...j, ...(progress?.stage ? { stage: progress.stage } : {}) }));
+        const list = QUEUE ? [...mine, ...seeded] : mine;
+        return send(res, 200, { jobs: list.sort((a, b) => b.submitted - a.submitted), endpoint: { inQueue: list.filter((j) => j.backend === "serverless" && j.status === "IN_QUEUE").length + (QUEUE ? 1 : 0), inProgress: 0 }, errors: {} });
+      }
+      if (url.pathname === "/api/jobs" && req.method === "DELETE") {
+        const running = url.searchParams.get("running") === "1";
+        const out = { serverless: { removed: 0, stopped: [] }, pod: { cancelled: [], stopped: [] } };
+        for (const j of seeded) {
+          if (j.status === "IN_QUEUE") { j.status = "CANCELLED"; if (j.backend === "pod") out.pod.cancelled.push(j.id); else out.serverless.removed++; }
+          else if (running && j.status === "IN_PROGRESS") { j.status = "CANCELLED"; out[j.backend === "pod" ? "pod" : "serverless"].stopped.push(j.id); }
+        }
+        for (const j of jobs.values()) { const st = jobView(j, Date.now(), origin).status; if (st === "IN_QUEUE" || (running && st === "IN_PROGRESS")) { j.cancelled = true; if (st === "IN_QUEUE") out.serverless.removed++; else out.serverless.stopped.push(j.id); } }
+        return send(res, 200, out);
+      }
+      const sj = url.pathname.match(/^\/api\/jobs\/([^/]+)\/cancel$/);
+      if (sj && seeded.some((j) => j.id === sj[1])) { const j = seeded.find((x) => x.id === sj[1]); j.status = "CANCELLED"; return send(res, 200, { id: j.id, status: "CANCELLED" }); }
       if (url.pathname === "/api/jobs" && req.method === "POST") {
         const input = JSON.parse(body.toString() || "{}");
         const id = `mock-${++n}-${Date.now().toString(36)}`;
@@ -570,6 +601,41 @@ async function segmentsFlow(browser, base) {
   console.log("  segments flow OK");
 }
 
+async function queueFlow(browser, base) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, colorScheme: "light" });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  page.on("dialog", (d) => d.accept());
+  await unlock(page, base);
+  await page.waitForFunction(() => document.querySelectorAll("#queue .item").length === 4, null, { timeout: 8000 });
+  const rows = () => page.$$eval("#queue .item", (xs) => xs.map((x) => `${x.dataset.job}:${x.querySelector(".st").textContent}`));
+  console.log(`  queue: ${(await rows()).join(" · ")}`);
+  console.log(`  sub: ${await page.$eval("#queue-sub", (e) => e.textContent)}`);
+  await page.$eval("#queue", (e) => e.closest(".panel").scrollIntoView());
+  fs.mkdirSync(DOCS, { recursive: true });
+  await page.locator("#queue").locator("xpath=..").screenshot({ path: path.join(DOCS, "screenshot-queue.png") });
+  // Cancel one queued job from its row.
+  await page.click('#queue [data-cancel="pod_3f9a-3"]');
+  await page.waitForFunction(() => !document.querySelector('#queue [data-job="pod_3f9a-3"]'), null, { timeout: 8000 });
+  // Clear the queue: the queued ones go, the running one stays.
+  await page.click("#queue-clear");
+  await page.waitForFunction(() => document.querySelectorAll("#queue .item").length === 1, null, { timeout: 8000 });
+  console.log(`  after clear: ${(await rows()).join(" · ")} · ${await page.$eval("#queue-msg", (e) => e.textContent)}`);
+  if (!(await rows())[0].startsWith("pod_3f9a-1")) throw new Error("the running job did not survive Clear queue");
+  // Cancel all: the running one too.
+  await page.click("#queue-stop");
+  await page.waitForFunction(() => document.querySelectorAll("#queue .item").length === 0, null, { timeout: 8000 });
+  await page.check("#queue-all");
+  const all = await rows();
+  console.log(`  show finished: ${all.join(" · ")}`);
+  if (all.length !== 5) throw new Error(`show finished lists ${all.length} jobs, expected 5`);
+  await ctx.close();
+  if (errors.length) throw new Error(`page errors: ${errors.join(" | ")}`);
+  console.log(`  screenshot: ${path.relative(ROOT, path.join(DOCS, "screenshot-queue.png"))}`);
+}
+
 async function main() {
   const media = makeMedia();
   const server = await startServer(media);
@@ -579,7 +645,8 @@ async function main() {
   const { chromium } = require("playwright");
   const browser = await chromium.launch();
   try {
-    if (SEGMENTS) await segmentsFlow(browser, base);
+    if (QUEUE) await queueFlow(browser, base);
+    else if (SEGMENTS) await segmentsFlow(browser, base);
     else if (LIVE) await liveFlow(browser, base);
     else if (STORY) await storyFlow(browser, base);
     else if (FAMILY === "h3") await h3Flow(browser, base);

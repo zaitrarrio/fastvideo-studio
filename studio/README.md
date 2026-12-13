@@ -38,6 +38,12 @@ studio/
   stream, with seconds from `output.timings` once done; Cancel while
   running; Download MP4 / WAV (h3) / Open in new tab; the command the worker
   ran.
+- **Queue**: every job the studio started, serverless and pod, from any browser
+  (`GET /api/jobs`, every 4 s while one is queued or running): status (`queued #2`,
+  the running stage), model, backend, prompt, age, and a Cancel per unfinished job;
+  **Clear queue** cancels every queued job (running ones go on), **Cancel all** the
+  running ones too, each after a confirm (on the serverless endpoint a purge also
+  drops queued jobs other clients started). *Show finished* lists the last 50.
 - **This session**: the last 24 jobs in `localStorage` (`studio.session`),
   click to reopen (re-fetched while not terminal; "expired" after
   `expires_at`). **Endpoint** under it: the last `op: info` result with a
@@ -54,7 +60,9 @@ studio/
 | `GET /api/health` | RunPod `/health` passthrough: `{label, workers, jobs}` |
 | `POST /api/jobs` | body = the `jobs.md` input → RunPod `/run` with `policy.executionTimeout` 30 min; `{id, status}` |
 | `GET /api/jobs/:id` | RunPod `/status/:id` normalised to `{id, status, progress?, output?, error?, delayTime?, executionTime?}`; a COMPLETED job whose output is `{error, where}` is reported as `FAILED` |
-| `POST /api/jobs/:id/cancel` | RunPod `/cancel/:id` |
+| `POST /api/jobs/:id/cancel` | RunPod `/cancel/:id` (or the pod's, for a `pod_` id) |
+| `GET /api/jobs` | the queue: every job the studio started, newest first, `{jobs: [{id, backend, status, engine, model, task, prompt, submitted, stage?, position?}], endpoint, errors}`. RunPod lists no serverless jobs, so `POST /api/jobs` indexes each one in the bucket (`studio/jobs/`, an empty object per job, its fields in `customMetadata`, kept 7 days; the last 50 shown, the 30 newest unfinished asked of RunPod, `EXPIRED` once RunPod forgets one); the pod's come from its `GET /jobs`. `endpoint` is RunPod's `/health` counts, which include jobs other clients queued. A side that cannot be read is named in `errors`, the other still listed |
+| `DELETE /api/jobs` | clears the queue: RunPod `/purge-queue` (every queued job of the endpoint, any client's; running ones go on) and the pod's `DELETE /jobs`; `?backend=serverless\|pod` for one side, `?running=1` cancels the running jobs too. `{serverless: {removed, stopped}, pod: {cancelled, stopped}}`, a failed side as `{error}`. A pod image older than `DELETE /jobs` is cleared job by job |
 | `POST /api/uploads` | raw body + `X-File-Name` (or multipart), ≤ 512 MiB, into R2 under `uploads/<yyyy-mm>/<random>-<name>`; `{r2, bytes, mime}` |
 | `POST /api/info` | RunPod `/runsync` with `{"input": {"op": "info"}}`, 60 s timeout |
 | `POST /api/pod/warm` | `{model}`: fetch and stage the model's weights on the pod (and start fv-serve for a fastvideo-rs model) on the pod's thread; 202 `{state: "loading"}` while it runs, the pod's state otherwise, `ready {legacy: true}` on an older pod image |

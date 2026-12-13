@@ -2,7 +2,7 @@
 // RunPod is a fake fetch; R2 is an in-memory stub.
 import { test, describe, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import worker, { normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl, VAST_R2_SECRETS, warmPhaseText } from "../worker.js";
+import worker, { jobIndexKey, normaliseStatus, uploadKey, podCreateBody, podEnv, podUrl, VAST_R2_SECRETS, warmPhaseText } from "../worker.js";
 import { RUNPOD_GPUS, vastQuery } from "../providers.js";
 import catalog from "../../catalog/catalog.json" with { type: "json" };
 
@@ -21,6 +21,11 @@ class FakeR2 {
     return o ? { text: async () => new TextDecoder().decode(o.body) } : null;
   }
   async delete(key) { this.objects.delete(key); }
+  // R2's list: keys in order, customMetadata when asked for.
+  async list({ prefix = "", limit = 1000, include = [] } = {}) {
+    const keys = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort().slice(0, limit);
+    return { objects: keys.map((key) => ({ key, ...(include.includes("customMetadata") ? { customMetadata: { ...(this.objects.get(key).opts?.customMetadata || {}) } } : {}) })), truncated: false };
+  }
 }
 
 function env(extra = {}) {
@@ -111,7 +116,7 @@ describe("auth and routing", () => {
 
   test("unknown API routes are 404, wrong methods 405", async () => {
     assert.equal((await worker.fetch(req("/api/nope"), env())).status, 404);
-    assert.equal((await worker.fetch(req("/api/jobs"), env())).status, 405);
+    assert.equal((await worker.fetch(req("/api/jobs", { method: "PUT", body: {} }), env())).status, 405);
     assert.equal((await worker.fetch(req("/api/health", { method: "POST", body: {} }), env())).status, 405);
   });
 });
@@ -286,7 +291,7 @@ function fakeWorld({ queue = {}, rest = {}, pod = {}, vast = {} } = {}) {
     else if (u.origin === "https://console.vast.ai") { assert.equal(auth, "Bearer vast_key"); table = vast; path = u.pathname.replace("/api/v0", ""); }
     else if (/-8000\.proxy\.runpod\.net$|\.trycloudflare\.com$/.test(u.host)) { table = pod; path = u.pathname; }
     else throw new Error("unexpected host " + u.host);
-    const call = { host: u.host, path, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined, auth, query: u.searchParams.get("q") ? JSON.parse(u.searchParams.get("q")) : undefined };
+    const call = { host: u.host, path, search: u.search, method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined, auth, query: u.searchParams.get("q") ? JSON.parse(u.searchParams.get("q")) : undefined };
     calls.push(call);
     const hit = Object.entries(table).find(([p]) => path === p || path.startsWith(p));
     if (!hit) return new Response(JSON.stringify({ error: "no route " + path }), { status: 404 });
@@ -297,6 +302,127 @@ function fakeWorld({ queue = {}, rest = {}, pod = {}, vast = {} } = {}) {
   fn.calls = calls;
   return fn;
 }
+
+describe("the queue", () => {
+  const input = (prompt) => ({ engine: "h3", model: "fasth3-v2", task: "t2v", prompt });
+  const POD_REC = { provider: "runpod", id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "t".repeat(32) };
+  const withPod = (e) => e.UPLOADS.put("studio/pod.json", JSON.stringify(POD_REC));
+
+  test("lists every job the studio started, newest first, with RunPod's live status and the pod's queue", async () => {
+    const e = env();
+    let n = 0;
+    globalThis.fetch = fakeWorld({ queue: { "/run": () => ({ id: `job-${++n}`, status: "IN_QUEUE" }) } });
+    for (const p of ["a fox", "a heron", "a crane", "an owl"]) {
+      assert.equal((await worker.fetch(req("/api/jobs", { method: "POST", body: input(p) }), e)).status, 202);
+      await new Promise((r) => setTimeout(r, 2)); // distinct submission times
+    }
+    await withPod(e);
+    const world = fakeWorld({
+      queue: {
+        "/status/job-1": { id: "job-1", status: "COMPLETED", output: { video_url: "https://r2/v.mp4" } },
+        "/status/job-2": { id: "job-2", status: "IN_PROGRESS", output: { stage: "denoising", elapsed_s: 3 } },
+        "/status/job-3": { id: "job-3", status: "IN_QUEUE" },
+        "/status/job-4": new Response(JSON.stringify({ error: "request does not exist" }), { status: 404 }),
+        "/health": { jobs: { inQueue: 3, inProgress: 1 }, workers: { running: 1 } },
+      },
+      pod: { "/jobs": { jobs: [{ id: "abc-1", status: "IN_QUEUE", submitted: Date.now() / 1000 + 5, model: "fasth3-v2", engine: "h3", prompt: "on the pod", position: 1 }] } },
+    });
+    globalThis.fetch = world;
+    const r = await worker.fetch(req("/api/jobs"), e);
+    assert.equal(r.status, 200);
+    const body = await r.json();
+    assert.deepEqual(body.errors, {});
+    assert.deepEqual(body.endpoint, { inQueue: 3, inProgress: 1 });
+    assert.deepEqual(body.jobs.map((j) => [j.id, j.backend, j.status]), [
+      ["pod_abc-1", "pod", "IN_QUEUE"], ["job-4", "serverless", "EXPIRED"], ["job-3", "serverless", "IN_QUEUE"],
+      ["job-2", "serverless", "IN_PROGRESS"], ["job-1", "serverless", "COMPLETED"],
+    ]);
+    assert.equal(body.jobs[0].position, 1);
+    assert.equal(body.jobs[3].stage, "denoising");
+    assert.equal(body.jobs[3].prompt, "a heron");
+    assert.equal(body.jobs[3].model, "fasth3-v2");
+    // A finished job is written back and not asked again.
+    world.calls.length = 0;
+    await worker.fetch(req("/api/jobs"), e);
+    const asked = world.calls.filter((c) => c.path.startsWith("/status/")).map((c) => c.path).sort();
+    assert.deepEqual(asked, ["/status/job-2", "/status/job-3"]);
+  });
+
+  test("an entry older than 7 days is dropped; an unreachable pod is an error beside the list", async () => {
+    const e = env();
+    await e.UPLOADS.put(jobIndexKey("old", Date.now() - 8 * 86_400_000), "", { customMetadata: { id: "old", status: "COMPLETED", submitted: String(Date.now() - 8 * 86_400_000) } });
+    await e.UPLOADS.put(jobIndexKey("new", Date.now()), "", { customMetadata: { id: "new", status: "FAILED", submitted: String(Date.now()) } });
+    await withPod(e);
+    globalThis.fetch = fakeWorld({ queue: { "/health": { jobs: {} } }, pod: { "/jobs": new Response("bad gateway", { status: 502 }) } });
+    const body = await (await worker.fetch(req("/api/jobs"), e)).json();
+    assert.deepEqual(body.jobs.map((j) => j.id), ["new"]);
+    assert.match(body.errors.pod, /502/);
+    assert.equal([...e.UPLOADS.objects.keys()].some((k) => k.endsWith("-old")), false);
+  });
+
+  test("clear purges RunPod's queue and the pod's; running=1 stops the running jobs too", async () => {
+    const e = env();
+    globalThis.fetch = fakeWorld({ queue: { "/run": (c) => ({ id: c.body.input.prompt === "a fox" ? "job-1" : "job-2", status: "IN_QUEUE" }) } });
+    await worker.fetch(req("/api/jobs", { method: "POST", body: input("a fox") }), e);
+    await worker.fetch(req("/api/jobs", { method: "POST", body: input("a heron") }), e);
+    await withPod(e);
+    const world = fakeWorld({
+      queue: {
+        "/status/job-1": { id: "job-1", status: "IN_PROGRESS" },
+        "/status/job-2": { id: "job-2", status: "IN_QUEUE" },
+        "/purge-queue": { removed: 1, status: "completed" },
+        "/cancel/job-1": { id: "job-1", status: "CANCELLED" },
+      },
+      pod: { "/jobs": (c) => (c.method === "DELETE" ? { cancelled: ["a-1", "a-2"], stopped: c.search === "?running=1" ? ["a-0"] : [] } : { jobs: [] }) },
+    });
+    globalThis.fetch = world;
+    let r = await worker.fetch(req("/api/jobs", { method: "DELETE" }), e);
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { serverless: { removed: 1, stopped: [] }, pod: { cancelled: ["pod_a-1", "pod_a-2"], stopped: [] } });
+    assert.equal(world.calls.some((c) => c.path.startsWith("/cancel/")), false, "running jobs are left alone");
+    // The purged job reads CANCELLED at once.
+    const meta = [...e.UPLOADS.objects.entries()].filter(([k]) => k.startsWith("studio/jobs/")).map(([, o]) => o.opts.customMetadata);
+    assert.equal(meta.find((m) => m.id === "job-2").status, "CANCELLED");
+    r = await worker.fetch(req("/api/jobs?running=1&backend=all", { method: "DELETE" }), e);
+    assert.deepEqual(await r.json(), { serverless: { removed: 1, stopped: ["job-1"] }, pod: { cancelled: ["pod_a-1", "pod_a-2"], stopped: ["pod_a-0"] } });
+    // One side only; a bad backend is refused; a foreign origin is refused.
+    world.calls.length = 0;
+    r = await worker.fetch(req("/api/jobs?backend=pod", { method: "DELETE" }), e);
+    assert.deepEqual(Object.keys(await r.json()), ["pod"]);
+    assert.equal(world.calls.some((c) => c.path === "/purge-queue"), false);
+    assert.equal((await worker.fetch(req("/api/jobs?backend=nope", { method: "DELETE" }), e)).status, 400);
+    assert.equal((await worker.fetch(req("/api/jobs", { method: "DELETE", origin: "https://evil.example" }), e)).status, 403);
+  });
+
+  test("clearing the pod with no pod is 409; an older pod image is cleared job by job", async () => {
+    const e = env();
+    globalThis.fetch = fakeWorld();
+    assert.equal((await worker.fetch(req("/api/jobs?backend=pod", { method: "DELETE" }), e)).status, 409);
+    await withPod(e);
+    const world = fakeWorld({
+      pod: {
+        "/jobs/q1/cancel": { id: "q1", status: "CANCELLED" },
+        "/jobs/r1/cancel": { id: "r1", status: "IN_PROGRESS" },
+        "/jobs": (c) => (c.method === "DELETE" ? new Response(JSON.stringify({ error: "method not allowed" }), { status: 405 })
+          : { jobs: [{ id: "r1", status: "IN_PROGRESS" }, { id: "q1", status: "IN_QUEUE" }, { id: "d1", status: "COMPLETED" }] }),
+      },
+    });
+    globalThis.fetch = world;
+    let r = await worker.fetch(req("/api/jobs?backend=pod", { method: "DELETE" }), e);
+    assert.deepEqual(await r.json(), { pod: { cancelled: ["pod_q1"], stopped: [] } });
+    r = await worker.fetch(req("/api/jobs?backend=pod&running=1", { method: "DELETE" }), e);
+    assert.deepEqual(await r.json(), { pod: { cancelled: ["pod_q1"], stopped: ["pod_r1"] } });
+  });
+
+  test("cancelling one job marks its entry", async () => {
+    const e = env();
+    globalThis.fetch = fakeWorld({ queue: { "/run": { id: "job-9", status: "IN_QUEUE" }, "/cancel/job-9": { id: "job-9", status: "CANCELLED" } } });
+    await worker.fetch(req("/api/jobs", { method: "POST", body: input("a fox") }), e);
+    await worker.fetch(req("/api/jobs/job-9/cancel", { method: "POST" }), e);
+    const body = await (await worker.fetch(req("/api/jobs"), e)).json();
+    assert.equal(body.jobs[0].status, "CANCELLED");
+  });
+});
 
 describe("pod backend", () => {
   const podEnvVars = { POD_IMAGE: "ghcr.io/x/studio:sha-1", STUDIO_R2_ENDPOINT: "https://acct.r2.cloudflarestorage.com", CF_ACCOUNT_ID: "cf1", CF_STREAM_API_TOKEN: "cf-tok" };

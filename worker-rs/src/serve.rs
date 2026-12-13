@@ -9,7 +9,8 @@
 //! | `POST /jobs` | the job input (`{"input": …}` or the input itself) → 202 `{id, status}` |
 //! | `GET /jobs/{id}` | RunPod's status shape: `output` is the last progress record while `IN_PROGRESS`, the result once `COMPLETED` |
 //! | `POST /jobs/{id}/cancel` | queued → `CANCELLED`; running → the sidecars are stopped and the job ends `CANCELLED` |
-//! | `GET /jobs` | the recent jobs |
+//! | `GET /jobs` | the recent jobs, newest first (`prompt` cut to 200 characters, `stage`, `position` in the queue while queued) |
+//! | `DELETE /jobs` | clears the queue: every queued job → `CANCELLED`; `?running=1` stops the running one too → `{cancelled, stopped}` |
 //! | `POST /streams` | `{model, prompt, max_seconds?, seed?, resolution?, aspect_ratio?, output?}`: fv-serve's `POST /fv/v1/streams` on the model's process group (started when it is not up), `output` defaulting to Cloudflare Stream → the stream object (`playback.whep_url`) |
 //! | `GET /streams`, `GET /streams/{id}`, `POST /streams/{id}/commands`, `DELETE /streams/{id}` | forwarded to that fv-serve |
 //!
@@ -550,13 +551,59 @@ impl State {
         v
     }
 
+    /// `GET /jobs`: every job the pod keeps, newest first, with what the queue page shows (the
+    /// prompt cut to 200 characters, the stage, the place in the queue: 1 runs next).
     fn recent(&self) -> Value {
+        let queue: Vec<String> = self.queue.lock().unwrap().iter().cloned().collect();
         let jobs = self.jobs.lock().unwrap();
         let order = self.order.lock().unwrap();
         Value::Array(order.iter().rev().filter_map(|id| jobs.get(id)).map(|j| {
+            let prompt = j.input.get("prompt").and_then(|p| p.as_str()).map(|p| p.chars().take(200).collect::<String>());
+            let position = queue.iter().position(|q| q == &j.id).map(|i| i + 1);
             json!({"id": j.id, "status": j.status, "submitted": j.submitted, "started": j.started, "finished": j.finished,
-                   "model": j.input.get("model"), "engine": j.input.get("engine"), "op": j.input.get("op")})
+                   "model": j.input.get("model"), "engine": j.input.get("engine"), "op": j.input.get("op"),
+                   "task": j.input.get("task"), "prompt": prompt, "position": position,
+                   "stage": j.progress.as_ref().and_then(|p| p.get("stage")).cloned()})
         }).collect())
+    }
+
+    /// `DELETE /jobs`: every queued job is `CANCELLED`; with `running` the running one is
+    /// stopped too (its sidecars, as `POST /jobs/{id}/cancel` does). Answers the ids.
+    fn clear(&self, running: bool) -> Value {
+        // The queue and the job the thread has taken but holds for a live stream (still
+        // `IN_QUEUE`, no longer in the queue): every `IN_QUEUE` record, in submission order.
+        self.queue.lock().unwrap().clear();
+        let now = now_s();
+        let mut cancelled = Vec::new();
+        {
+            let mut jobs = self.jobs.lock().unwrap();
+            let order = self.order.lock().unwrap();
+            for id in order.iter() {
+                if let Some(j) = jobs.get_mut(id) {
+                    if j.status == "IN_QUEUE" {
+                        j.status = "CANCELLED".into();
+                        j.finished = Some(now);
+                        j.cancel = true;
+                        cancelled.push(id.clone());
+                    }
+                }
+            }
+        }
+        let mut stopped = Vec::new();
+        if running {
+            let current = self.running.lock().unwrap().clone();
+            if let Some(id) = current {
+                if self.cancel(&id).is_some() {
+                    stopped.push(id);
+                }
+            }
+        }
+        (self.log)(&format!(
+            "serve: queue cleared ({} queued cancelled{})",
+            cancelled.len(),
+            if stopped.is_empty() { String::new() } else { format!(", running {} stopped", stopped[0]) }
+        ));
+        json!({"cancelled": cancelled, "stopped": stopped})
     }
 }
 
@@ -1978,6 +2025,13 @@ fn handle(state: &Arc<State>, mut req: Request) {
             reply(req, 200, &info)
         }
         (Method::Get, "/jobs") => reply(req, 200, &json!({"jobs": state.recent()})),
+        (Method::Delete, "/jobs") => {
+            let running = url
+                .split_once('?')
+                .map(|(_, q)| q.split('&').any(|kv| matches!(kv, "running=1" | "running=true")))
+                .unwrap_or(false);
+            reply(req, 200, &state.clear(running))
+        }
         (Method::Post, "/jobs") => {
             let body = match read_body(&mut req) {
                 Ok(b) => b,

@@ -4,6 +4,10 @@
 //   GET  /api/catalog           the catalog (public)
 //   GET  /api/health            the endpoint's workers / queue counts
 //   POST /api/jobs              body = jobs.md `input` → RunPod /run
+//   GET  /api/jobs              the queue: every job the studio started (serverless, from its index in
+//                               the bucket, and the pod's), newest first, with RunPod's queue counts
+//   DELETE /api/jobs            clear the queue (?backend=serverless|pod, both by default; ?running=1
+//                               stops the running jobs too): RunPod /purge-queue, the pod's DELETE /jobs
 //   GET  /api/jobs/:id          RunPod /status/:id, normalised
 //   POST /api/jobs/:id/cancel   RunPod /cancel/:id
 //   POST /api/uploads           a file into R2 under uploads/<yyyy-mm>/…
@@ -72,10 +76,15 @@ async function handleApi(request, env, url) {
   // A box announces its tunnel with the pod's own token (it never has the studio's).
   if (path === "/api/pod/announce") return method === "POST" ? podAnnounce(request, env) : methodNotAllowed("POST");
   requireToken(request, env);
-  if (method === "POST") requireSameOrigin(request, url);
+  if (method === "POST" || method === "DELETE") requireSameOrigin(request, url);
 
   if (path === "/api/health") return method === "GET" ? health(env) : methodNotAllowed("GET");
-  if (path === "/api/jobs") return method === "POST" ? submitJob(request, env) : methodNotAllowed("POST");
+  if (path === "/api/jobs") {
+    if (method === "POST") return submitJob(request, env);
+    if (method === "GET") return listJobs(env);
+    if (method === "DELETE") return clearJobs(env, url);
+    return methodNotAllowed("GET, POST, DELETE");
+  }
   if (path === "/api/uploads") return method === "POST" ? upload(request, env) : methodNotAllowed("POST");
   if (path === "/api/info") return method === "POST" ? info(env) : methodNotAllowed("POST");
   if (path === "/api/pod") {
@@ -204,7 +213,151 @@ async function submitJob(request, env) {
   }
   const r = await runpod(env, "/run", { method: "POST", body: { input, policy: { executionTimeout: EXECUTION_TIMEOUT_MS } } });
   if (!r.id) throw new HttpError(502, "RunPod /run gave no job id");
+  await indexJob(env, r.id, input, normalStatus(r.status)).catch(() => {}); // the queue list only: never fails a submit
   return json({ id: r.id, status: normalStatus(r.status), backend: "serverless" }, 202);
+}
+
+// ---- the queue: every job the studio started --------------------------------
+// RunPod's serverless API lists no jobs (only /health's counts), so the Worker keeps an index in the
+// bucket: one empty object per job under studio/jobs/, its fields in customMetadata (one R2 list
+// reads them all), keys newest first. The pod lists its own (GET /jobs). Entries live 7 days.
+const JOB_INDEX = "studio/jobs/";
+const JOB_INDEX_MS = 7 * 86_400_000;
+const JOB_LIST_MAX = 50;
+const JOB_STATUS_CHECKS = 30; // RunPod /status calls per listing, newest unfinished first (under the free plan's 50 subrequests)
+const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT", "EXPIRED"]);
+const clip = (t, n) => (typeof t === "string" ? t.slice(0, n) : "");
+
+export function jobIndexKey(id, at) { return `${JOB_INDEX}${String(9_999_999_999_999 - at).padStart(13, "0")}-${id}`; }
+
+// One indexed job's status, found by the id at the end of its key (the newest JOB_LIST_MAX × 20).
+async function markIndexed(env, id, status) {
+  if (!env.UPLOADS?.list) return;
+  const listed = await env.UPLOADS.list({ prefix: JOB_INDEX, limit: 1000, include: ["customMetadata"] });
+  const o = (listed.objects || []).find((x) => x.key.endsWith(`-${id}`));
+  if (o) await env.UPLOADS.put(o.key, "", { customMetadata: { ...o.customMetadata, status } });
+}
+
+async function indexJob(env, id, input, status, at = Date.now()) {
+  if (!env.UPLOADS) return;
+  const meta = { id, status, submitted: String(at), engine: clip(input.engine, 40), model: clip(input.model, 80), task: clip(input.task, 40), op: clip(input.op || "generate", 20), prompt: clip(input.prompt, 200) };
+  await env.UPLOADS.put(jobIndexKey(id, at), "", { customMetadata: meta });
+}
+
+// The indexed serverless jobs, newest first; the unfinished ones asked of RunPod (a job RunPod no
+// longer knows is EXPIRED: its results are kept 30 min, a queued job its TTL).
+async function serverlessJobs(env) {
+  if (!env.UPLOADS || !env.RUNPOD_API_KEY || !env.RUNPOD_ENDPOINT_ID) return [];
+  const listed = await env.UPLOADS.list({ prefix: JOB_INDEX, limit: 1000, include: ["customMetadata"] });
+  const now = Date.now();
+  const keep = [], old = [];
+  for (const o of listed.objects || []) {
+    const m = o.customMetadata || {};
+    const at = Number(m.submitted) || 0;
+    if (!m.id || now - at > JOB_INDEX_MS) old.push(o.key);
+    else if (keep.length < JOB_LIST_MAX) keep.push({ key: o.key, m, at });
+  }
+  if (old.length) await Promise.all(old.slice(0, 25).map((k) => env.UPLOADS.delete(k).catch(() => {})));
+  let checks = 0;
+  return Promise.all(keep.map(async ({ key, m, at }) => {
+    const job = { id: m.id, backend: "serverless", status: m.status || "IN_QUEUE", engine: m.engine || null, model: m.model || null, task: m.task || null, op: m.op || null, prompt: m.prompt || "", submitted: at };
+    if (TERMINAL.has(job.status) || checks++ >= JOB_STATUS_CHECKS) return job;
+    let s;
+    try { s = normaliseStatus(m.id, await runpod(env, `/status/${m.id}`)); }
+    catch (e) {
+      if (!(e instanceof HttpError && e.status === 404)) return { ...job, stale: true };
+      s = { status: "EXPIRED" };
+    }
+    job.status = s.status;
+    if (s.progress?.stage) job.stage = s.progress.stage;
+    if (s.delayTime != null) job.delayTime = s.delayTime;
+    if (s.status !== m.status && TERMINAL.has(s.status)) await env.UPLOADS.put(key, "", { customMetadata: { ...m, status: s.status } }).catch(() => {});
+    return job;
+  }));
+}
+
+// The pod's jobs (none without a pod or before it announced itself), ids prefixed like submitJob's.
+async function podJobs(env) {
+  const rec = await podRecord(env);
+  if (!rec?.url) return [];
+  const r = await pod(env, rec, "/jobs", { timeoutMs: 20_000 });
+  const ms = (t) => (t == null ? null : Math.round(t * 1000));
+  return (r.jobs || []).map((j) => ({
+    id: `pod_${j.id}`, backend: "pod", status: normalStatus(j.status), engine: j.engine ?? null, model: j.model ?? null, task: j.task ?? null, op: j.op ?? null,
+    prompt: j.prompt || "", submitted: ms(j.submitted), started: ms(j.started), finished: ms(j.finished),
+    ...(j.position != null ? { position: j.position } : {}), ...(j.stage ? { stage: j.stage } : {}),
+  }));
+}
+
+async function listJobs(env) {
+  const errors = {};
+  const [serverless, onPod, health] = await Promise.all([
+    serverlessJobs(env).catch((e) => { errors.serverless = e.message; return []; }),
+    podJobs(env).catch((e) => { errors.pod = e.message; return []; }),
+    env.RUNPOD_API_KEY && env.RUNPOD_ENDPOINT_ID ? runpod(env, "/health").catch(() => null) : null,
+  ]);
+  const jobs = [...serverless, ...onPod].sort((a, b) => (b.submitted || 0) - (a.submitted || 0));
+  return json({ jobs, endpoint: health?.jobs ?? null, errors });
+}
+
+// Clears the queue: RunPod's /purge-queue drops every queued job of the endpoint (the studio's and any
+// other client's; running ones are left), the pod's DELETE /jobs every queued one of the pod. With
+// running=1 the running jobs are cancelled too. A side that fails reports its error; the other still runs.
+async function clearJobs(env, url) {
+  const which = url.searchParams.get("backend") || "all";
+  if (!["all", "serverless", "pod"].includes(which)) throw new HttpError(400, `backend must be serverless, pod or all, not ${which}`);
+  const running = ["1", "true"].includes(url.searchParams.get("running") || "");
+  const out = {};
+  if (which !== "pod" && env.RUNPOD_API_KEY && env.RUNPOD_ENDPOINT_ID) {
+    try {
+      const jobs = await serverlessJobs(env);
+      const r = await runpod(env, "/purge-queue", { method: "POST" });
+      const stopped = [];
+      if (running) {
+        for (const j of jobs.filter((j) => j.status === "IN_PROGRESS")) {
+          await runpod(env, `/cancel/${j.id}`, { method: "POST" }); stopped.push(j.id);
+        }
+      }
+      // Purged jobs are gone from the queue: mark the indexed ones so the list says so at once.
+      const gone = new Set([...jobs.filter((j) => j.status === "IN_QUEUE").map((j) => j.id), ...stopped]);
+      if (gone.size) {
+        const listed = await env.UPLOADS.list({ prefix: JOB_INDEX, limit: 1000, include: ["customMetadata"] });
+        await Promise.all((listed.objects || []).filter((o) => gone.has(o.customMetadata?.id))
+          .map((o) => env.UPLOADS.put(o.key, "", { customMetadata: { ...o.customMetadata, status: "CANCELLED" } })));
+      }
+      out.serverless = { removed: r.removed ?? null, stopped };
+    } catch (e) { out.serverless = { error: e.message }; }
+  }
+  if (which !== "serverless") {
+    try {
+      const rec = await podRecord(env);
+      if (rec?.url) out.pod = await clearPodJobs(env, rec, running);
+      else if (which === "pod") throw new HttpError(409, "no pod is running");
+    } catch (e) {
+      if (which === "pod" && e instanceof HttpError && e.status === 409) throw e;
+      out.pod = { error: e.message };
+    }
+  }
+  return json(out);
+}
+
+async function clearPodJobs(env, rec, running) {
+  const pre = (ids) => (ids || []).map((id) => `pod_${id}`);
+  try {
+    const r = await pod(env, rec, `/jobs${running ? "?running=1" : ""}`, { method: "DELETE", timeoutMs: 30_000 });
+    return { cancelled: pre(r.cancelled), stopped: pre(r.stopped) };
+  } catch (e) {
+    // A pod image older than DELETE /jobs: cancel what it lists, one job at a time.
+    if (!(e instanceof HttpError && (e.status === 404 || e.status === 405))) throw e;
+    const { jobs = [] } = await pod(env, rec, "/jobs", { timeoutMs: 20_000 });
+    const cancelled = [], stopped = [];
+    for (const j of jobs) {
+      if (j.status !== "IN_QUEUE" && !(running && j.status === "IN_PROGRESS")) continue;
+      await pod(env, rec, `/jobs/${j.id}/cancel`, { method: "POST" });
+      (j.status === "IN_QUEUE" ? cancelled : stopped).push(j.id);
+    }
+    return { cancelled: pre(cancelled), stopped: pre(stopped) };
+  }
 }
 
 async function jobStatus(id, env) {
@@ -228,6 +381,7 @@ async function cancelJob(id, env) {
     return json({ id, status: normalStatus(r.status || "CANCELLED"), backend: "pod" });
   }
   const r = await runpod(env, `/cancel/${id}`, { method: "POST" });
+  await markIndexed(env, id, "CANCELLED").catch(() => {});
   return json({ id, status: normalStatus(r.status || "CANCELLED") });
 }
 

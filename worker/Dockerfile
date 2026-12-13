@@ -51,7 +51,7 @@ ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
 # Images pin merged work only: commits of each engine's main.
 # h3-rs main after #20 = release v0.2.2 (Metal fixes on top of #19, pinned upload ring, lazy step events).
-ARG H3_REF=78dc684e2fd3502171e1b596050c78500e657d95
+ARG H3_REF=c0f27fcd46e3df3736b4da07436ba15b833e3088
 # fastwan-rs main after #21 (pinned upload ring, lazy step events).
 ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
@@ -59,7 +59,7 @@ ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
 # longlive-rs main after #13 (kernels loaded as a cubin: the image's NVRTC 13.4 PTX is refused by R595).
 ARG LONGLIVE_REF=cc5ce39aad44bdd0bf7d26d7d139a4f523c04150
 # ltx-rs main after #10 (pinned upload ring).
-ARG LTX_REF=fcc5924e1748f2ed13d5f902996db44eb4362cff
+ARG LTX_REF=1f24d0aad75a08cdf73d0148ff9de5c1ebcaf18d
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \
     set -eu; \

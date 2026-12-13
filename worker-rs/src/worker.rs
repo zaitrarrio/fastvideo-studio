@@ -213,12 +213,19 @@ impl Worker {
         log: Log,
     ) -> Worker {
         let roots = Roots::from_catalog(&catalog.trees, &env);
-        let weights = WeightsResolver::new(
+        let mut weights = WeightsResolver::new(
             roots.clone(),
             store.clone(),
             log.clone(),
             env_flag(&env, "STUDIO_STAGE_DRY_RUN", false),
         );
+        // Models without `stage` entries have their volume trees copied to the disk too
+        // (weights.rs `auto_stage`); STUDIO_AUTO_STAGE=0 loads them from the volume as before,
+        // STUDIO_AUTO_STAGE_MAX_GB sets the largest tree copied that way.
+        weights.auto_stage = env_flag(&env, "STUDIO_AUTO_STAGE", true);
+        if let Some(gb) = env.get("STUDIO_AUTO_STAGE_MAX_GB").and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g > 0.0) {
+            weights.auto_stage_max = (gb * 1e9) as u64;
+        }
         let sidecars = SidecarManager::new(log.clone(), cfg.load_timeout_s);
         // The two helper files the h3 / fastwan options point at (Real-ESRGAN for
         // `upscale`, TAEH3 for `preview`) are in trees no model lists. They are
@@ -400,6 +407,106 @@ impl Worker {
         }
         (self.log)(&format!("job failed ({}): {}", err.where_, err.message));
         err.to_output()
+    }
+
+    /// The job a model's resident engine is started for when nothing asks for knobs: the
+    /// recipe's defaults at the model's default canvas. A job, segment or story at the
+    /// defaults finds that engine resident (`h3_serve_key` / `fastwan_serve_key` are equal).
+    fn resident_probe(&self, engine: &str, model: &crate::catalog::Model) -> JobResult<Job> {
+        let probe = json!({"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size.0, "height": model.default_size.1, "frames": model.frames.default});
+        self.catalog.validate(&probe)
+    }
+
+    /// The key of the sidecar `start_resident` starts for this model (`None`: the engine keeps
+    /// no resident process for it: a CLI-only model, longlive-rs, ltx-rs).
+    pub fn resident_key(&self, engine: &str, model: &crate::catalog::Model) -> Option<String> {
+        if model.cli_only {
+            return None;
+        }
+        let job = self.resident_probe(engine, model).ok()?;
+        match engine {
+            "h3" => flags::h3_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
+            "fastwan" => flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
+            "fastvideo" => Some(fastvideo::KEY.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Start (or find running) the model's resident engine at the recipe's defaults, its
+    /// weights already staged: `h3 serve`, `fastwan serve`, fv-serve. Returns the load
+    /// seconds (0 when it was up, or when the engine has no resident process).
+    pub fn start_resident(
+        &self,
+        engine: &str,
+        model: &crate::catalog::Model,
+        report: &Reporter,
+    ) -> JobResult<f64> {
+        let job = self.resident_probe(engine, model)?;
+        let engine_env = self.engine_env();
+        let ctx = self.ctx(self.cfg.jobs_dir.join("warm"), &engine_env, report);
+        let mut load_s = 0.0;
+        let loading = |_: &str, t: f64| report.detail("loading", &format!("{t:.0} s"));
+        if engine == "h3" && !model.cli_only {
+            let port = *self.cfg.ports.get("h3").unwrap_or(&7861);
+            let key = flags::h3_serve_key(&job, &self.settings, &self.catalog.knobs)?;
+            let argv = flags::h3_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
+            let env = ctx.env_of("h3");
+            let make = || {
+                Sidecar::new(
+                    "h3",
+                    &key,
+                    argv.clone(),
+                    env.clone(),
+                    http_info_probe(&format!("http://127.0.0.1:{port}/api/info")),
+                )
+            };
+            load_s = self
+                .sidecars
+                .ensure("h3", &key, &make, model.vram_gib, Some(&loading))?
+                .1;
+        } else if engine == "fastwan" && !model.cli_only {
+            let port = *self.cfg.ports.get("fastwan").unwrap_or(&7862);
+            let key = flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs)?;
+            let argv = flags::fastwan_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
+            let env = ctx.env_of("fastwan");
+            let make = || {
+                Sidecar::new(
+                    "fastwan",
+                    &key,
+                    argv.clone(),
+                    env.clone(),
+                    http_info_probe(&format!("http://127.0.0.1:{port}/api/info")),
+                )
+            };
+            load_s = self
+                .sidecars
+                .ensure("fastwan", &key, &make, model.vram_gib, Some(&loading))?
+                .1;
+        } else if engine == "fastvideo" && !self.cfg.fv_fake {
+            let port = *self.cfg.ports.get("fastvideo").unwrap_or(&8010);
+            let argv = fastvideo::serve_argv(&ctx, None)?;
+            let env = ctx.env_of("fastvideo");
+            let make = || {
+                Sidecar::new(
+                    "fastvideo",
+                    fastvideo::KEY,
+                    argv.clone(),
+                    env.clone(),
+                    ping_probe(&format!("http://127.0.0.1:{port}/ping")),
+                )
+            };
+            load_s = self
+                .sidecars
+                .ensure(
+                    "fastvideo",
+                    fastvideo::KEY,
+                    &make,
+                    model.vram_gib,
+                    Some(&loading),
+                )?
+                .1;
+        }
+        Ok(load_s)
     }
 
     /// The llama-server sidecar (Qwen3-VL-4B-Instruct, fetched from R2 on first use) running:
@@ -793,72 +900,7 @@ impl Worker {
             Some(&|d: &str| report.detail("staging", d)),
             Some(&|| self.sidecars.stop_all()),
         )?;
-        let probe = json!({"engine": engine, "model": model.id, "prompt": "warm", "width": model.default_size.0, "height": model.default_size.1, "frames": model.frames.default});
-        let job = self.catalog.validate(&probe)?;
-        let engine_env = self.engine_env();
-        let ctx = self.ctx(self.cfg.jobs_dir.join("warm"), &engine_env, &report);
-        let mut load_s = 0.0;
-        let loading = |_: &str, t: f64| report.detail("loading", &format!("{t:.0} s"));
-        if engine == "h3" && !model.cli_only {
-            let port = *self.cfg.ports.get("h3").unwrap_or(&7861);
-            let key = flags::h3_serve_key(&job, &self.settings, &self.catalog.knobs)?;
-            let argv = flags::h3_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
-            let env = ctx.env_of("h3");
-            let make = || {
-                Sidecar::new(
-                    "h3",
-                    &key,
-                    argv.clone(),
-                    env.clone(),
-                    http_info_probe(&format!("http://127.0.0.1:{port}/api/info")),
-                )
-            };
-            load_s = self
-                .sidecars
-                .ensure("h3", &key, &make, model.vram_gib, Some(&loading))?
-                .1;
-        } else if engine == "fastwan" && !model.cli_only {
-            let port = *self.cfg.ports.get("fastwan").unwrap_or(&7862);
-            let key = flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs)?;
-            let argv = flags::fastwan_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
-            let env = ctx.env_of("fastwan");
-            let make = || {
-                Sidecar::new(
-                    "fastwan",
-                    &key,
-                    argv.clone(),
-                    env.clone(),
-                    http_info_probe(&format!("http://127.0.0.1:{port}/api/info")),
-                )
-            };
-            load_s = self
-                .sidecars
-                .ensure("fastwan", &key, &make, model.vram_gib, Some(&loading))?
-                .1;
-        } else if engine == "fastvideo" && !self.cfg.fv_fake {
-            let port = *self.cfg.ports.get("fastvideo").unwrap_or(&8010);
-            let argv = fastvideo::serve_argv(&ctx, None)?;
-            let env = ctx.env_of("fastvideo");
-            let make = || {
-                Sidecar::new(
-                    "fastvideo",
-                    fastvideo::KEY,
-                    argv.clone(),
-                    env.clone(),
-                    ping_probe(&format!("http://127.0.0.1:{port}/ping")),
-                )
-            };
-            load_s = self
-                .sidecars
-                .ensure(
-                    "fastvideo",
-                    fastvideo::KEY,
-                    &make,
-                    model.vram_gib,
-                    Some(&loading),
-                )?
-                .1;
-        }
+        let load_s = self.start_resident(engine, model, &report)?;
         report.force("done");
         Ok(
             json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged, "evicted": staged.evicted,

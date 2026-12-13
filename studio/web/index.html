@@ -59,6 +59,7 @@
           <button type="button" class="ghost small" id="pod-start">Start a pod</button>
           <button type="button" class="ghost small" id="pod-stop" hidden>Stop the pod</button>
           <button type="button" class="ghost small" id="pod-refresh">Refresh</button>
+          <label class="check" title="Stage and load the picked model as soon as the pod is ready, and when another model is picked. Never while a job, stream, segment or story is running."><input type="checkbox" id="pod-prewarm" checked> Warm the picked model</label>
           <span class="hint" id="pod-hint">A pod keeps every engine resident: no queue, no cold start, and it bills by the hour until it is stopped or reaches its cap.</span>
         </div>
       </div>

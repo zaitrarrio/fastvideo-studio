@@ -219,6 +219,11 @@ impl Sidecar {
         self.inner.lock().unwrap().ready_at
     }
 
+    /// Started and not ready yet: a load some caller is still waiting on.
+    pub fn loading(&self) -> bool {
+        self.alive() && self.ready_at().is_none()
+    }
+
     pub fn tail(&self, n: usize) -> Vec<String> {
         let g = self.inner.lock().unwrap();
         g.lines
@@ -418,6 +423,18 @@ impl SidecarManager {
                 if ready && err.is_none() {
                     return Ok((cur.clone(), 0.0));
                 }
+                // The same sidecar is still loading for another caller (a warm-up started it
+                // and a job arrived, or two requests for one model): wait for that load.
+                // Restarting here threw away minutes of it and started a second one.
+                if err.is_none() && cur.loading() {
+                    let load_s = cur.wait_ready(
+                        self.load_timeout_s,
+                        progress
+                            .map(|p| Box::new(move |t: f64| p("loading", t)) as Box<dyn Fn(f64)>)
+                            .as_deref(),
+                    )?;
+                    return Ok((cur.clone(), load_s));
+                }
                 if let Some(err) = err {
                     (self.log)(&format!(
                         "[{engine}] resident sidecar reports an error, restarting: {err}"
@@ -571,6 +588,60 @@ mod tests {
         let e = sc.wait_ready(5.0, None).unwrap_err();
         assert!(e.message.contains("fv failed to start: boom"));
         assert!(!sc.alive());
+    }
+
+    #[test]
+    fn a_second_caller_joins_a_load_in_progress() {
+        // The probe turns ready after ~0.6 s. The first caller starts the sidecar; a second
+        // caller for the same key, arriving while it loads, waits for that load: one process,
+        // never a restart.
+        let m = Arc::new(SidecarManager::new(crate::null_log(), 10.0));
+        let t0 = std::time::Instant::now();
+        let make = move || {
+            Sidecar::new(
+                "h3",
+                "a",
+                sh("trap 'exit 0' TERM; while true; do sleep 0.1; done"),
+                HashMap::new(),
+                Arc::new(move || (t0.elapsed() >= Duration::from_millis(600), None)),
+            )
+        };
+        let m1 = m.clone();
+        let first = std::thread::spawn(move || m1.ensure("h3", "a", &make, 0.0, None).unwrap());
+        // Wait until the first caller's sidecar is there and loading.
+        let loading = loop {
+            if let Some(sc) = m.get("h3") {
+                break sc;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(loading.loading());
+        let pid = loading.pid();
+        let (second, waited) = m.ensure("h3", "a", &make, 0.0, None).unwrap();
+        let (a, _) = first.join().unwrap();
+        assert_eq!((a.pid(), second.pid()), (pid, pid), "one process for both callers");
+        assert!(waited > 0.0 && !second.loading() && m.engines() == ["h3"]);
+        // Another key still restarts, loading or not.
+        let (b, _) = m
+            .ensure(
+                "h3",
+                "b",
+                &|| {
+                    Sidecar::new(
+                        "h3",
+                        "b",
+                        sh("trap 'exit 0' TERM; while true; do sleep 0.1; done"),
+                        HashMap::new(),
+                        Arc::new(|| (true, None)),
+                    )
+                },
+                0.0,
+                None,
+            )
+            .unwrap();
+        assert_ne!(b.pid(), pid);
+        m.stop_all();
     }
 
     #[test]

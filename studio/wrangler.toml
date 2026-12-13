@@ -38,6 +38,8 @@ POD_VOLUME = "bz0ofkfx45"
 POD_DISK_GB = "300"
 POD_HOURS = "4"
 POD_MIN_CUDA = "13.0"
+# Models a new pod warms at boot when the page names none ("h3-plug4,ltx25-rs"; up to three).
+POD_PREWARM = ""
 # Host RAM floor per GPU (GB): Wan 14B needs ~150 GB and RunPod also hands out 94 GB hosts.
 POD_MIN_RAM_GB = "150"
 # The Studio bucket's S3 endpoint for the pod (the endpoint's STUDIO_R2_ENDPOINT).

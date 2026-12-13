@@ -36,7 +36,7 @@
 // pods, which also need the R2 keys the RunPod secrets hold (FV_R2_* and
 // STUDIO_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY: a Vast box gets no RunPod
 // secret references). Vars: ENDPOINT_LABEL, POD_IMAGE, POD_GPU, POD_DC,
-// POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA, POD_MIN_RAM_GB,
+// POD_VOLUME, POD_DISK_GB, POD_HOURS, POD_MIN_CUDA, POD_MIN_RAM_GB, POD_PREWARM,
 // STUDIO_R2_ENDPOINT, STUDIO_R2_BUCKET.
 import catalog from "../catalog/catalog.json" with { type: "json" };
 import { HttpError } from "./errors.js";
@@ -471,8 +471,9 @@ export function warmPhaseText(s) {
   return `loading the model${s?.progress?.detail ? ` (${String(s.progress.detail).slice(0, 80)})` : ""}`;
 }
 
-// Every model the pod can warm: a fastvideo-rs one is staged and its fv-serve started; an h3 /
-// fastwan one has its weights fetched and staged (its engine starts with the first job).
+// Every model the pod can warm: its weights are fetched and staged, and a fastvideo-rs model's
+// fv-serve or an h3 / fastwan model's `serve` is started (on an idle pod), so the first job finds
+// the engine resident. ltx-rs and longlive-rs load per job: their warm-up is the weights.
 function warmable(id) {
   return catalog.models.find((m) => m.id === id && ["fastvideo", "h3", "fastwan", "longlive", "ltx"].includes(m.engine) && !m.hidden);
 }
@@ -489,7 +490,13 @@ async function podWarmStart(request, env) {
   const rec = await podRequired(env);
   let s;
   try { s = await pod(env, rec, "/warm", { method: "POST", body: { model: body.model }, timeoutMs: 30_000 }); }
-  catch (e) { if (e instanceof HttpError && e.status === 404) return json({ model: body.model, state: "ready", legacy: true }); throw e; }
+  catch (e) {
+    if (e instanceof HttpError && e.status === 404) return json({ model: body.model, state: "ready", legacy: true });
+    // The pod is working on another model, or warming one: not an error to alarm on, and the
+    // page's own warm-ahead takes it quietly (`busy: true`) and asks again later.
+    if (e instanceof HttpError && e.status === 409) return json({ error: e.message, busy: true }, 409);
+    throw e;
+  }
   return json(s, s.state === "loading" ? 202 : 200);
 }
 
@@ -556,7 +563,7 @@ export const VAST_R2_SECRETS = ["FV_R2_ENDPOINT", "FV_R2_ACCESS_KEY_ID", "FV_R2_
 // per-pod serve token, the cap, the key the pod terminates itself with (RunPod;
 // a Vast box gets CONTAINER_API_KEY from Vast), the tunnel and the studio's
 // URL to announce it to (Vast), and Cloudflare Stream for live streams.
-export function podEnv(env, settings, token, { provider = "runpod", api } = {}) {
+export function podEnv(env, settings, token, { provider = "runpod", api, prewarm } = {}) {
   const e = provider === "vast"
     ? Object.fromEntries(VAST_R2_SECRETS.map((k) => [k, env[k]]))
     : {
@@ -576,6 +583,8 @@ export function podEnv(env, settings, token, { provider = "runpod", api } = {}) 
   });
   if (provider === "runpod") e.RUNPOD_API_KEY = env.RUNPOD_API_KEY;
   if (provider === "vast") Object.assign(e, { STUDIO_TUNNEL: "cloudflared", STUDIO_API: api });
+  // The models the pod warms at boot, before anything is asked of it (worker-rs `prewarm`).
+  if (prewarm?.length) e.STUDIO_PREWARM = prewarm.join(",");
   if (env.STUDIO_R2_ENDPOINT) e.STUDIO_R2_ENDPOINT = env.STUDIO_R2_ENDPOINT;
   if (env.CF_ACCOUNT_ID && env.CF_STREAM_API_TOKEN) { e.FV_CF_ACCOUNT_ID = env.CF_ACCOUNT_ID; e.FV_CF_STREAM_API_TOKEN = env.CF_STREAM_API_TOKEN; }
   return e;
@@ -593,7 +602,7 @@ export function podCreateBody(env, settings, token, name) {
     disk: settings.disk,
     ports: ["8000/http"],
     cmd: ["serve"],
-    env: podEnv(env, settings, token),
+    env: podEnv(env, settings, token, { prewarm: settings.prewarm }),
   };
   if (settings.volume) { body.mounts = { network: [{ volumeId: settings.volume, path: "/runpod-volume" }] }; body.dataCenterIds = [settings.dc]; }
   return body;
@@ -648,9 +657,24 @@ async function offers(env, url) {
   throw new HttpError(400, "provider=runpod | vast");
 }
 
+// The models a new pod warms at boot: the request's `prewarm` (the page sends the picked model),
+// else the Worker's POD_PREWARM ("h3-plug4,ltx25-rs"). At most three, each one the pod can warm;
+// an unknown id in the request is a 400, one in POD_PREWARM is dropped.
+export function podPrewarm(env, body) {
+  const asked = body?.prewarm;
+  if (asked != null) {
+    if (!Array.isArray(asked) || asked.length > 3 || asked.some((m) => typeof m !== "string")) throw new HttpError(400, "prewarm: up to three model ids");
+    const bad = asked.find((m) => !warmable(m));
+    if (bad !== undefined) throw new HttpError(400, `prewarm: unknown or unwarmable model ${JSON.stringify(bad)}`);
+    return [...new Set(asked)];
+  }
+  return [...new Set(String(env.POD_PREWARM || "").split(/[\s,]+/).filter((m) => m && warmable(m)))].slice(0, 3);
+}
+
 async function podCreate(request, env) {
   const settings = podSettings(env);
   const body = (await readJson(request).catch(() => null)) || {};
+  settings.prewarm = podPrewarm(env, body);
   const provider = body.provider || "runpod";
   if (!["runpod", "vast"].includes(provider)) throw new HttpError(400, "provider: runpod | vast");
   if (body.hours != null) { const h = Number(body.hours); if (!(h > 0 && h <= 24)) throw new HttpError(400, "hours must be in (0, 24]"); settings.hours = h; }
@@ -668,7 +692,7 @@ async function podCreate(request, env) {
     if (!body.offer_id) throw new HttpError(400, "a Vast pod needs offer_id (from /api/offers?provider=vast)");
     const api = (env.PUBLIC_URL || new URL(request.url).origin).replace(/\/+$/, "");
     const made = await P.vastCreate(env, D, String(body.offer_id), {
-      image: settings.image, env: podEnv(env, settings, token, { provider, api }), disk: settings.disk, label: label || name,
+      image: settings.image, env: podEnv(env, settings, token, { provider, api, prewarm: settings.prewarm }), disk: settings.disk, label: label || name,
     });
     const rec = {
       provider, id: made.id, url: null, token, image: settings.image, gpu: String(body.gpu || "").slice(0, 60) || null, dc: null,

@@ -207,8 +207,8 @@ no volume, `fasth3-4step-vsa` fetching `h3-base`). Now:
   `warming` (model → `downloading | staging | loading`) and `download`; `GET /warm/<model>` carries
   `phase` and `download` while loading.
 - **Every engine's model is warmable.** `POST /warm` takes h3 / fastwan models too and fetches +
-  stages their weights (`weights_only: true` when ready; the sidecar starts with the first job,
-  whose flags decide it). A fastvideo-rs model is staged and its fv-serve started, as before.
+  stages their weights; since 2026-12-13 it also starts their engine on an idle pod ("Warm before
+  the first job" below). A fastvideo-rs model is staged and its fv-serve started, as before.
 - **The Worker exposes it to the page**: `POST /api/pod/warm {model}` (202 while loading, the
   pod's state otherwise; `ready {legacy: true}` on an older image) and `GET /api/pod/warm/<model>`
   (`none` when the pod forgot it). `POST /api/story` takes one look at the warm-up first and
@@ -230,6 +230,57 @@ no volume, `fasth3-4step-vsa` fetching `h3-base`). Now:
   not ready yet: loading the model" on every start. The Worker's look is a `GET /warm/<model>`
   now (a `POST /warm` only when the pod has no warm-up for the model), so it also works against
   a pod still running the older image.
+
+### Warm before the first job (2026-12-13)
+
+The every-model run of 2026-12-12 had the first job of a model at 90-440 s against 4-11 s warm,
+and `h3-plug4`'s first segment at 146 s against 16.5 s after it. Four changes, none of them run on
+a GPU yet (the pod and the engines here are stand-ins in the tests):
+
+- **A warm-up starts the engine.** `POST /warm` for an h3 / fastwan model used to stage the weights
+  only and answer `ready {weights_only: true}`, so the first job loaded the model. On an idle pod it
+  now starts the engine's `serve` at the recipe's defaults as well (`worker::start_resident`; `ready
+  {weights_only: false, stage_s, load_s}`), and a job whose flags give the same sidecar key finds it
+  resident. A job that arrives while the engine is still loading joins that load
+  (`SidecarManager::ensure`) instead of restarting it. ltx-rs and longlive-rs have no `serve`: their
+  warm-up is the weights (`weights_only: true`) and each job still loads the model.
+- **A warm-up never takes the GPU from work.** The pod answers `409 {busy: [...]}` when a job is
+  running or queued, or a live stream, segment stream or story is open, on another model, and when
+  another model's warm-up is in flight (one at a time: they share the disk and the GPU). A ready
+  warm-up holds while its engine is still up for that recipe (`warm_holds`).
+- **The pod warms at boot.** `STUDIO_PREWARM="model[,model…]"` warms those models in order on a
+  thread as soon as `serve` is up. The Worker sets it for a new pod from the request's `prewarm`
+  (the page sends the picked model) or its `POD_PREWARM` var; at most three, each a warmable model.
+- **The page warms the picked model** (`web/js/prewarm.js`; "Warm the picked model" in the pod
+  panel, on by default): when the pod turns ready and 1.5 s after another model is picked, it posts
+  the warm-up and shows it as "Warming ahead" above the output. It never asks while a clip is being
+  submitted, a job is queued or running, or a stream, segment or story is open, once per pod and
+  model, and it takes the pod's 409 quietly (a debug line in the log). A start that needs the model
+  joins the same warm-up.
+
+### Models without `stage` entries are staged too (2026-12-13)
+
+Only the h3-engine models had catalog `stage` entries; the others (fastvideo-rs's Wan / LTX / H3
+recipes, fastwan-rs, ltx-rs, longlive-rs) were linked to the volume and loaded through it, a
+network filesystem the loaders page at ~0.2 GB/s where `cp` reads 2-3 GB/s in parallel
+(`wan14b-plug-4step` 361 s for its first job, `ltx25-rs` 410-447 s for every job). For a model
+with no `stage` entries `WeightsResolver::ensure_model` now copies each volume tree, sub-tree or
+file it names to the container disk and points its link at the copy (`auto_units`, `stage_unit`):
+
+- up to `STUDIO_AUTO_STAGE_MAX_GB` (100) per entry, so all of `h3-base` (147 GB) stays where it is:
+  its parts are staged by the h3 models' `stage` entries, and a fastvideo-rs H3 recipe reads those
+  copies through the same link; `STUDIO_AUTO_STAGE=0` turns it off;
+- best effort: when the disk cannot hold a tree (after evicting the least recently used staged
+  trees, as explicit staging does) or a copy fails, the model stays linked to the volume and a log
+  line says so; staging never fails a model that would have loaded before;
+- the volume is only read. A part staged on its own under a tree that is linked whole to the volume
+  turns that link into a directory of links (the part to its copy, the rest to the volume); a whole
+  tree linked to the volume later keeps the staged parts; a whole staged tree replaces a directory
+  of links. `weights.rs` tests these orders, and
+  `every_catalog_model_without_stage_entries_is_served_from_the_disk` runs every such model of the
+  catalog twice over a stand-in volume.
+
+Not measured: the copy rate of each tree on a pod, and the load times after it.
 
 ## Host RAM
 

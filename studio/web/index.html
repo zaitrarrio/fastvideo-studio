@@ -4,30 +4,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FastVideo Studio</title>
-<meta name="description" content="One form for the H3, FastWan, LTX-2.5 and Wan 2.2 engines on a RunPod endpoint: pick a model, a task, a prompt, and watch the stages land.">
+<meta name="description" content="One form for the H3, FastWan, LTX-2.5 and Wan 2.2 engines on a RunPod endpoint: pick a model, a task, a prompt, and watch the phases land.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500&display=swap">
 <link rel="stylesheet" href="studio.css">
 </head>
 <body>
-<div class="wrap">
-  <header>
+<div class="app" id="app" data-size="wide">
+  <header class="topbar">
+    <button type="button" class="icon" id="side-toggle" aria-controls="view-compose" aria-expanded="true" title="Hide the form" aria-label="Hide the form"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.3"/></svg></button>
     <h1>FastVideo Studio</h1>
+    <button type="button" class="activity" id="activity" title="What is running now: opens the output" aria-live="polite"><span class="dot" id="activity-dot"></span><span id="activity-text">Idle</span></button>
     <div class="engine" aria-live="polite" role="status"><span class="dot wait" id="eng-dot"></span><span id="eng-text">Loading the catalog…</span></div>
   </header>
 
-  <div class="grid">
-    <form class="panel" id="form" autocomplete="off">
-      <div class="connect" id="unlock" hidden>
-        <h2>Unlock the studio</h2>
-        <p class="hint">Every job costs GPU time on the endpoint, so the studio asks for its shared token once and keeps it in this browser.</p>
-        <div class="row">
-          <label class="field"><span class="label">Studio token</span><input id="token" type="password" autocomplete="off" spellcheck="false"></label>
-          <button type="button" class="ghost fixed" id="unlock-go">Unlock</button>
-        </div>
-        <p class="msg bad" id="unlock-err" hidden></p>
-      </div>
+  <nav class="vtabs" id="vtabs" role="tablist" aria-label="Views"></nav>
 
-      <h2>Run on</h2>
+  <aside class="sidebar view" id="view-compose" data-view="compose" aria-label="Compose">
+    <form id="form" autocomplete="off" novalidate>
+      <div class="formscroll" id="formscroll">
+    <div class="connect" id="unlock" hidden>
+      <h2>Unlock the studio</h2>
+      <p class="hint">Every job costs GPU time on the endpoint, so the studio asks for its shared token once and keeps it in this browser.</p>
+      <div class="row">
+        <label class="field"><span class="label">Studio token</span><input id="token" type="password" autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="ghost fixed" id="unlock-go">Unlock</button>
+      </div>
+      <p class="msg bad" id="unlock-err" hidden></p>
+    </div>
+
+
+        <details class="fold" data-fold="run" open>
+          <summary><span class="ft">Run on</span><span class="fs" id="fs-run"></span></summary>
+          <div class="fb">
       <div class="modes" id="backends" role="group" aria-label="Backend">
         <button type="button" data-backend="serverless" aria-pressed="true">Serverless queue</button>
         <button type="button" data-backend="pod" aria-pressed="false">Pod</button>
@@ -62,15 +70,21 @@
         <button type="button" data-mode="story" aria-pressed="false">Story</button>
       </div>
       <p class="hint" id="mode-hint" hidden>Live streams run the fastvideo-rs models: a clip model (H3, LTX, Wan) as a clip queue, a causal one (SF-Wan, LongLive) as one continuous rollout, published to Cloudflare Stream and played here over WHEP.</p>
+          </div>
+        </details>
 
-      <h2>Model</h2>
+        <details class="fold" data-fold="model" open>
+          <summary><span class="ft">Model</span><span class="fs" id="fs-model"></span></summary>
+          <div class="fb">
       <div class="modes" id="families" role="group" aria-label="Model family"></div>
       <div class="cards" id="models" role="group" aria-label="Model"></div>
+          </div>
+        </details>
 
-      <h2>Task</h2>
+        <details class="fold" data-fold="prompt" open>
+          <summary><span class="ft">Task and prompt</span><span class="fs" id="fs-prompt"></span></summary>
+          <div class="fb">
       <div class="chips" id="tasks" role="group" aria-label="Task"></div>
-
-      <h2>Prompt</h2>
       <label class="field"><span class="label">Describe the clip</span>
         <textarea id="prompt" maxlength="2000" required></textarea></label>
       <div class="chips" id="examples" aria-label="Example prompts"></div>
@@ -78,7 +92,12 @@
         <textarea id="negative" maxlength="2000" style="min-height:64px" placeholder="What to keep out of the clip"></textarea></label>
 
       <div class="inputs" id="inputs" hidden></div>
+          </div>
+        </details>
 
+        <details class="fold" data-fold="shape" open>
+          <summary><span class="ft">Size, length, seed</span><span class="fs" id="fs-shape"></span></summary>
+          <div class="fb">
       <div class="row">
         <label class="field"><span class="label">Size</span><select id="size"></select></label>
         <label class="field"><span class="label">Length</span><select id="length"></select></label>
@@ -87,26 +106,41 @@
         <label class="field"><span class="label">Seed</span><input id="seed" type="number" min="0" step="1" placeholder="random"></label>
         <button type="button" class="ghost fixed" id="dice">New seed</button>
       </div>
+          </div>
+        </details>
 
-      <details class="adv" id="adv">
-        <summary><span>Advanced <span class="hint" id="adv-sub"></span></span></summary>
-        <div class="knobs" id="knobs"></div>
-        <div class="controls" style="padding:0 12px 12px"><button type="button" class="ghost small" id="reset">Reset to recipe</button><span class="hint" id="adv-hint">The recipe's speed settings are on by default: they are what the measurements use.</span></div>
-      </details>
+        <details class="fold adv" id="adv" data-fold="adv">
+          <summary><span class="ft">Advanced</span><span class="fs" id="adv-sub"></span></summary>
+          <div class="fb">
+            <div class="knobs" id="knobs"></div>
+            <div class="controls"><button type="button" class="ghost small" id="reset">Reset to recipe</button><span class="hint" id="adv-hint">The recipe's speed settings are on by default: they are what the measurements use.</span></div>
+          </div>
+        </details>
 
-      <button type="submit" class="primary" id="go" disabled>Generate clip</button>
-      <p class="hint" id="steps-hint"></p>
-      <p class="msg bad" id="err" hidden></p>
+        <details class="fold" data-fold="cmd">
+          <summary><span class="ft">Equivalent command</span><span class="fs">on a rented box</span></summary>
+          <div class="fb cmd-row">
+            <div class="controls"><span class="label">Equivalent command on a rented box</span><button type="button" class="ghost small" id="copy">Copy</button></div>
+            <pre class="cmd" id="cmd"></pre>
+          </div>
+        </details>
+      </div>
 
-      <div class="cmd-row">
-        <div class="controls"><span class="label">Equivalent command on a rented box</span><button type="button" class="ghost small" id="copy">Copy</button></div>
-        <pre class="cmd" id="cmd"></pre>
+      <div class="gobar">
+        <p class="msg bad" id="err" hidden></p>
+        <button type="submit" class="primary" id="go" disabled>Generate clip</button>
+        <p class="hint" id="steps-hint"></p>
       </div>
     </form>
+    <div class="resizer" id="side-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the form" tabindex="0"></div>
+  </aside>
 
-    <div class="column">
+  <main class="main" id="main">
+    <section class="view" id="view-output" data-view="output" aria-label="Output">
+      <div class="phases bar" id="phasebar" hidden></div>
+
       <section class="panel" aria-labelledby="out-h">
-        <div class="controls"><h2 id="out-h" style="flex:1">Clip</h2><span class="summary" id="summary" aria-live="polite"></span></div>
+        <div class="controls phead"><h2 id="out-h">Clip</h2><span class="ip title" id="clip-title" hidden></span><span class="summary" id="summary" aria-live="polite"></span></div>
         <div class="screen" id="screen">
           <video id="video" controls playsinline loop preload="metadata" hidden></video>
           <div class="empty" id="empty">Your clip plays here when the endpoint has uploaded it.</div>
@@ -116,118 +150,129 @@
           <span class="links" id="links"></span>
           <span class="hint" id="clip-hint"></span>
         </div>
-        <div class="stages" id="stages" aria-live="polite"></div>
+        <details class="fold sub" data-fold="stages" open>
+          <summary><span class="ft">Phases</span><span class="fs" id="fs-stages" aria-live="polite"></span></summary>
+          <div class="fb"><div class="stages" id="stages"></div></div>
+        </details>
         <p class="msg bad" id="job-err" hidden></p>
-        <div class="cmd-row" id="job-cmd-row" hidden>
-          <div class="controls"><span class="label">What the worker ran</span><button type="button" class="ghost small" id="job-copy">Copy</button></div>
-          <pre class="cmd" id="job-cmd"></pre>
-        </div>
-      </section>
-
-      <section class="panel" id="live" aria-labelledby="live-h" hidden>
-        <div class="controls"><h2 id="live-h" style="flex:1">Live</h2><span class="summary" id="live-summary" aria-live="polite"></span></div>
-        <div class="screen" id="live-screen">
-          <video id="live-video" autoplay playsinline muted controls></video>
-        </div>
-        <div id="live-dvr" hidden><div id="live-player" aria-label="Recording of the live stream"></div></div>
-        <div class="cp-bar" id="live-rec-bar" hidden>
-          <button type="button" id="live-rewind" disabled title="Play what has aired; drag back to any point">⏪ Rewind</button>
-          <span id="live-rec-text" class="hint" aria-live="polite"></span>
-        </div>
-        <p class="hint" id="live-text" aria-live="polite">No stream.</p>
-        <label class="field"><span class="label" id="steer-label">Next prompt</span>
-          <textarea id="steer" maxlength="2000" style="min-height:64px" placeholder="Where the stream goes next"></textarea></label>
-        <div class="row" id="steer-seconds-row" hidden>
-          <label class="field"><span class="label">Clip length (seconds; blank: the session's default)</span><input id="steer-seconds" type="number" step="0.5" min="1" placeholder="e.g. 5"></label>
-        </div>
-        <div class="controls">
-          <button type="button" class="ghost small" id="live-steer" disabled>Switch prompt</button>
-          <button type="button" class="ghost small" id="live-pause" disabled>Pause</button>
-          <button type="button" class="ghost small" id="live-resume" disabled>Resume</button>
-          <button type="button" class="ghost small" id="live-reset" disabled>Reset (scene cut)</button>
-          <button type="button" class="ghost small" id="live-stop" disabled>Stop</button>
-        </div>
-        <p class="msg bad" id="live-err" hidden></p>
-      </section>
-
-      <section class="panel" id="segments" aria-labelledby="seg-h" hidden>
-        <div class="controls"><h2 id="seg-h" style="flex:1">Segments</h2><span class="summary" id="seg-summary" aria-live="polite"></span></div>
-        <div id="seg-player" aria-label="Segments player"></div>
-        <p class="hint" id="seg-text" aria-live="polite">No stream. Pick a fastvideo-rs model, write the first segment's prompt and press Next segment: each segment continues the one before it, and they play back to back.</p>
-        <div class="row">
-          <label class="field"><span class="label">Segment length (s)</span><input id="seg-seconds" type="number" step="0.5" min="0.5" max="30" value="6"></label>
-          <label class="field"><span class="label">Scene cut on the next segment</span><select id="seg-reset"><option value="">No: continue</option><option value="1">Yes: start afresh</option></select></label>
-        </div>
-        <div class="controls">
-          <button type="button" class="ghost small" id="seg-next" disabled>Next segment</button>
-          <button type="button" class="ghost small" id="seg-close" disabled>Close the stream</button>
-        </div>
-        <div class="history" id="seg-list"></div>
-        <p class="msg bad" id="seg-err" hidden></p>
-      </section>
-
-      <section class="panel" id="story" aria-labelledby="story-h" hidden>
-        <div class="controls"><h2 id="story-h" style="flex:1">Story</h2><span class="summary" id="story-summary" aria-live="polite"></span></div>
-        <div id="story-player" aria-label="Story player"></div>
-        <p class="hint" id="story-text" aria-live="polite"></p>
-        <div id="story-form">
-          <label class="field" id="story-resume-row" hidden><span class="label">Resume a saved story (its world, cast and ledger go on; the first segment renders from text)</span><select id="story-resume"><option value="">A new story</option></select></label>
-          <label class="field"><span class="label">Title</span><input id="story-title" type="text" maxlength="200" placeholder="Harbor Lights"></label>
-          <label class="field"><span class="label">World bible: the premise (up to 50,000 characters; it never reaches the video model)</span><textarea id="story-premise" rows="5" maxlength="50000" placeholder="Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port."></textarea></label>
-          <div class="writers" id="story-writers">
-            <div class="row">
-              <label class="field"><span class="label">Genre <span class="hint">optional</span></span><input id="story-genre" type="text" maxlength="200" placeholder="noir thriller"></label>
-              <label class="field"><span class="label">Tone <span class="hint">optional</span></span><input id="story-tone" type="text" maxlength="200" placeholder="dry, tense, quiet"></label>
-              <button type="button" class="ghost small fixed" id="story-develop" disabled>Develop the bible</button>
-            </div>
-            <p class="hint" id="story-writers-hint">The writers' room turns the premise into a title, logline, synopsis, style line and the cards below. You can edit every card after.</p>
-            <div id="story-bible-out" hidden>
-              <p class="logline" id="story-logline"></p>
-              <details class="info"><summary>Synopsis <span class="hint">never reaches the video model</span></summary><div class="body">
-                <p id="story-synopsis" class="synopsis"></p>
-                <div class="controls"><button type="button" class="ghost small" id="story-synopsis-add">Add the synopsis to the premise</button><button type="button" class="ghost small" id="story-undo" hidden>Undo: the cards before</button></div>
-              </div></details>
-            </div>
+        <details class="fold sub" data-fold="jobcmd" id="job-cmd-row" hidden>
+          <summary><span class="ft">What the worker ran</span></summary>
+          <div class="fb cmd-row">
+            <div class="controls"><span class="label">What the worker ran</span><button type="button" class="ghost small" id="job-copy">Copy</button></div>
+            <pre class="cmd" id="job-cmd"></pre>
           </div>
-          <label class="field"><span class="label">Style, added to every segment</span><input id="story-style" type="text" maxlength="600" placeholder="35mm film, anamorphic, sodium-vapour light, heavy rain."></label>
-          <div class="bible" id="story-bible">
-            <p class="hint">The cards. Each card's descriptor is spliced into every segment the card is in, word for word, after its name: it is the only appearance the video model reads. Notes are for you.</p>
-            <div class="group"><h3>Cast</h3><div class="ecards" id="story-cards-character"></div><button type="button" class="ghost small" data-add="character">+ Character</button></div>
-            <div class="group"><h3>Locations</h3><div class="ecards" id="story-cards-location"></div><button type="button" class="ghost small" data-add="location">+ Location</button></div>
-            <div class="group"><h3>Props</h3><div class="ecards" id="story-cards-prop"></div><button type="button" class="ghost small" data-add="prop">+ Prop</button></div>
-            <details class="info"><summary>Paste the cast as text <span class="hint">optional</span></summary><div class="body">
-              <label class="field"><span class="label"><code>id | kind | name | descriptor</code>, one a line (kind: character, location or prop)</span><textarea id="story-cast" rows="3" placeholder="mara | character | Mara | a wiry woman in her thirties, cropped silver hair, oil-stained green flight jacket&#10;harbor | location | the harbor | a rain-slick stone harbor at night, fishing boats knocking together"></textarea></label>
-              <div class="controls"><button type="button" class="ghost small" id="story-cast-import">Add as cards</button><span class="hint" id="story-cast-hint"></span></div>
+        </details>
+      </section>
+
+    <section class="panel" id="live" aria-labelledby="live-h" hidden>
+      <div class="controls"><h2 id="live-h" style="flex:1">Live</h2><span class="summary" id="live-summary" aria-live="polite"></span></div>
+      <div class="phases" id="live-phases" hidden></div>
+      <div class="screen" id="live-screen">
+        <video id="live-video" autoplay playsinline muted controls></video>
+      </div>
+      <div id="live-dvr" hidden><div id="live-player" aria-label="Recording of the live stream"></div></div>
+      <div class="cp-bar" id="live-rec-bar" hidden>
+        <button type="button" id="live-rewind" disabled title="Play what has aired; drag back to any point">⏪ Rewind</button>
+        <span id="live-rec-text" class="hint" aria-live="polite"></span>
+      </div>
+      <p class="hint" id="live-text" aria-live="polite">No stream.</p>
+      <label class="field"><span class="label" id="steer-label">Next prompt</span>
+        <textarea id="steer" maxlength="2000" style="min-height:64px" placeholder="Where the stream goes next"></textarea></label>
+      <div class="row" id="steer-seconds-row" hidden>
+        <label class="field"><span class="label">Clip length (seconds; blank: the session's default)</span><input id="steer-seconds" type="number" step="0.5" min="1" placeholder="e.g. 5"></label>
+      </div>
+      <div class="controls">
+        <button type="button" class="ghost small" id="live-steer" disabled>Switch prompt</button>
+        <button type="button" class="ghost small" id="live-pause" disabled>Pause</button>
+        <button type="button" class="ghost small" id="live-resume" disabled>Resume</button>
+        <button type="button" class="ghost small" id="live-reset" disabled>Reset (scene cut)</button>
+        <button type="button" class="ghost small" id="live-stop" disabled>Stop</button>
+      </div>
+      <p class="msg bad" id="live-err" hidden></p>
+    </section>
+
+    <section class="panel" id="segments" aria-labelledby="seg-h" hidden>
+      <div class="controls"><h2 id="seg-h" style="flex:1">Segments</h2><span class="summary" id="seg-summary" aria-live="polite"></span></div>
+      <div class="phases" id="seg-phases" hidden></div>
+      <div id="seg-player" aria-label="Segments player"></div>
+      <p class="hint" id="seg-text" aria-live="polite">No stream. Pick a fastvideo-rs model, write the first segment's prompt and press Next segment: each segment continues the one before it, and they play back to back.</p>
+      <div class="row">
+        <label class="field"><span class="label">Segment length (s)</span><input id="seg-seconds" type="number" step="0.5" min="0.5" max="30" value="6"></label>
+        <label class="field"><span class="label">Scene cut on the next segment</span><select id="seg-reset"><option value="">No: continue</option><option value="1">Yes: start afresh</option></select></label>
+      </div>
+      <div class="controls">
+        <button type="button" class="ghost small" id="seg-next" disabled>Next segment</button>
+        <button type="button" class="ghost small" id="seg-close" disabled>Close the stream</button>
+      </div>
+      <div class="history" id="seg-list"></div>
+      <p class="msg bad" id="seg-err" hidden></p>
+    </section>
+
+    <section class="panel" id="story" aria-labelledby="story-h" hidden>
+      <div class="controls"><h2 id="story-h" style="flex:1">Story</h2><span class="summary" id="story-summary" aria-live="polite"></span></div>
+      <div class="phases" id="story-phases" hidden></div>
+      <div id="story-player" aria-label="Story player"></div>
+      <p class="hint" id="story-text" aria-live="polite"></p>
+      <div id="story-form">
+        <label class="field" id="story-resume-row" hidden><span class="label">Resume a saved story (its world, cast and ledger go on; the first segment renders from text)</span><select id="story-resume"><option value="">A new story</option></select></label>
+        <label class="field"><span class="label">Title</span><input id="story-title" type="text" maxlength="200" placeholder="Harbor Lights"></label>
+        <label class="field"><span class="label">World bible: the premise (up to 50,000 characters; it never reaches the video model)</span><textarea id="story-premise" rows="5" maxlength="50000" placeholder="Noir thriller. Mara has one night to smuggle her brother out of a rain-soaked port."></textarea></label>
+        <div class="writers" id="story-writers">
+          <div class="row">
+            <label class="field"><span class="label">Genre <span class="hint">optional</span></span><input id="story-genre" type="text" maxlength="200" placeholder="noir thriller"></label>
+            <label class="field"><span class="label">Tone <span class="hint">optional</span></span><input id="story-tone" type="text" maxlength="200" placeholder="dry, tense, quiet"></label>
+            <button type="button" class="ghost small fixed" id="story-develop" disabled>Develop the bible</button>
+          </div>
+          <p class="hint" id="story-writers-hint">The writers' room turns the premise into a title, logline, synopsis, style line and the cards below. You can edit every card after.</p>
+          <div id="story-bible-out" hidden>
+            <div class="logline ip" id="story-logline"></div>
+            <details class="info"><summary>Synopsis <span class="hint">never reaches the video model</span></summary><div class="body">
+              <div id="story-synopsis" class="synopsis ip"></div>
+              <div class="controls"><button type="button" class="ghost small" id="story-synopsis-add">Add the synopsis to the premise</button><button type="button" class="ghost small" id="story-undo" hidden>Undo: the cards before</button></div>
             </div></details>
           </div>
-          <div class="row">
-            <label class="field"><span class="label">Segment length (s)</span><input id="story-seconds" type="number" step="0.5" min="2" max="15" value="5"></label>
-            <label class="field"><span class="label">Plan ahead</span><input id="story-lookahead" type="number" min="1" max="4" value="2"></label>
-            <label class="field"><span class="label">Pause when unwatched</span><input id="story-buffer" type="number" min="1" max="8" value="2"></label>
-            <label class="field"><span class="label">Size</span><select id="story-res"><option value="480p">480p (fast)</option><option value="768p">768p</option></select></label>
-            <label class="field"><span class="label">Shape</span><select id="story-aspect"><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label>
-            <label class="field"><span class="label">Prompt model</span><select id="story-upsample"><option value="1">Write each segment (Qwen3-VL)</option><option value="">Use the directions as written</option></select></label>
-          </div>
-          <details class="info"><summary>A script instead of a free story <span class="hint">optional</span></summary><div class="body">
-            <label class="field"><span class="label">One beat a line; <code>! </code> before a beat uses it as the prompt as written</span><textarea id="story-script" rows="4"></textarea></label>
-            <label class="field"><span class="label">At the end of the script</span><select id="story-onend"><option value="stop">Stop</option><option value="loop">Loop</option><option value="continue">Go on as a free story</option></select></label>
+        </div>
+        <label class="field"><span class="label">Style, added to every segment</span><input id="story-style" type="text" maxlength="600" placeholder="35mm film, anamorphic, sodium-vapour light, heavy rain."></label>
+        <div class="bible" id="story-bible">
+          <p class="hint">The cards. Each card's descriptor is spliced into every segment the card is in, word for word, after its name: it is the only appearance the video model reads. Notes are for you. <b>Edit</b> opens a card in place; nothing changes until you save.</p>
+          <div class="group"><h3>Cast</h3><div class="ecards" id="story-cards-character"></div><button type="button" class="ghost small" data-add="character">+ Character</button></div>
+          <div class="group"><h3>Locations</h3><div class="ecards" id="story-cards-location"></div><button type="button" class="ghost small" data-add="location">+ Location</button></div>
+          <div class="group"><h3>Props</h3><div class="ecards" id="story-cards-prop"></div><button type="button" class="ghost small" data-add="prop">+ Prop</button></div>
+          <details class="info"><summary>Paste the cast as text <span class="hint">optional</span></summary><div class="body">
+            <label class="field"><span class="label"><code>id | kind | name | descriptor</code>, one a line (kind: character, location or prop)</span><textarea id="story-cast" rows="3" placeholder="mara | character | Mara | a wiry woman in her thirties, cropped silver hair, oil-stained green flight jacket&#10;harbor | location | the harbor | a rain-slick stone harbor at night, fishing boats knocking together"></textarea></label>
+            <div class="controls"><button type="button" class="ghost small" id="story-cast-import">Add as cards</button><span class="hint" id="story-cast-hint"></span></div>
           </div></details>
-          <div class="controls"><button type="button" class="ghost small" id="story-start" disabled>Start story</button></div>
         </div>
-        <div id="story-live" hidden>
-          <div class="row">
-            <label class="field" style="flex:1"><span class="label">Steer: the next segment turns toward it</span><input id="story-direction" type="text" maxlength="500" placeholder="Mara spots a lighthouse and runs for it"></label>
-            <button type="button" class="ghost small" id="story-steer" disabled>Steer</button>
-            <button type="button" class="ghost small" id="story-stop" disabled>Stop</button>
-          </div>
+        <div class="row">
+          <label class="field"><span class="label">Segment length (s)</span><input id="story-seconds" type="number" step="0.5" min="2" max="15" value="5"></label>
+          <label class="field"><span class="label">Plan ahead</span><input id="story-lookahead" type="number" min="1" max="4" value="2"></label>
+          <label class="field"><span class="label">Pause when unwatched</span><input id="story-buffer" type="number" min="1" max="8" value="2"></label>
+          <label class="field"><span class="label">Size</span><select id="story-res"><option value="480p">480p (fast)</option><option value="768p">768p</option></select></label>
+          <label class="field"><span class="label">Shape</span><select id="story-aspect"><option value="16:9">16:9</option><option value="9:16">9:16</option><option value="1:1">1:1</option></select></label>
+          <label class="field"><span class="label">Prompt model</span><select id="story-upsample"><option value="1">Write each segment (Qwen3-VL)</option><option value="">Use the directions as written</option></select></label>
         </div>
-        <div class="history" id="story-list"></div>
-        <details class="info" id="story-log-d"><summary>Events</summary><div class="body"><div class="history" id="story-log"></div></div></details>
-        <p class="msg bad" id="story-err" hidden></p>
-      </section>
+        <details class="info"><summary>A script instead of a free story <span class="hint">optional</span></summary><div class="body">
+          <label class="field"><span class="label">One beat a line; <code>! </code> before a beat uses it as the prompt as written</span><textarea id="story-script" rows="4"></textarea></label>
+          <label class="field"><span class="label">At the end of the script</span><select id="story-onend"><option value="stop">Stop</option><option value="loop">Loop</option><option value="continue">Go on as a free story</option></select></label>
+        </div></details>
+        <div class="controls"><button type="button" class="ghost small" id="story-start" disabled>Start story</button></div>
+      </div>
+      <div id="story-live" hidden>
+        <div class="row">
+          <label class="field" style="flex:1 1 260px"><span class="label">Steer: the next segment turns toward it</span><input id="story-direction" type="text" maxlength="500" placeholder="Mara spots a lighthouse and runs for it"></label>
+          <button type="button" class="ghost fixed" id="story-steer" disabled>Steer</button>
+          <button type="button" class="ghost fixed" id="story-stop" disabled>Stop</button>
+        </div>
+      </div>
+      <div class="history" id="story-list"></div>
+      <details class="info" id="story-log-d"><summary>Events</summary><div class="body"><div class="history" id="story-log"></div></div></details>
+      <p class="msg bad" id="story-err" hidden></p>
+    </section>
+    </section>
 
-      <section class="panel" aria-labelledby="queue-h">
-        <div class="qhead"><h2 id="queue-h">Queue</h2><span class="hint" id="queue-sub"></span></div>
+    <section class="view panel" id="view-queue" data-view="queue" aria-labelledby="queue-h">
+      <header class="vhead"><h2 id="queue-h">Queue</h2><span class="hint vsub" id="queue-sub"></span><span class="vtools"></span></header>
+      <div class="vbody">
         <div class="queue" id="queue"><p class="hint">Unlock the studio to see its jobs.</p></div>
         <div class="controls qctl">
           <label class="check"><input type="checkbox" id="queue-all"> Show finished</label>
@@ -236,21 +281,48 @@
           <button type="button" class="ghost small" id="queue-stop" title="Cancel every queued and running job">Cancel all</button>
         </div>
         <p class="msg note" id="queue-msg" hidden></p>
-      </section>
+      </div>
+    </section>
 
-      <section class="panel" aria-labelledby="hist-h">
-        <h2 id="hist-h">This session</h2>
+    <section class="view panel" id="view-session" data-view="session" aria-labelledby="hist-h">
+      <header class="vhead"><h2 id="hist-h">This session</h2><span class="hint vsub" id="hist-sub"></span><span class="vtools"></span></header>
+      <div class="vbody">
         <div class="history" id="history"></div>
-        <details class="info" id="info">
-          <summary>Endpoint <span class="hint" id="info-sub"></span></summary>
-          <div class="body">
-            <dl class="kv" id="info-kv"></dl>
-            <div class="controls"><button type="button" class="ghost small" id="info-go">Refresh</button><span class="hint" id="info-hint">Runs <code>op: info</code> on a worker (starts one when none is up).</span></div>
-          </div>
-        </details>
-      </section>
-    </div>
-  </div>
+      </div>
+    </section>
+
+    <section class="view panel" id="view-log" data-view="log" aria-labelledby="log-h">
+      <header class="vhead"><h2 id="log-h">Log</h2><span class="hint vsub" id="log-sub"></span><span class="vtools"></span></header>
+      <div class="vbody">
+        <div class="controls logbar">
+          <label class="inline">Level <select id="log-level"><option value="debug">All</option><option value="info" selected>Info and up</option><option value="warn">Warnings and errors</option><option value="error">Errors</option></select></label>
+          <label class="inline">Source <select id="log-source"><option value="">Every source</option></select></label>
+          <input type="search" id="log-text" placeholder="Filter: a job id, a phase, a word" aria-label="Filter the log">
+          <label class="check" title="Also record every request that succeeds, the page's polls included"><input type="checkbox" id="log-verbose"> Record polls</label>
+          <button type="button" class="ghost small" id="log-copy">Copy JSON lines</button>
+          <button type="button" class="ghost small" id="log-save">Download</button>
+          <button type="button" class="ghost small" id="log-clear">Clear</button>
+        </div>
+        <div class="log" id="log" role="log" aria-label="Events, newest first"></div>
+      </div>
+    </section>
+
+    <section class="view panel" id="view-endpoint" data-view="endpoint" aria-labelledby="info-h">
+      <header class="vhead"><h2 id="info-h">Endpoint</h2><span class="hint vsub" id="info-sub"></span><span class="vtools"></span></header>
+      <div class="vbody" id="info">
+        <dl class="kv" id="info-kv"></dl>
+        <div class="controls"><button type="button" class="ghost small" id="info-go">Refresh</button><span class="hint" id="info-hint">Runs <code>op: info</code> on a worker (starts one when none is up).</span></div>
+      </div>
+    </section>
+  </main>
+
+  <aside class="dock" id="dock" aria-label="Pinned views"></aside>
+
+  <footer class="statusbar" id="statusbar">
+    <button type="button" id="sb-phase" title="What is running now: opens the output">Idle</button>
+    <span id="sb-queue"></span>
+    <button type="button" id="sb-log" title="The newest log line: opens the log"></button>
+  </footer>
 </div>
 <script type="module" src="js/app.js"></script>
 </body>

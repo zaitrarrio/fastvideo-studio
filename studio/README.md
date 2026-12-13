@@ -8,13 +8,88 @@ holds the RunPod key and proxies the jobs API.
 ```
 studio/
   worker.js          the Worker: static assets + /api/* (no framework; one npm dependency, the Anthropic SDK for the writers' room)
+  log.js             the Worker's request log: one JSON line per /api/* request
   wrangler.toml      bindings: assets (web/), R2 bucket UPLOADS, vars
-  web/               the page: index.html, studio.css, js/{catalog,api,form,player,session,app}.js
+  web/               the page: index.html, studio.css, js/{catalog,api,form,player,session,app}.js,
+                     js/layout.js (the shell), js/log.js + js/phases.js (the log and the phase updates),
+                     js/inplace.js (Edit, then Save or Cancel)
   tests/             node --test unit tests, the Playwright screenshot check, the mock server
   docs/              screenshots from the mock (light, dark, phone)
 ```
 
 ![light](docs/screenshot-light.png)
+
+## The layout
+
+The page is an app shell that fills the window (`web/js/layout.js`); nothing scrolls but the region
+you are reading.
+
+| Screen | What it shows |
+|---|---|
+| wide, 1360 px and up | the form as a **sidebar**, the views as **tabs** over the active one, and a **dock** on the right holding the pinned views, stacked (Queue and This session to begin with) |
+| medium, 760 px and up | the sidebar and the tabs; the pinned views are tabs again |
+| narrow, a phone | one view at a time, the form among them (Compose), with the tabs along the bottom |
+
+- **Views**: Output (the clip, live stream, segments or story of the mode), Queue, This session, Log,
+  Endpoint. The Queue's tab counts its unfinished jobs, the Log's the warnings and errors not yet seen.
+- **Pin** (the pin in a view's header, on a wide screen) moves a view from the tabs into the dock, where
+  it stays in sight beside whatever tab is open; pin again to send it back. A docked view **collapses**
+  to its header with the chevron.
+- **The sidebar** folds away with the button left of the title, and its right edge drags (or takes the
+  arrow keys when focused; a double click resets it). Generate stays at its foot whatever is scrolled.
+- **Folds**: each part of the form (Run on, Model, Task and prompt, Size / length / seed, Advanced, the
+  equivalent command) and of the clip (Phases, what the worker ran) closes to one line that says what
+  it holds: the model's name, the size and seed, the running phase.
+- **In place**: a value that is read more than it is changed shows as text with **Edit**; Edit opens its
+  field where it stands, with **Save** and **Cancel** (Enter or Ctrl/⌘ + Enter saves, Escape cancels),
+  and nothing changes before Save. A clip's name, the story's logline and synopsis, and every card of
+  the bible work this way; a story does not start over a card still open.
+- Generating brings the Output forward, on a phone from the form's tab. The pins, the open tab, what is
+  collapsed, the folds and the sidebar's width are kept in `localStorage` (`studio.layout`).
+
+![wide](docs/screenshot-wide.png)
+
+## The log and the phases
+
+Everything that happens is one structured record (`web/js/log.js`):
+
+```json
+{"seq":14,"ts":"2026-12-13T20:16:41.076Z","level":"info","source":"job","event":"phase.changed",
+ "msg":"Clip rp-1: Denoise → Decode after 36.6 s · 40 / 124","activity":"clip","job":"rp-1",
+ "from":"denoising","to":"decoding","ms":36610,"elapsed_ms":61240,"model":"fasth3-v2","backend":"serverless"}
+```
+
+- **What is recorded**: a request that changed something (`request.ok`) or failed (`request.failed`,
+  with the Worker's `X-Request-Id` as `rid`), a job submitted, every **phase** an activity moves through,
+  a pod asked for, a stream opened or commanded, a segment asked for, the pod's own story events under
+  their names (`segment.ready`, `direction.accepted`), the queue cleared, an error the page showed, a
+  script error. Never the token, a prompt's media or a request body; secret-looking fields are masked.
+- **Phases** (`web/js/phases.js`): a clip job's are the worker's stages; a warm-up's are download,
+  stage, load; a pod's boot, tunnel, serve, ready; a stream's first frames, live, ended; a segment's
+  and a story's their states. A change of phase is a `phase.changed` record with `from`, `to`, `ms`
+  (how long `from` took) and `elapsed_ms`; a finished job's carries the worker's `timings`. The page
+  sees a job through its polls (every 2 s), so stages that came and went between two polls are named
+  in `skipped`, not timed: the worker's own seconds are in `timings`.
+- **Where it shows**: the chip in the header and the left of the status bar are the phase running now;
+  the right of the status bar is the newest record; a pod coming up and a model warming are steps
+  above the output; segments and story parts are a chip each. The **Log** view lists the records
+  newest first, each opening to its fields, with a level floor, a source and a word filter, Copy and
+  Download as JSON lines, and Clear. The last 400 are kept across a reload (`studio.log`). *Record
+  polls* also keeps every read that succeeds.
+
+![log](docs/screenshot-log.png)
+
+The Worker logs too (`log.js`): one JSON line per `/api/*` request, which Workers Logs indexes by field.
+
+```json
+{"ts":"2026-12-13T20:16:37.053Z","level":"info","event":"http.request","rid":"8f3c…","method":"POST",
+ "route":"/api/jobs","status":202,"ms":184,"job":"rp-1","backend":"serverless","engine":"h3","model":"fasth3-v2","task":"t2v"}
+```
+
+`route` is the path with its ids taken out (`/api/jobs/:id`), the ids are fields of their own. A 5xx is
+`error`, a 4xx `warn`, a change `info`, a read `debug`; the variable `LOG_LEVEL` (default `info`) is the
+floor, so the page's polls are logged only at `debug`. Every API answer carries `X-Request-Id`
+(Cloudflare's ray id when there is one), the same id as the line's `rid` and the page's.
 
 ## What the page does
 
@@ -70,6 +145,7 @@ studio/
 | `GET /api/story/writers` | who writes the bible: `{available, provider?, model?, why}` from the Worker's own LLM keys |
 | `POST /api/story/bible` | `{premise, genre?, tone?, style?, provider?, model?}` → `{bible, provider, model, usage}`: title, logline, synopsis, style and cards for the cast, locations and props, written by the Worker's model (no pod); 503 without a key, 422 on a refusal |
 
+Every answer carries `X-Request-Id` and is one line in the Worker's log (above).
 Every route but the catalog needs `Authorization: Bearer <STUDIO_TOKEN>`;
 POSTs with a foreign `Origin` are refused (403); API responses carry
 `Cache-Control: no-store`. The page sends images up to 6 MiB inline as
@@ -157,10 +233,15 @@ node tests/screenshot.cjs             # Playwright: unlock, H3 → FastH3 V2 →
                                       # for the clip; writes docs/screenshot-{light,dark,phone}.png
 node tests/screenshot.cjs --family fastwan   # the form regenerates for FastWan (no screenshots)
 node tests/screenshot.cjs --family ltx       # … and for LTX-2.5
+node tests/screenshot.cjs --layout           # the shell at 1600, 1000 and 390 px: dock, pins, tabs, folds,
+                                             # the log and its phase records, in-place edits, a reload;
+                                             # writes docs/screenshot-{wide,log}.png
+node tests/screenshot.cjs --queue | --story | --live | --segments   # each mode's flow
 ```
 
 The Playwright check needs Chromium available to `require("playwright")`;
-it fails on page errors and on any horizontal overflow at phone width.
+it fails on page errors and on any horizontal overflow, of the page or of a region inside it, at
+every size it visits.
 
 ## Known limits
 

@@ -1,6 +1,8 @@
 // FastVideo Studio: wiring. State at the top, small named functions, fetch
 // polling; the form is generated from the catalog (form.js), the clip panel
-// is player.js, the history is session.js, the Worker's API is api.js.
+// is player.js, the history is session.js, the Worker's API is api.js. The
+// shell (sidebar, tabs, dock) is layout.js; what happens is recorded by
+// log.js and phases.js; values edited where they stand are inplace.js.
 import * as api from "./api.js";
 import { families, familyById, modelById, defaultModel, modelsForFamily, taskLabel, taskSpec, knobDef, inlineLimit, liveOk, segmentsOk, storyOk, unfitReason } from "./catalog.js";
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
@@ -13,6 +15,10 @@ import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
 import { warmText, warmLabel, podDownloadText } from "./warm.js";
 import { renderQueue, queueSummary, clearSummary, clearedIds, isActive as jobActive } from "./queue.js";
+import { createLog, renderLog, filterEntries, toJsonl, SOURCES } from "./log.js";
+import { clipPhase, warmPhase, podPhase, streamPhase, segmentPhase, storyPhase, createTracker, stepsFor, stepsHtml, phaseLine, transitionText, skippedStages, POD_STEPS, WARM_STEPS, STREAM_STEPS } from "./phases.js";
+import { mount as mountLayout } from "./layout.js";
+import { inplaceText, inplaceRecord } from "./inplace.js";
 
 const $ = (id) => document.getElementById(id);
 const FORM_KEY = "studio.form";
@@ -27,6 +33,8 @@ const POLL_MS = 2000;
 const HEALTH_MS = 15000;
 const QUEUE_MS = 4000;     // while a job is queued or running
 const QUEUE_ALL_KEY = "studio.queue.all";
+const LOG_LEVEL_KEY = "studio.log.level";
+const LOG_VERBOSE_KEY = "studio.log.verbose";
 const EXAMPLES = [
   ["Fox at dawn", "A red fox trots through fresh snow in a birch forest at dawn, its breath steaming, low golden sunlight, shallow depth of field; snow crunches softly under its paws and a distant woodpecker taps.", "nature"],
   ["Rain street", "Cinematic tracking shot along a rain-soaked Tokyo side street at night, neon signs doubled in the puddles, a woman in a yellow raincoat walking away from camera, anamorphic flares, 35 mm film grain.", "cinematic"],
@@ -68,6 +76,102 @@ const S = {
   recClips: [], review: false, recEnded: false, recMuted: true,
   cardLimit: CARD_LIMIT, // 0 = every model of the family
 };
+
+// ---- the log and the phases (log.js, phases.js) --------------------------------------
+// Everything that happens is one structured record: a request that changed or failed something, a
+// job submitted, every phase an activity moves through (with how long the last one took), a pod or
+// stream changing state. The Log view lists them; the header's chip and the status bar show the
+// phase that is running now.
+const log = createLog({ store: { get: (k) => api.store(k), set: (k, v) => api.store(k, v), defer: true } });
+const T = createTracker();
+const logUi = { level: ["debug", "info", "warn", "error"].includes(api.store(LOG_LEVEL_KEY)) ? api.store(LOG_LEVEL_KEY) : "info", source: "", text: "", open: new Set(), unseen: { warn: 0, error: 0 }, verbose: api.store(LOG_VERBOSE_KEY) === "1" };
+let lastApiError = { text: "", at: 0 };
+api.observe(({ method, path, status, ms, error, rid }) => {
+  const route = path.split("?")[0];
+  if (error) {
+    lastApiError = { text: error, at: Date.now() };
+    log.add(status >= 400 && status < 500 ? "warn" : "error", "api", "request.failed", `${method} ${route} → ${status || "unreachable"}: ${error}`, { method, path: route, status, ms, rid });
+  } else if (method !== "GET" && !route.endsWith("/ack")) log.info("api", "request.ok", `${method} ${route} → ${status}`, { method, path: route, status, ms, rid });
+  else if (logUi.verbose) log.debug("api", "request.ok", `${method} ${route} → ${status}`, { method, path: route, status, ms, rid });
+});
+const ID_FIELD = { clip: "job", warm: "model", pod: "pod", stream: "stream", segment: "segment", story: "story" };
+// A phase (phases.js) is tracked; a change of phase is logged with the time the last one took.
+function trackPhase(phase, extra) {
+  const tr = T.update(phase);
+  if (tr) {
+    const level = tr.state === "failed" ? (tr.to === "cancelled" ? "warn" : "error") : "info";
+    // The page sees a job through its polls: stages that came and went between two of them are named, not timed.
+    const skipped = tr.activity === "clip" ? skippedStages(tr.from, tr.to) : [];
+    log.add(level, tr.source, "phase.changed", transitionText(tr), { activity: tr.activity, [ID_FIELD[tr.activity] || "id"]: tr.id || undefined, from: tr.from, to: tr.to, ms: tr.ms, elapsed_ms: tr.elapsed_ms, detail: tr.detail || undefined, skipped: skipped.length ? skipped : undefined, ...(extra || {}) });
+  }
+  renderActivity();
+}
+// What a finished job's record carries beyond its phase.
+function jobExtra(it) {
+  const o = it?.output;
+  if (!it || it.status !== "COMPLETED" || !o) return { model: it?.model, backend: it?.backend };
+  return { model: it.model, backend: it.backend, timings: o.timings, width: o.width, height: o.height, frames: o.frames, seed: o.seed, gpu: o.worker?.gpu, image: o.worker?.image };
+}
+// A session item changes through here, so its phase is tracked with it.
+function setItem(id, patch) {
+  S.items = updateHistory(S.items, id, patch);
+  const it = findItem(S.items, id);
+  if (it) trackPhase(clipPhase(it), jobExtra(it));
+}
+// An error the page shows is logged once, unless it is the request failure the log already has.
+const said = {};
+function logShown(source, m) {
+  if (m && said[source] !== m && !(lastApiError.text && m.includes(lastApiError.text) && Date.now() - lastApiError.at < 3000)) log.warn(source, "error.shown", m);
+  said[source] = m || "";
+}
+function renderActivity() {
+  const p = T.current(), line = phaseLine(p);
+  $("activity-text").textContent = line; $("activity").classList.toggle("on", !!p);
+  $("sb-phase").textContent = line; $("sb-phase").classList.toggle("on", !!p);
+  renderPhasebar();
+}
+// Above the output: the pod coming up and a model warming, step by step, while either is under way.
+function renderPhasebar() {
+  const groups = [];
+  if (S.backend === "pod") { const p = podPhase(S.pod); if (p.state === "active") groups.push(stepsHtml(stepsFor(POD_STEPS, p.key, { detail: p.detail }), "Pod")); }
+  if (S.warm?.state === "loading" && S.warmModel) { const w = warmPhase(S.warmModel, S.warm); groups.push(stepsHtml(stepsFor(WARM_STEPS, w.key, { detail: w.detail }), `Warm-up · ${S.warmModel}`)); }
+  $("phasebar").hidden = !groups.length;
+  $("phasebar").innerHTML = groups.map((g) => `<div class="phases">${g}</div>`).join("");
+}
+// The steps of a list of segments: one chip a segment.
+function segmentSteps(items, label) {
+  return stepsHtml(items.slice(-14).map((it) => ({ key: String(it.id ?? it.index), label: `#${it.index}`, state: it.status === "succeeded" ? "done" : it.status === "failed" ? "failed" : "active", detail: it.status === "failed" ? String(it.error?.message || it.error || "failed") : String(it.status || "") })), label);
+}
+function renderLogNow() {
+  const all = log.entries();
+  const n = renderLog($("log"), all, { filter: logUi, open: logUi.open });
+  const c = log.counts();
+  $("log-sub").textContent = `${n === all.length ? `${all.length} event${all.length === 1 ? "" : "s"}` : `${n} of ${all.length} events`}${c.warn ? ` · ${c.warn} warning${c.warn === 1 ? "" : "s"}` : ""}${c.error ? ` · ${c.error} error${c.error === 1 ? "" : "s"}` : ""}`;
+}
+function renderLogChrome() {
+  const u = logUi.unseen;
+  layout?.badge("log", u.error + u.warn || "", u.error ? "bad" : "wait");
+  const last = filterEntries(log.entries(), { level: "info" }).at(-1);
+  $("sb-log").textContent = last ? last.msg : "";
+  $("sb-log").className = last && (last.level === "warn" || last.level === "error") ? last.level : "";
+}
+let logTimer = 0;
+function scheduleLog() { clearTimeout(logTimer); logTimer = setTimeout(() => { if (layout?.isVisible("log")) renderLogNow(); renderLogChrome(); }, 100); }
+log.subscribe((e) => { if (e && (e.level === "warn" || e.level === "error") && !layout?.isVisible("log")) logUi.unseen[e.level] += 1; scheduleLog(); });
+
+// ---- the shell (layout.js): sidebar, tabs, dock ---------------------------------------
+let layout = null;
+function onLayout() { if (!layout) return; if (layout.isVisible("log")) { logUi.unseen = { warn: 0, error: 0 }; renderLogNow(); } renderLogChrome(); }
+layout = mountLayout({ store: api.store, onChange: onLayout });
+onLayout();
+
+// ---- values edited in place (inplace.js): Edit, then Save or Cancel ---------------------
+const ipTitle = inplaceText($("clip-title"), {
+  get: () => findItem(S.items, S.current)?.title || "", label: "clip's name", maxLength: 80, empty: "Untitled clip", placeholder: "Name this clip",
+  set: (v) => { if (!S.current) return ""; S.items = updateHistory(S.items, S.current, { title: v }); saveSession(S.items); renderHistory($("history"), S.items, S.current); return ""; },
+});
+const ipLogline = inplaceText($("story-logline"), { get: () => S.bible.logline, set: (v) => { S.bible.logline = v; saveBible(); renderBibleOut(); return ""; }, label: "logline", maxLength: 300, empty: "No logline" });
+const ipSynopsis = inplaceText($("story-synopsis"), { get: () => S.bible.synopsis, set: (v) => { S.bible.synopsis = v; saveBible(); renderBibleOut(); return ""; }, label: "synopsis", multiline: true, rows: 5, maxLength: 4000, empty: "No synopsis" });
 
 // ---- status line --------------------------------------------------------------------
 function setEngine(kind, text) { $("eng-dot").className = "dot " + kind; $("eng-text").textContent = text; }
@@ -114,12 +218,15 @@ async function refreshQueue() {
   S.queue.jobs = r.jobs || [];
   const errs = Object.entries(r.errors || {}).map(([k, v]) => `${k}: ${v}`);
   $("queue-sub").textContent = queueSummary(r) + (errs.length ? ` · ${errs.join(" · ")}` : "");
+  const active = S.queue.jobs.filter(jobActive).length;
+  $("sb-queue").textContent = queueSummary({ jobs: S.queue.jobs });
+  layout.badge("queue", active || "", "wait");
   renderQueueNow();
   // Jobs this browser follows: a job that ended here is ended in the session too.
   let changed = false;
   for (const j of S.queue.jobs) {
     const it = findItem(S.items, j.id);
-    if (it && !isTerminal(it.status) && ["CANCELLED", "EXPIRED"].includes(j.status)) { S.items = updateHistory(S.items, j.id, { status: j.status === "EXPIRED" ? "FAILED" : j.status, ...(j.status === "EXPIRED" ? { error: "RunPod no longer knows this job" } : {}) }); changed = true; if (S.polling === j.id) stopPolling(); }
+    if (it && !isTerminal(it.status) && ["CANCELLED", "EXPIRED"].includes(j.status)) { setItem(j.id, { status: j.status === "EXPIRED" ? "FAILED" : j.status, ...(j.status === "EXPIRED" ? { error: "RunPod no longer knows this job" } : {}) }); changed = true; if (S.polling === j.id) stopPolling(); }
   }
   if (changed) { saveSession(S.items); renderAll(); }
   scheduleQueue(S.queue.jobs.some(jobActive) ? QUEUE_MS : HEALTH_MS);
@@ -135,13 +242,13 @@ function endInSession(ids) {
   let changed = false;
   for (const id of ids) {
     const it = findItem(S.items, id);
-    if (it && !isTerminal(it.status)) { S.items = updateHistory(S.items, id, { status: "CANCELLED" }); changed = true; if (S.polling === id) stopPolling(); }
+    if (it && !isTerminal(it.status)) { setItem(id, { status: "CANCELLED" }); changed = true; if (S.polling === id) stopPolling(); }
   }
   if (changed) { saveSession(S.items); renderAll(); }
 }
 async function cancelQueued(id, btn) {
   if (btn) btn.disabled = true;
-  try { await api.cancelJob(id); endInSession([id]); queueMsg(""); }
+  try { await api.cancelJob(id); log.info("queue", "job.cancel", `Cancelled ${id} from the queue`, { job: id }); endInSession([id]); queueMsg(""); }
   catch (e) { if (e instanceof api.AuthError) { lock("The studio token was refused."); return; } queueMsg(`Cancel failed: ${e.message}`); }
   refreshQueue();
 }
@@ -153,6 +260,7 @@ async function clearQueue(running) {
   try {
     const out = await api.clearQueue({ running });
     queueMsg(clearSummary(out));
+    log.info("queue", "queue.cleared", `${running ? "Cancelled every job" : "Cleared the queue"}: ${clearSummary(out)}`, { running, serverless: out.serverless, pod: out.pod });
     endInSession(clearedIds(out));
     // Purged serverless jobs are gone from RunPod: every queued one this browser follows is ended.
     if (out.serverless && !out.serverless.error) endInSession(S.queue.jobs.filter((j) => j.backend === "serverless" && j.status === "IN_QUEUE").map((j) => j.id));
@@ -170,6 +278,7 @@ function pickBackend(b) {
   if (S.backend === "pod") refreshPod(); else clearTimeout(S.podTimer);
   renderMode();
   updateGo(); if (!S.locked) refreshHealth();
+  foldSummaries(); renderPhasebar();
 }
 function podReady() { return S.backend !== "pod" || (S.pod?.state === "running" && !!S.pod?.ready); }
 
@@ -180,15 +289,16 @@ function podReady() { return S.backend !== "pod" || (S.pod?.state === "running" 
 const WARM_POLL_MS = 2000;
 async function warmModel(modelId, onState) {
   let s = await api.warmModel(modelId);
+  S.warmModel = modelId;
   for (;;) {
-    S.warm = s; onState?.(s);
+    S.warm = s; trackPhase(warmPhase(modelId, s)); onState?.(s);
     if (s.state !== "loading") break;
     await new Promise((r) => setTimeout(r, WARM_POLL_MS));
     if (S.locked) break;
     s = await api.getWarm(modelId);
     if (s.state === "none") s = await api.warmModel(modelId); // the pod restarted: start it again
   }
-  S.warm = null;
+  S.warm = null; renderPhasebar();
   if (s.state === "failed") throw new Error(s.error ? `${modelId} failed to load: ${typeof s.error === "string" ? s.error : JSON.stringify(s.error)}` : `${modelId} failed to load`);
   return s;
 }
@@ -203,6 +313,7 @@ function pickMode(m) {
   if (fits) pickModel(fits.id); else if (S.model) renderModels($("models"), S.cat, S.family, S.model.id, S.cardLimit, modelUnfit);
   renderMode();
   updateGo();
+  foldSummaries();
 }
 
 // Why `m` cannot run in the current mode, or null (the rules: catalog.js `liveOk` / `segmentsOk`).
@@ -247,9 +358,11 @@ function renderSegments() {
   $("seg-next").disabled = S.segBusy || !podReady() || !(g ? true : segModelOk());
   $("seg-next").textContent = S.segBusy ? "Asking…" : g ? `Next segment (#${g.index})` : "First segment";
   $("seg-close").disabled = !g || S.segBusy;
+  $("seg-phases").hidden = !g?.items.length;
+  $("seg-phases").innerHTML = g?.items.length ? segmentSteps(g.items, "Segments") : "";
   $("seg-list").innerHTML = (g?.items || []).map((it) => `<div class="item${it.id === g.current ? " current" : ""}" data-seg="${esc(it.id)}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.reset ? " · cut" : ""}</span><span class="p">${esc(it.error ? `${it.prompt.slice(0, 40)} — ${it.error}` : it.prompt.slice(0, 80))}</span></div>`).join("");
 }
-function showSegError(m) { $("seg-err").textContent = m || ""; $("seg-err").hidden = !m; }
+function showSegError(m) { $("seg-err").textContent = m || ""; $("seg-err").hidden = !m; logShown("segments", m); }
 // fv-serve's errors are objects ({message, type, param}), not strings.
 function errText(e) {
   if (e == null) return "";
@@ -261,9 +374,10 @@ function errText(e) {
 async function nextSegment() {
   if (S.segBusy || !podReady()) return;
   const prompt = $("prompt").value.trim();
-  if (!prompt) { showSegError("Write the segment's prompt first."); $("prompt").focus(); return; }
+  if (!prompt) { showSegError("Write the segment's prompt first."); showError("Write the segment's prompt first."); layout.reveal("compose"); layout.openFold("prompt"); $("prompt").focus(); return; }
   if (!S.seg && !segModelOk()) { showSegError(`${unfitLabel()}: segments chain on the last frame of the one before.`); return; }
-  showSegError("");
+  showSegError(""); showError("");
+  layout.reveal("output");
   if (!S.seg) S.seg = { streamId: `str_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`, index: 0, model: S.model.id, items: [], current: null, restarted: false };
   const g = S.seg;
   const body = { stream_id: g.streamId, segment_index: g.index, model: g.model, prompt, duration_sec: Number($("seg-seconds").value) || 6 };
@@ -276,6 +390,8 @@ async function nextSegment() {
     const r = await api.nextSegment(body);
     g.index += 1;
     g.items.push({ id: r.id, index: body.segment_index, status: r.status || "queued", prompt, reset: !!body.reset, load_s: r.load_s, video_url: null, duration_sec: r.planned_duration_sec || null });
+    log.info("segments", "segment.requested", `Segment #${body.segment_index} asked of ${g.model}${body.reset ? " (a cut)" : ""}`, { stream: g.streamId, segment: r.id, index: body.segment_index, model: g.model, seconds: body.duration_sec, reset: !!body.reset });
+    trackPhase(segmentPhase(g.items.at(-1)), { stream: g.streamId });
     scheduleSegPoll(200);
   } catch (e) {
     if (e instanceof api.AuthError) lock("The studio token was refused."); else showSegError(e.message);
@@ -295,6 +411,7 @@ async function pollSegments() {
       if (r.session?.restarted) g.restarted = true;
       if (r.status === "failed") it.error = errText(r.error) || "failed";
       if (r.mirror_error) it.error = errText(r.mirror_error);
+      trackPhase(segmentPhase(it), { stream: g.streamId, seconds: it.duration_sec || undefined });
     } catch (e) {
       if (e instanceof api.AuthError) { lock("The studio token was refused."); return; }
       showSegError(`Segment ${it.index}: ${e.message}`);
@@ -321,12 +438,14 @@ async function closeSegments() {
   try { await api.closeSegmentStream(g.streamId); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showSegError(e.message); }
   clearTimeout(S.segTimer);
   segPlayer().reset();
-  S.seg = null; S.segBusy = false; renderSegments(); updateGo();
+  log.info("segments", "stream.closed", `Segment stream ${g.streamId} closed after ${g.items.length} segment${g.items.length === 1 ? "" : "s"}`, { stream: g.streamId, segments: g.items.length });
+  for (const it of g.items) T.forget("segment", it.id);
+  S.seg = null; S.segBusy = false; renderSegments(); updateGo(); renderActivity();
 }
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
 // A story takes the models segments take (catalog.js `storyOk`).
 function storyModelOk() { return storyOk(S.model); }
-function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; }
+function showStoryError(m) { $("story-err").textContent = m || ""; $("story-err").hidden = !m; logShown("story", m); }
 function renderStory() {
   const g = S.story, v = g?.view;
   $("story-text").textContent = !g && S.storyBusy && S.warm ? warmText(S.warm) : storyText(v);
@@ -340,6 +459,8 @@ function renderStory() {
   $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? unfitLabel() : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
+  $("story-phases").hidden = !v?.segments?.length;
+  $("story-phases").innerHTML = v?.segments?.length ? segmentSteps(v.segments, ["stopped", "ended"].includes(v.state) ? `Story · ${v.state}` : "Story") : "";
   $("story-list").innerHTML = (v?.segments || []).map((it) => `<div class="item${it.index === g.current ? " current" : ""}"><span class="st ${it.status === "succeeded" ? "ok" : it.status === "failed" ? "bad" : "wait"}"></span><span class="t">#${it.index} · ${esc(it.status)}${it.cut ? " · cut" : ""}${it.duration_sec ? ` · ${fmt(it.duration_sec)}` : ""}${it.expanded_by === "fallback" ? " · as written" : ""}</span><span class="p">${esc(it.error ? `${it.error}` : (it.summary || it.prompt || "").slice(0, 90))}</span></div>`).join("");
   $("story-log").innerHTML = (g?.log || []).slice(-60).reverse().map((e) => `<div class="item">${esc(eventLine(e))}</div>`).join("");
 }
@@ -373,8 +494,7 @@ function fillBibleForm() {
 function renderBibleOut() {
   const b = S.bible;
   $("story-bible-out").hidden = !b.logline && !b.synopsis;
-  $("story-logline").textContent = b.logline;
-  $("story-synopsis").textContent = b.synopsis;
+  ipLogline.render(); ipSynopsis.render();
   $("story-synopsis-add").hidden = !b.synopsis;
   $("story-synopsis-add").disabled = !!b.synopsis && $("story-premise").value.includes(b.synopsis.trim());
   $("story-undo").hidden = !S.bibleUndo;
@@ -384,38 +504,63 @@ const CARD_FIELDS = {
   location: { descriptor: "Descriptor: architecture, materials, time of day, light", notes: "Notes: what the place means to the story" },
   prop: { descriptor: "Descriptor: what it looks like and its state", notes: "Notes: what it is for in the story" },
 };
-// One editable card. Edits write straight into S.bible.cards (no re-render per keystroke, so focus stays).
-function cardEl(c, i) {
+// One card, edited in place (inplace.js): it reads as text until Edit opens its fields where it
+// stands; the card changes on Save and never before, and Cancel puts back what it said. A new card
+// opens for editing and joins the bible when it is first saved.
+function cardFields(c) {
+  const others = () => S.bible.cards.filter((x) => x !== c).map((x) => x.id);
+  return [
+    { name: "name", label: "Name (as written in prompts)", tag: "input", maxLength: 80, onBlur: (draft, inputs) => { if (!draft.id.trim() && draft.name.trim()) { draft.id = idFor(draft.name, others()); inputs.id.value = draft.id; } } },
+    { name: "id", label: "Id (a-z 0-9 _ -; the prompt model refers to it)", tag: "input", maxLength: 40, spellcheck: false },
+    { name: "descriptor", label: CARD_FIELDS[c.kind].descriptor, tag: "textarea", maxLength: 600, wide: true },
+    { name: "notes", label: CARD_FIELDS[c.kind].notes, tag: "textarea", maxLength: 600, wide: true },
+  ];
+}
+function cardView(c) {
+  const v = document.createElement("div"); v.className = "cview";
+  const title = document.createElement("div"); title.className = "title";
+  const name = document.createElement("span"); name.textContent = c.name || "Unnamed";
+  const id = document.createElement("span"); id.className = "pill muted"; id.textContent = c.id || "no id"; id.style.textTransform = "none";
+  title.append(name, id);
+  const desc = document.createElement("p"); desc.className = `desc${c.descriptor ? "" : " none"}`; desc.textContent = c.descriptor || "No descriptor: the video model sees nothing of this card.";
+  v.append(title, desc);
+  if (c.notes) { const notes = document.createElement("p"); notes.className = "notes"; notes.textContent = c.notes; v.append(notes); }
+  return v;
+}
+function cardEl(c, isNew = false) {
   const d = document.createElement("div");
-  d.className = "ecard"; d.dataset.index = String(i);
-  const field = (name, label, tag, cls = "") => {
-    const l = document.createElement("label"); l.className = `field ${cls}`.trim();
-    const sp = document.createElement("span"); sp.className = "label"; sp.textContent = label;
-    const inp = document.createElement(tag); inp.value = c[name] || ""; inp.dataset.field = name;
-    if (tag === "input") { inp.type = "text"; inp.maxLength = name === "id" ? 40 : 80; if (name === "id") inp.spellcheck = false; }
-    else inp.maxLength = 600;
-    inp.addEventListener("input", () => { c[name] = inp.value; d.classList.remove("bad"); saveBible(); });
-    if (name === "name") inp.addEventListener("blur", () => { if (!c.id.trim() && c.name.trim()) { c.id = idFor(c.name, S.bible.cards.filter((x) => x !== c).map((x) => x.id)); d.querySelector('[data-field="id"]').value = c.id; saveBible(); } });
-    l.append(sp, inp); return l;
-  };
-  d.append(field("name", "Name (as written in prompts)", "input"), field("id", "Id (a-z 0-9 _ -; the prompt model refers to it)", "input"), field("descriptor", CARD_FIELDS[c.kind].descriptor, "textarea", "wide"), field("notes", CARD_FIELDS[c.kind].notes, "textarea", "wide"));
-  const foot = document.createElement("div"); foot.className = "foot";
-  const hint = document.createElement("span"); hint.className = "hint"; hint.textContent = c.kind;
-  const rm = document.createElement("button"); rm.type = "button"; rm.className = "ghost small"; rm.textContent = "Remove";
-  rm.onclick = () => { S.bible.cards.splice(S.bible.cards.indexOf(c), 1); saveBible(); renderCards(); };
-  foot.append(hint, rm); d.append(foot);
+  d.className = `ecard${isNew ? " new" : ""}`; d.dataset.kind = c.kind;
+  const others = () => S.bible.cards.filter((x) => x !== c).map((x) => x.id);
+  inplaceRecord(d, {
+    value: c, fields: cardFields(c), view: cardView, startEditing: isNew,
+    validate: (draft) => {
+      if (!draft.name) return "A name is required.";
+      if (draft.id && !/^[a-z0-9_-]{1,40}$/.test(draft.id)) return "The id is 1 to 40 of a-z 0-9 _ -.";
+      if (draft.id && others().includes(draft.id)) return `The id ${draft.id} is another card's.`;
+      if (!draft.descriptor) return "A descriptor is required: it is what the video model sees.";
+      return "";
+    },
+    onSave: (draft) => {
+      Object.assign(c, draft);
+      if (!c.id) c.id = idFor(c.name, others());
+      if (!S.bible.cards.includes(c)) S.bible.cards.push(c);
+      d.classList.remove("new");
+      saveBible();
+    },
+    onCancel: () => { if (!S.bible.cards.includes(c)) d.remove(); },
+    actions: [{ label: "Remove", onClick: () => { const i = S.bible.cards.indexOf(c); if (i >= 0) S.bible.cards.splice(i, 1); saveBible(); d.remove(); } }],
+  });
   return d;
 }
 function renderCards() {
-  for (const kind of ["character", "location", "prop"]) {
-    const box = $(`story-cards-${kind}`);
-    box.replaceChildren(...S.bible.cards.map((c, i) => [c, i]).filter(([c]) => c.kind === kind).map(([c, i]) => cardEl(c, i)));
-  }
+  for (const kind of ["character", "location", "prop"]) $(`story-cards-${kind}`).replaceChildren(...S.bible.cards.filter((c) => c.kind === kind).map((c) => cardEl(c)));
 }
-function addCard(kind, card = null) {
-  const c = card || { id: "", kind, name: "", descriptor: "", notes: "" };
-  S.bible.cards.push(c); saveBible(); renderCards();
-  if (!card) $(`story-cards-${kind}`).lastElementChild?.querySelector('[data-field="name"]')?.focus();
+// A new card opens in place for editing; one at a time a kind (asking again goes to the open one).
+function addCard(kind) {
+  const box = $(`story-cards-${kind}`);
+  const open = box.querySelector(".ecard.new");
+  if (open) { open.querySelector('[data-field="name"]')?.focus(); return; }
+  box.append(cardEl({ id: "", kind, name: "", descriptor: "", notes: "" }, true));
 }
 // `id | kind | name | descriptor` lines become cards (ids made unique against the ones there).
 function importCastText() {
@@ -498,6 +643,8 @@ async function loadSnapshots() {
 async function startStory() {
   if (S.storyBusy || !podReady() || !storyModelOk()) return;
   const resume = $("story-resume").value;
+  layout.reveal("output");
+  if (!resume && document.querySelector("#story-bible .ecard.editing")) { showStoryError("A card is open for editing: save or cancel it first."); document.querySelector("#story-bible .ecard.editing").scrollIntoView({ block: "nearest" }); return; }
   const body = resume ? { resume } : storyBody(storyFormState());
   if (body.error) { showStoryError(body.error); return; }
   showStoryError("");
@@ -507,8 +654,10 @@ async function startStory() {
     const modelId = resume ? null : body.generation?.model;
     if (modelId) await warmModel(modelId, () => { renderStory(); updateGo(); });
     const v = await api.openStory(body);
-    S.story = { id: v.id, view: v, since: 0, log: [], current: null, played: 0 };
+    S.story = { id: v.id, view: v, since: 0, log: [], current: null, played: 0, followed: true };
     api.store(STORY_KEY, v.id);
+    log.info("story", "story.started", `Story ${v.title || v.id} started on ${v.model}${resume ? " (resumed)" : ""}`, { story: v.id, model: v.model, mode: v.mode, resumed: !!resume });
+    trackPhase(storyPhase(v));
     scheduleStoryPoll(1000);
   } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showStoryError(e.message); }
   S.storyBusy = false; renderStory(); updateGo();
@@ -518,7 +667,8 @@ async function resumeStory() {
   const id = api.store(STORY_KEY); if (!id || S.story || S.locked || !podReady()) return;
   try {
     const v = await api.getStory(id);
-    S.story = { id, view: v, since: 0, log: [], current: null, played: 0 };
+    S.story = { id, view: v, since: 0, log: [], current: null, played: 0, followed: false };
+    trackPhase(storyPhase(v));
     scheduleStoryPoll(0);
   } catch { api.store(STORY_KEY, ""); }
   renderStory();
@@ -530,6 +680,10 @@ async function pollStory() {
     g.view = await api.getStory(g.id);
     const ev = await api.getStoryEvents(g.id, g.since);
     g.since = ev.last; g.log.push(...ev.events);
+    // The pod's story events are the log's too, under their own names (`segment.ready`, `direction.accepted`).
+    if (g.followed) for (const e of ev.events) log.add(/failed|rejected/.test(e.type) ? "warn" : "info", "story", e.type, eventLine(e), { story: g.id, n: e.seq, ...(e.data || {}) });
+    g.followed = true;
+    trackPhase(storyPhase(g.view));
   } catch (e) {
     if (e instanceof api.AuthError) { lock("The studio token was refused."); return; }
     if (/answered 404/.test(e.message)) { showStoryError("The pod no longer has this story (it restarted, or it was stopped)."); api.store(STORY_KEY, ""); S.story = null; renderStory(); updateGo(); return; }
@@ -556,7 +710,7 @@ function playNextStory() {
 }
 async function steerStory() {
   const g = S.story, text = $("story-direction").value.trim(); if (!g || !text) return;
-  try { await api.steerStory(g.id, text); $("story-direction").value = ""; showStoryError(""); scheduleStoryPoll(200); }
+  try { await api.steerStory(g.id, text); log.info("story", "direction.sent", `Direction sent: ${text.slice(0, 120)}`, { story: g.id }); $("story-direction").value = ""; showStoryError(""); scheduleStoryPoll(200); }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showStoryError(e.message); }
 }
 async function stopStory() {
@@ -565,7 +719,9 @@ async function stopStory() {
   try { await api.stopStory(g.id); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showStoryError(e.message); }
   clearTimeout(S.storyTimer); api.store(STORY_KEY, "");
   storyPlayer().reset();
-  S.story = null; S.storyBusy = false; renderStory(); updateGo();
+  log.info("story", "story.stopped", `Story ${g.view?.title || g.id} stopped`, { story: g.id, segments: g.view?.segments?.length || 0 });
+  T.forget("story", g.id);
+  S.story = null; S.storyBusy = false; renderStory(); updateGo(); renderActivity();
 }
 function liveModelOk() { return liveOk(S.model); }
 // Segments: an h3-engine model chained on the last frame by the pod, or a fastvideo model fv-serve can chain
@@ -583,8 +739,14 @@ function renderLive() {
   $("live-pause").textContent = clip ? "Pause (autoplay off)" : "Pause";
   $("live-resume").textContent = clip ? "Resume (autoplay on)" : "Resume";
   for (const id of ["live-steer", "live-pause", "live-resume", "live-reset", "live-stop"]) $(id).disabled = !live || S.streamBusy;
+  const ph = streamPhase(s);
+  $("live-phases").hidden = !ph;
+  if (ph) {
+    const before = T.timeline("stream", s.id).map((x) => x.key).filter((k) => k !== "failed").at(-1) || "generating";
+    $("live-phases").innerHTML = stepsHtml(stepsFor(STREAM_STEPS, ph.key, { at: before, detail: ph.detail }), "Stream");
+  }
 }
-function showLiveError(m) { $("live-err").textContent = m || ""; $("live-err").hidden = !m; }
+function showLiveError(m) { $("live-err").textContent = m || ""; $("live-err").hidden = !m; logShown("stream", m); }
 // ---- the live stream's recording: rewind into what has aired, jump back to the live picture ----
 // (liverec.js records the WHEP stream in short chunks; clipplayer.js plays them.)
 const recChunkS = () => Number(api.store("studio.recChunkS")) > 0 ? Number(api.store("studio.recChunkS")) : 6;
@@ -633,8 +795,9 @@ function leaveReview() {
 async function startStream() {
   if (S.streamBusy || !podReady() || !liveModelOk()) return;
   const prompt = $("prompt").value.trim();
-  if (!prompt) { showError("Write the opening prompt first."); $("prompt").focus(); return; }
+  if (!prompt) { showError("Write the opening prompt first."); layout.openFold("prompt"); $("prompt").focus(); return; }
   showError(""); showLiveError("");
+  layout.reveal("output");
   S.streamBusy = true; updateGo();
   const body = { model: S.model.id, prompt };
   const seed = Number($("seed").value); if (Number.isFinite(seed) && $("seed").value !== "") body.seed = seed;
@@ -644,6 +807,8 @@ async function startStream() {
     await warmModel(body.model, () => { $("live-text").textContent = warmText(S.warm); updateGo(); });
     leaveReview(); S.rec.clear(); S.recEnded = false;
     S.stream = await api.openStream(body);
+    log.info("stream", "stream.opened", `Stream ${S.stream.id} opened on ${body.model} (${S.stream.mode || "?"})`, { stream: S.stream.id, model: body.model, mode: S.stream.mode, width: body.width, height: body.height, seed: body.seed });
+    trackPhase(streamPhase(S.stream), { model: body.model });
     S.whepPlaying = false;
     $("steer").value = "";
     followStream();
@@ -665,6 +830,7 @@ async function pollStream() {
     if (e.status === 404) { S.stream = { ...S.stream, status: { ...(S.stream.status || {}), state: "closed" } }; }
     else showLiveError(`Stream status: ${e.message}`);
   }
+  trackPhase(streamPhase(S.stream));
   renderLive();
   const s = S.stream;
   const whep = s?.playback?.whep_url;
@@ -681,7 +847,7 @@ async function liveCommand(action) {
   const data = { prompt: $("steer").value.trim(), seconds: Number($("steer-seconds").value) };
   if (action === "steer" && !data.prompt) { showLiveError("Write the next prompt first."); return; }
   S.streamBusy = true; renderLive();
-  try { const r = await api.streamCommand(s.id, commandFor(s.mode, action, data)); showLiveError(""); $("live-text").textContent = `${action}: ${JSON.stringify(r.reply ?? r).slice(0, 160)}`; }
+  try { const r = await api.streamCommand(s.id, commandFor(s.mode, action, data)); log.info("stream", "stream.command", `Stream ${s.id}: ${action}`, { stream: s.id, action, seconds: data.seconds || undefined }); showLiveError(""); $("live-text").textContent = `${action}: ${JSON.stringify(r.reply ?? r).slice(0, 160)}`; }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showLiveError(e.message); }
   S.streamBusy = false; renderLive();
 }
@@ -693,6 +859,7 @@ async function stopLive() {
   endRecording();
   await stopPlayer($("live-video")); S.whepPlaying = false;
   S.stream = { ...s, status: { ...(s.status || {}), state: "closed", output_state: "ended" } };
+  trackPhase(streamPhase(S.stream));
   S.streamBusy = false; renderLive(); updateGo();
 }
 function podLive(p) { return !!p?.state && !["none", "gone", "terminated"].includes(p.state); }
@@ -700,6 +867,7 @@ const providerName = (p) => (p === "vast" ? "Vast.ai" : "RunPod");
 const money = (x) => `$${(+x).toFixed(2)}`;
 function renderPod(p) {
   S.pod = p;
+  trackPhase(podPhase(p), { provider: p?.provider, gpu: p?.gpu });
   const live = podLive(p);
   $("pod-start").hidden = live; $("pod-stop").hidden = !live;
   $("newpod").hidden = live;
@@ -822,7 +990,7 @@ async function refreshPod() {
 async function startPod() {
   if (S.podBusy) return;
   S.podBusy = true; $("pod-start").disabled = true; $("pod-text").textContent = `Asking ${providerName(S.provider)} for a pod…`;
-  try { renderPod(await api.startPod(podCreateBody())); clearTimeout(S.podTimer); S.podTimer = setTimeout(refreshPod, POD_MS); }
+  try { const made = podCreateBody(); log.info("pod", "pod.requested", `Asked ${providerName(S.provider)} for a pod${made.gpu ? ` (${made.gpu})` : ""}`, { provider: made.provider, gpu: made.gpu, hours: made.hours, volume: made.volume }); renderPod(await api.startPod(made)); clearTimeout(S.podTimer); S.podTimer = setTimeout(refreshPod, POD_MS); }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else $("pod-text").textContent = `Start failed: ${e.message}`; }
   S.podBusy = false; $("pod-start").disabled = false;
   syncPick();
@@ -838,7 +1006,9 @@ async function stopPod() {
 
 // ---- lock / unlock ------------------------------------------------------------------
 function lock(message) {
+  if (message && !S.locked) log.warn("ui", "studio.locked", message);
   S.locked = true;
+  layout.reveal("compose");
   $("unlock").hidden = false;
   $("unlock-err").textContent = message || ""; $("unlock-err").hidden = !message;
   setEngine("", "Locked: enter the studio token");
@@ -856,6 +1026,7 @@ async function unlock() {
     setEngine("bad", `Endpoint unreachable: ${e.message}`);
   }
   $("unlock").hidden = true; $("token").value = "";
+  log.info("ui", "studio.unlocked", "The studio is unlocked");
   refreshHealth();
   refreshQueue();
   resumePolling();
@@ -914,6 +1085,17 @@ function refreshForm() {
   updateCommand();
   updateGo();
   saveForm();
+  foldSummaries();
+}
+// What each fold of the form holds, in a line: read when the fold is closed.
+const MODE_LABEL = { clip: "Clip", live: "Live stream", segments: "Segments", story: "Story" };
+function foldSummaries() {
+  if (!S.cat) return;
+  $("fs-run").textContent = S.backend === "pod" ? `Pod · ${MODE_LABEL[S.mode]}` : "Serverless queue";
+  $("fs-model").textContent = S.model?.label || "";
+  const p = $("prompt").value.trim();
+  $("fs-prompt").textContent = [S.task ? taskLabel(S.cat, S.task) : "", p.length > 48 ? `${p.slice(0, 47)}…` : p].filter(Boolean).join(" · ");
+  $("fs-shape").textContent = [S.size ? `${S.size[0]}×${S.size[1]}` : "", S.frames && !$("length").closest(".field").hidden ? $("length").selectedOptions[0]?.textContent || `${S.frames} frames` : "", $("seed").value !== "" ? `seed ${$("seed").value}` : "random seed"].filter(Boolean).join(" · ");
 }
 
 function updateGo() {
@@ -1063,9 +1245,9 @@ async function generate(e) {
   if (!S.model || S.locked || S.busy) return;
   showError("");
   const st = currentState();
-  if (!st.prompt.trim()) { showError("Write a prompt first."); $("prompt").focus(); return; }
+  if (!st.prompt.trim()) { showError("Write a prompt first."); layout.openFold("prompt"); $("prompt").focus(); return; }
   const missing = missingInputs(S.cat, S.task, S.inputs);
-  if (missing.length) { showError(`This task needs: ${missing.map((n) => n.replace("_", " ")).join(", ")}.`); return; }
+  if (missing.length) { showError(`This task needs: ${missing.map((n) => n.replace("_", " ")).join(", ")}.`); layout.openFold("prompt"); return; }
   S.busy = true; updateGo();
   const localId = `s${Date.now().toString(36)}`;
   try {
@@ -1078,6 +1260,9 @@ async function generate(e) {
       task: S.task, taskLabel: taskLabel(S.cat, S.task), upscale: req.upscale, progress: null, output: null, error: null, track: { seen: {} },
     };
     S.items = addHistory(S.items, item); saveSession(S.items);
+    log.info("job", "job.submitted", `Submitted ${item.modelLabel} · ${item.taskLabel} to the ${item.backend === "pod" ? "pod" : "serverless queue"}`, { job: item.id, backend: item.backend, engine: item.engine, model: item.model, task: item.task, width: req.width, height: req.height, frames: req.frames, seed: req.seed, upscale: req.upscale || undefined });
+    trackPhase(clipPhase(item), jobExtra(item));
+    layout.reveal("output");
     openItem(item.id);
     startPolling(item.id);
     refreshQueue();
@@ -1088,7 +1273,7 @@ async function generate(e) {
     S.busy = false; updateGo();
   }
 }
-function showError(m) { $("err").textContent = m; $("err").hidden = !m; }
+function showError(m) { $("err").textContent = m; $("err").hidden = !m; logShown("ui", m); }
 
 // ---- polling ------------------------------------------------------------------------------
 function startPolling(id) {
@@ -1103,7 +1288,7 @@ async function pollJob() {
   try { s = await api.getJob(id); }
   catch (e) {
     if (e instanceof api.AuthError) { stopPolling(); lock("The studio token was refused: unlock again to keep following the job."); return; }
-    if (e.status === 404) { S.items = updateHistory(S.items, id, { status: "FAILED", error: "The endpoint no longer knows this job." }); saveSession(S.items); stopPolling(); renderAll(); return; }
+    if (e.status === 404) { setItem(id, { status: "FAILED", error: "The endpoint no longer knows this job." }); saveSession(S.items); stopPolling(); renderAll(); return; }
     setEngine("bad", `Polling failed: ${e.message}`);
     S.pollTimer = setTimeout(pollJob, POLL_MS * 2); return;
   }
@@ -1113,7 +1298,7 @@ async function pollJob() {
   if (s.progress) { patch.progress = s.progress; patch.track = noteStage(it.track, s.progress); }
   if (s.output) patch.output = s.output;
   if (s.error) patch.error = s.error;
-  S.items = updateHistory(S.items, id, patch); saveSession(S.items);
+  setItem(id, patch); saveSession(S.items);
   renderAll();
   if (isTerminal(s.status)) { stopPolling(); refreshHealth(); refreshQueue(); return; }
   S.pollTimer = setTimeout(pollJob, POLL_MS);
@@ -1127,13 +1312,14 @@ function resumePolling() {
 async function cancel() {
   const id = S.current; if (!id) return;
   $("cancel").disabled = true;
-  try { await api.cancelJob(id); S.items = updateHistory(S.items, id, { status: "CANCELLED" }); saveSession(S.items); if (S.polling === id) stopPolling(); renderAll(); refreshQueue(); }
+  try { await api.cancelJob(id); setItem(id, { status: "CANCELLED" }); saveSession(S.items); if (S.polling === id) stopPolling(); renderAll(); refreshQueue(); }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showJobError(e.message); }
   $("cancel").disabled = false;
 }
 
 // ---- the clip panel -----------------------------------------------------------------------
 function openItem(id) {
+  if (S.current !== id) ipTitle.cancel();
   S.current = id;
   renderAll();
 }
@@ -1141,6 +1327,7 @@ async function reopen(id) {
   const it = findItem(S.items, id); if (!it) return;
   restoreForm(it);
   openItem(id);
+  layout.reveal("output");
   if (!isTerminal(it.status) && !S.locked) startPolling(id);
   else if (!S.locked && it.status === "COMPLETED" && !it.output) startPolling(id);
 }
@@ -1165,6 +1352,7 @@ function restoreForm(it) {
 }
 function renderAll() {
   renderHistory($("history"), S.items, S.current);
+  $("hist-sub").textContent = S.items.length ? `${S.items.length} of the last 24 jobs, kept in this browser` : "";
   refreshInputs();
   renderClip(findItem(S.items, S.current));
 }
@@ -1177,6 +1365,9 @@ function renderClip(it) {
   else if (expired) $("empty").textContent = "This clip's links expired (24 h). Generate it again from the form.";
   else if (!o) $("empty").textContent = it.status === "IN_QUEUE" ? "Waiting for a worker…" : isTerminal(it.status) ? (it.error || "No clip.") : `${it.progress?.stage || "starting"}${it.progress?.detail ? " · " + it.progress.detail : ""}`;
   $("summary").textContent = it ? summaryText(it) : "";
+  $("clip-title").hidden = !it; ipTitle.render();
+  const ph = clipPhase(it);
+  $("fs-stages").textContent = ph ? [ph.label, ph.state === "failed" ? "" : ph.detail].filter(Boolean).join(" · ") : "";
   renderStages($("stages"), it ? { status: it.status, progress: it.progress, output: o, error: it.error, delayTime: it.delayTime, track: it.track, upscale: it.upscale ?? it.request?.upscale } : null);
   $("cancel").hidden = !it || isTerminal(it.status);
   const links = [];
@@ -1196,7 +1387,7 @@ function renderClip(it) {
   $("job-cmd").textContent = o?.command || "";
 }
 function showJobError(m) { $("job-err").textContent = m; $("job-err").hidden = !m; }
-function slug(it) { return (it?.prompt || "clip").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/-+$/, "") || "clip"; }
+function slug(it) { return (it?.title || it?.prompt || "clip").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/-+$/, "") || "clip"; }
 
 // ---- endpoint info -------------------------------------------------------------------------
 const INFO_LABELS = { gpu: "GPU", driver: "Driver", image: "Image", catalog_version: "Catalog", versions: "Binaries", sidecars: "Resident sidecars", resident: "Resident sidecars", trees: "Trees", staged: "Staged", volume: "On the volume", vram_gib: "VRAM (GB)", free_vram_gib: "Free VRAM (GB)" };
@@ -1253,6 +1444,9 @@ async function boot() {
   $("podbox").hidden = S.backend !== "pod";
   renderMode();
   $("queue-all").checked = S.queue.all;
+  // Jobs the session already holds are known to the tracker before anything polls, so a reload announces nothing old.
+  for (const it of S.items) T.update(clipPhase(it));
+  renderActivity(); foldSummaries();
   if (S.locked) lock(); else { setEngine("wait", "Checking the endpoint…"); refreshHealth(); refreshQueue(); resumePolling(); if (S.backend === "pod") refreshPod(); }
   if (S.items[0]) openItem(S.items[0].id);
 }
@@ -1345,5 +1539,29 @@ for (const ev of ["dragenter", "dragover"]) $("inputs").addEventListener(ev, (e)
 $("inputs").addEventListener("dragleave", (e) => { e.target.closest("[data-input]")?.classList.remove("over"); });
 $("inputs").addEventListener("drop", (e) => { const z = e.target.closest("[data-input]"); if (!z) return; e.preventDefault(); z.classList.remove("over"); if (e.dataTransfer?.files?.length) addFiles(z.dataset.input, [...e.dataTransfer.files]); });
 window.addEventListener("storage", (e) => { if (e.key === api.TOKEN_KEY && !e.newValue) lock(); });
+
+// The header's chip and the status bar open what they name.
+$("activity").onclick = () => layout.reveal("output");
+$("sb-phase").onclick = () => layout.reveal("output");
+$("sb-log").onclick = () => layout.reveal("log");
+// The Log view's tools.
+$("log-source").append(...SOURCES.map((x) => Object.assign(document.createElement("option"), { value: x, textContent: x })));
+$("log-level").value = logUi.level; $("log-verbose").checked = logUi.verbose;
+$("log-level").onchange = (e) => { logUi.level = e.target.value; api.store(LOG_LEVEL_KEY, logUi.level); renderLogNow(); };
+$("log-source").onchange = (e) => { logUi.source = e.target.value; renderLogNow(); };
+$("log-text").addEventListener("input", (e) => { logUi.text = e.target.value; renderLogNow(); });
+$("log-verbose").onchange = (e) => { logUi.verbose = e.target.checked; api.store(LOG_VERBOSE_KEY, logUi.verbose ? "1" : null); if (logUi.verbose && logUi.level !== "debug") { logUi.level = "debug"; $("log-level").value = "debug"; api.store(LOG_LEVEL_KEY, "debug"); renderLogNow(); } };
+$("log-copy").onclick = async () => { const b = $("log-copy"); try { await navigator.clipboard.writeText(toJsonl(filterEntries(log.entries(), logUi))); b.textContent = "Copied"; } catch { b.textContent = "Copy failed"; } setTimeout(() => { b.textContent = "Copy JSON lines"; }, 1500); };
+$("log-save").onclick = () => {
+  const url = URL.createObjectURL(new Blob([toJsonl(filterEntries(log.entries(), logUi)) + "\n"], { type: "application/x-ndjson" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: `fastvideo-studio-log-${new Date().toISOString().replace(/[:.]/g, "-")}.jsonl` });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$("log-clear").onclick = () => { log.clear(); logUi.open.clear(); logUi.unseen = { warn: 0, error: 0 }; renderLogNow(); renderLogChrome(); };
+// A row left open stays open across the next render.
+$("log").addEventListener("toggle", (e) => { const seq = Number(e.target.dataset?.seq); if (!seq) return; if (e.target.open) logUi.open.add(seq); else logUi.open.delete(seq); }, true);
+window.addEventListener("pagehide", () => log.flush());
+window.addEventListener("error", (e) => log.error("ui", "page.error", e.message || "script error", { file: e.filename, line: e.lineno }));
+window.addEventListener("unhandledrejection", (e) => log.error("ui", "page.rejection", String(e.reason?.message || e.reason || "unhandled rejection")));
 
 boot();

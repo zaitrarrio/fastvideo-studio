@@ -25,6 +25,9 @@
 //   POST /api/segments          the next segment of a stream ({stream_id, segment_index, model, prompt, duration_sec, …}) → 202 segment
 //   GET  /api/segments/:id      the segment (video_url once succeeded); GET / DELETE /api/segments/streams/:id its session
 //
+// Every /api/* request is logged as one JSON line (log.js: route, status, ms, the ids, never a prompt
+// or a secret) and answered with `X-Request-Id`; the variable LOG_LEVEL (default info) is the floor.
+//
 // A job input with `backend: "pod"` goes to the pod's /jobs instead of the
 // queue endpoint; its id is `pod_<id>` and status / cancel follow it.
 //
@@ -39,6 +42,7 @@ import catalog from "../catalog/catalog.json" with { type: "json" };
 import { HttpError } from "./errors.js";
 import * as bible from "./bible.js";
 import * as P from "./providers.js";
+import * as L from "./log.js";
 
 const RUNPOD = "https://api.runpod.ai/v2";
 const POD_RECORD = "studio/pod.json";
@@ -53,12 +57,20 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) return env.ASSETS ? env.ASSETS.fetch(request) : text("not found", 404);
+    // Every API request is one structured line in the Worker's log (log.js) and carries its id back.
+    const t0 = Date.now(), rid = L.requestId(request);
+    let response;
     try {
-      return await handleApi(request, env, url);
+      response = await handleApi(request, env, url);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message }, e.status);
-      return json({ error: `studio: ${e?.message || e}` }, 502);
+      response = e instanceof HttpError ? json({ error: e.message }, e.status) : json({ error: `studio: ${e?.message || e}` }, 502);
     }
+    response = new Response(response.body, response);
+    response.headers.set("X-Request-Id", rid);
+    try {
+      if (L.enabled(L.levelFor(request.method.toUpperCase(), response.status), env.LOG_LEVEL)) L.emit(await L.requestRecord({ request, url, response, ms: Date.now() - t0, rid }));
+    } catch { /* a line that cannot be written never fails the request */ }
+    return response;
   },
 };
 
@@ -204,6 +216,7 @@ async function submitJob(request, env) {
     if (!catalog.engines[input.engine]) throw new HttpError(400, `unknown engine ${input.engine}`);
     if (!catalog.models.some((m) => m.engine === input.engine && m.id === input.model)) throw new HttpError(400, `unknown model ${input.model} for ${input.engine}`);
   }
+  L.note(request, { backend, op: input.op ?? "generate", engine: input.engine, model: input.model, task: input.task });
   if (backend === "pod") {
     const rec = await podRecord(env);
     if (!rec) throw new HttpError(409, "no pod is running: start one first (POST /api/pod)");

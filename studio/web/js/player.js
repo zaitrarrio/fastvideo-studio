@@ -6,6 +6,7 @@ export const STAGES = [
   ["queued", "Queue"], ["staging", "Stage weights"], ["loading", "Load"], ["encoding", "Encode"], ["preparing", "Prepare"],
   ["denoising", "Denoise"], ["decoding", "Decode"], ["upscaling", "Upscale"], ["muxing", "Mux"], ["uploading", "Upload"],
 ];
+export const STAGE_LABEL = Object.fromEntries(STAGES);
 const INDEX = Object.fromEntries(STAGES.map(([k], i) => [k, i]));
 // output.timings keys per stage (the queue comes from RunPod's delayTime).
 const TIMING = { staging: "stage_s", loading: "load_s", encoding: "encode_s", denoising: "denoise_s", decoding: "decode_s", upscaling: "upscale_s", muxing: "mux_s" };
@@ -35,7 +36,7 @@ function seenSeconds(track, key) {
   return Math.max(0, Math.min(...later) - track.seen[key]);
 }
 
-function activeDetail(key, p) {
+export function activeDetail(key, p) {
   if (key === "denoising" && p.total_steps) return `${p.step ?? 0} / ${p.total_steps}`;
   if (key === "decoding" && p.total_frames) return `${p.frames ?? 0} / ${p.total_frames}`;
   if (key === "upscaling" && p.total_frames) return `${p.frames ?? 0} / ${p.total_frames}`;
@@ -43,8 +44,9 @@ function activeDetail(key, p) {
   return p.elapsed_s != null ? fmt(p.elapsed_s) : "running";
 }
 
+// The grid as a list, one entry a stage: { key, label, cls: "" | done | active | failed, detail }.
 // `view`: { status, progress, output, error, delayTime, track, upscale }
-export function renderStages(root, view) {
+export function stageList(view) {
   const v = view || {};
   const status = v.status || null;
   const done = status === "COMPLETED";
@@ -57,9 +59,9 @@ export function renderStages(root, view) {
   else if (done) current = STAGES.length;
   else if (failed) current = p?.stage in INDEX ? INDEX[p.stage] : Math.max(0, ...Object.keys(v.track?.seen || {}).map((k) => INDEX[k] ?? 0));
   const upscale = v.upscale ? Number(v.upscale) : 0;
-  root.innerHTML = STAGES.map(([key, label], i) => {
+  return STAGES.map(([key, label], i) => {
     let cls = "", detail = "–";
-    if (key === "upscaling" && !upscale) { detail = "off"; if (status) cls = i < current ? "" : ""; }
+    if (key === "upscaling" && !upscale) detail = "off";
     else if (status && i < current) {
       cls = "done";
       let secs = null;
@@ -70,10 +72,14 @@ export function renderStages(root, view) {
     } else if (status && i === current) {
       if (failed) { cls = "failed"; detail = status === "CANCELLED" ? "cancelled" : status === "TIMED_OUT" ? "timed out" : "failed"; }
       else { cls = "active"; detail = key === "queued" ? "waiting" : activeDetail(key, p || {}); }
-    } else if (failed && i > current) detail = "–";
+    }
     if (key === "upscaling" && upscale && cls === "active") label = `Upscale ×${upscale}`;
-    return `<div class="stage ${cls}"><b>${label}</b><span>${detail}</span></div>`;
-  }).join("");
+    return { key, label, cls, detail };
+  });
+}
+
+export function renderStages(root, view) {
+  root.innerHTML = stageList(view).map((s) => `<div class="stage ${s.cls}"><b>${s.label}</b><span>${s.detail}</span></div>`).join("");
 }
 
 // "model · task · 1344×768 · 124 frames · seed 7 · 45.0 s · RTX PRO 6000"

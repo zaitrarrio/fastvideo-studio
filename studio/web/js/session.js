@@ -70,7 +70,7 @@ export function renderHistory(root, items, currentId) {
     const w = it.request?.width || it.output?.width || 16, h = it.request?.height || it.output?.height || 9;
     return `<button type="button" class="clip${it.id === currentId ? " current" : ""}" data-id="${esc(it.id)}" title="${esc(it.prompt)}">
       <span class="shot" style="aspect-ratio:${w} / ${h}">${thumb}</span>
-      <span class="text">${esc(it.prompt)}</span>
+      <span class="text">${esc(it.title || it.prompt)}</span>
       <span class="meta"><span title="${esc(it.modelLabel || it.model)}">${esc(it.modelLabel || it.model)}</span><span class="status ${statusKind(it)}"><span class="dot ${statusKind(it)}"></span>${esc(statusText(it))}</span></span>
     </button>`;
   }).join("");

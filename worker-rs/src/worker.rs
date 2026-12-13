@@ -58,6 +58,19 @@ pub struct Config {
     pub load_timeout_s: f64,
 }
 
+/// Whether this `ltx` has `serve` (ltx-rs#13): `ltx serve --help` succeeds. An older binary
+/// rejects the subcommand, and a missing one cannot run at all.
+fn ltx_has_serve(bin: &Path) -> bool {
+    std::process::Command::new(bin)
+        .args(["serve", "--help"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 impl Config {
     pub fn defaults(catalog_path: PathBuf) -> Config {
         Config {
@@ -70,6 +83,7 @@ impl Config {
             ports: [
                 ("h3", 7861u16),
                 ("fastwan", 7862),
+                ("ltx", 7863),
                 ("fastvideo", 8010), // not 8000: `studio-worker serve` listens there on a pod
                 ("upsampler", up::DEFAULT_PORT),
             ]
@@ -110,6 +124,7 @@ impl Config {
         for (eng, var) in [
             ("h3", "STUDIO_H3_PORT"),
             ("fastwan", "STUDIO_FASTWAN_PORT"),
+            ("ltx", "STUDIO_LTX_PORT"),
             ("fastvideo", "STUDIO_FV_PORT"),
         ] {
             if let Some(p) = get(var).and_then(|v| v.trim().parse::<u16>().ok()) {
@@ -244,6 +259,11 @@ impl Worker {
             fastwan_bin: cfg.bin_dir.join("fastwan").to_string_lossy().into_owned(),
             longlive_bin: cfg.bin_dir.join("longlive").to_string_lossy().into_owned(),
             ltx_bin: cfg.bin_dir.join("ltx").to_string_lossy().into_owned(),
+            // STUDIO_LTX_SERVE=0 | 1, else whether this image's `ltx` has the subcommand.
+            ltx_serve: match env.get("STUDIO_LTX_SERVE").map(|v| v.trim().to_lowercase()) {
+                Some(v) if !v.is_empty() => matches!(v.as_str(), "1" | "true" | "yes" | "on"),
+                _ => ltx_has_serve(&cfg.bin_dir.join("ltx")),
+            },
             backend: cfg.backend.clone(),
             synthetic: cfg.synthetic,
             esrgan: cfg.esrgan.clone().filter(|p| Path::new(p).is_file()),
@@ -420,7 +440,9 @@ impl Worker {
     /// The key of the sidecar `start_resident` starts for this model (`None`: the engine keeps
     /// no resident process for it: a CLI-only model, longlive-rs, ltx-rs).
     pub fn resident_key(&self, engine: &str, model: &crate::catalog::Model) -> Option<String> {
-        if model.cli_only {
+        // `cli_only` says the engine has no `serve` for the model; ltx-rs has one when this
+        // image's `ltx` does.
+        if model.cli_only && !(engine == "ltx" && self.settings.ltx_serve) {
             return None;
         }
         let job = self.resident_probe(engine, model).ok()?;
@@ -428,6 +450,7 @@ impl Worker {
             "h3" => flags::h3_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
             "fastwan" => flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
             "fastvideo" => Some(fastvideo::KEY.to_string()),
+            "ltx" if self.settings.ltx_serve => flags::ltx_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
             _ => None,
         }
     }
@@ -481,6 +504,13 @@ impl Worker {
             load_s = self
                 .sidecars
                 .ensure("fastwan", &key, &make, model.vram_gib, Some(&loading))?
+                .1;
+        } else if engine == "ltx" && self.settings.ltx_serve {
+            let port = *self.cfg.ports.get("ltx").unwrap_or(&7863);
+            let (key, make) = longlive::ltx_sidecar(&job, &self.settings, &self.catalog.knobs, port, &self.cfg.jobs_dir, ctx.env_of("ltx"))?;
+            load_s = self
+                .sidecars
+                .ensure("ltx", &key, &make, model.vram_gib, Some(&loading))?
                 .1;
         } else if engine == "fastvideo" && !self.cfg.fv_fake {
             let port = *self.cfg.ports.get("fastvideo").unwrap_or(&8010);

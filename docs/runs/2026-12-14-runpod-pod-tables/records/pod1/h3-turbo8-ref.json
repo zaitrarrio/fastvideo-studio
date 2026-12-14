@@ -1,0 +1,17 @@
+{
+ "model": "h3-turbo8-ref",
+ "warm": {
+  "state": "ready",
+  "stage_s": 0.2,
+  "load_s": 0.0,
+  "warm_clip_s": null,
+  "weights_only": true,
+  "wall_s": 2.7
+ },
+ "tables": "computed",
+ "engine_lines": [
+  "engine: computing the AdaLN tables once (17 timesteps) (133.1s)",
+  "AdaLN tables: 17 timesteps in 57.4s, reused by every job",
+  "AdaLN tables: kept in /workspace/cache/tables/4cb6125565370f0f.tables"
+ ]
+}

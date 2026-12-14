@@ -1,0 +1,5 @@
+{
+ "image": "ghcr.io/zaitrarrio/fastvideo-studio-worker:sha-5db5156",
+ "engine_slots": 1,
+ "provider": "runpod"
+}

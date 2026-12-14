@@ -1,0 +1,13 @@
+{
+ "model": "h3-turbo4",
+ "warm": {
+  "state": "ready",
+  "stage_s": 56.8,
+  "load_s": 138.6,
+  "warm_clip_s": 31.3,
+  "weights_only": false,
+  "wall_s": 230.7
+ },
+ "tables": "cache",
+ "engine_lines": []
+}

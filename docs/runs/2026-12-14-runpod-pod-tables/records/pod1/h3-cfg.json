@@ -1,0 +1,17 @@
+{
+ "model": "h3-cfg",
+ "warm": {
+  "state": "ready",
+  "stage_s": 0.1,
+  "load_s": 189.7,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 204.0
+ },
+ "tables": "computed",
+ "engine_lines": [
+  "engine: computing the AdaLN tables once (51 timesteps) (134.6s)",
+  "AdaLN tables: 51 timesteps in 53.1s, reused by every job",
+  "AdaLN tables: kept in /workspace/cache/tables/e952f624c5ee1339.tables"
+ ]
+}

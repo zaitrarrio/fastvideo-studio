@@ -23,6 +23,8 @@ fn env_map(dir: &std::path::Path) -> HashMap<String, String> {
             .to_string_lossy()
             .into_owned(),
     );
+    // A warm-up's throwaway clip has its own test; the stand-in engines of the others make none.
+    e.insert("STUDIO_WARM_CLIP".into(), "0".into());
     e.insert(
         "STUDIO_R2_LOCAL_DIR".into(),
         dir.join("r2").to_string_lossy().into_owned(),
@@ -680,6 +682,126 @@ fn ltx_stays_loaded_between_jobs_when_its_binary_has_serve() {
     assert_eq!(lines("ltx.starts").len(), 1);
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["sidecars"]["ltx"]["alive"], true, "{h}");
+}
+
+#[test]
+fn a_warm_up_that_starts_a_few_step_engine_runs_one_clip_on_it() {
+    let dir = fvstudio::tempdir("serve-warm-clip");
+    let mut env = env_map(&dir);
+    env.remove("STUDIO_WARM_CLIP");
+    fake_ltx(&dir, &mut env, false);
+    let pod = Pod::start(env);
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!(code, 202, "{w}");
+    let done = wait_warm(&pod, "ltx25-rs");
+    assert_eq!(done["state"], "ready", "{done}");
+    assert!(done["warm_clip_s"].as_f64().is_some(), "{done}");
+    // One clip at the model's defaults reached the engine, and nothing of it is left.
+    let reqs: Vec<Value> = std::fs::read_to_string(dir.join("bin/ltx.requests")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!((reqs[0]["out"].as_str(), reqs[0]["width"].as_u64(), reqs[0]["frames"].as_u64()), (Some("warm/out"), Some(832), Some(121)), "{reqs:?}");
+    assert!(!dir.join("jobs/warm").exists());
+    // Asked again, the engine is up: no second clip.
+    let (code, again) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!((code, again["state"].as_str()), (200, Some("ready")), "{again}");
+    assert_eq!(std::fs::read_to_string(dir.join("bin/ltx.requests")).unwrap().lines().count(), 1);
+}
+
+/// A stand-in `longlive`: `serve` with `--out-dir` (longlive-rs#15) takes a job's `frames`
+/// and `y4m`, answers its status and writes a 2-frame Y4M when the job is first polled.
+fn fake_longlive(dir: &std::path::Path, env: &mut HashMap<String, String>) {
+    use std::os::unix::fs::PermissionsExt;
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+args = sys.argv[1:]
+here = os.path.dirname(os.path.abspath(__file__))
+if args[:2] == ["serve", "--help"]:
+    print("longlive serve\n      --out-dir <OUT_DIR>"); sys.exit(0)
+if args[:1] != ["serve"]:
+    print("longlive 0.0.0-fake"); sys.exit(0)
+host, port = args[args.index("--addr") + 1].rsplit(":", 1)
+out_dir = args[args.index("--out-dir") + 1]
+with open(os.path.join(here, "longlive.starts"), "a") as f:
+    f.write(" ".join(args) + "\n")
+jobs = {}
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/api/info":
+            return self.send(200, {"ready": True, "error": None, "y4m": True})
+        req = jobs[int(self.path.rsplit("/", 1)[1])]
+        if req["prompt"] == "fail":
+            return self.send(200, {"stage": "failed", "error": "CUDA out of memory (stand-in)"})
+        path = os.path.join(out_dir, req["y4m"])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"YUV4MPEG2 W16 H16 F16:1 Ip A1:1 C444 XCOLORRANGE=FULL\n")
+            for _ in range(2):
+                f.write(b"FRAME\n" + bytes([128]) * (16 * 16 * 3))
+        self.send(200, {"stage": "done", "blocks": 2, "blocks_done": 2, "denoise": [0.25, 0.25], "decode": [0.1], "encode_s": 0.3})
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        with open(os.path.join(here, "longlive.requests"), "a") as f:
+            f.write(json.dumps(req) + "\n")
+        jobs[len(jobs) + 1] = req
+        self.send(200, {"id": len(jobs), "seed": req["seed"]})
+HTTPServer((host, int(port)), H).serve_forever()
+"#;
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    let path = dir.join("bin/longlive");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for f in ["longlive-rs/longlive-1.3b.safetensors", "longlive-rs/longlive-1.3b-lora.safetensors", "longlive-rs/taew2_1.safetensors", "wan22-ti2v-5b/text_encoder/x.safetensors", "wan22-ti2v-5b/tokenizer/tokenizer.json"] {
+        let p = dir.join("vol/weights").join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"weights").unwrap();
+    }
+    for (k, v) in [("STUDIO_VOLUME_WEIGHTS", "vol/weights"), ("STUDIO_STAGE_DIR", "stage"), ("STUDIO_LINK_ROOT", "w"), ("STUDIO_BIN_DIR", "bin")] {
+        env.insert(k.into(), dir.join(v).to_string_lossy().into_owned());
+    }
+    env.insert("STUDIO_LONGLIVE_PORT".into(), free_port().to_string());
+}
+
+#[test]
+fn longlive_stays_loaded_between_jobs_when_its_serve_writes_y4m() {
+    // `longlive long` loaded the model for every clip. With a `longlive serve` that takes
+    // `frames` and `y4m`, every clip of a recipe is a job on the same process.
+    let dir = fvstudio::tempdir("serve-longlive-resident");
+    let mut env = env_map(&dir);
+    fake_longlive(&dir, &mut env);
+    let pod = Pod::start(env);
+    let lines = |f: &str| std::fs::read_to_string(dir.join("bin").join(f)).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+    let submit = |prompt: &str, seed: u64| {
+        let (code, s) = pod.call("POST", "/jobs", Some(json!({"engine": "longlive", "model": "longlive-rs-1.0", "task": "long", "prompt": prompt, "seed": seed, "frames": 477})), true);
+        assert_eq!(code, 202, "{s}");
+        pod.wait(s["id"].as_str().unwrap())
+    };
+    let a = submit("a fox in the snow", 5);
+    let b = submit("an owl at night", 6);
+    let reqs: Vec<Value> = lines("longlive.requests").iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 2, "{a} {b}");
+    assert_eq!((reqs[0]["prompt"].as_str(), reqs[0]["seed"].as_u64(), reqs[0]["frames"].as_u64()), (Some("a fox in the snow"), Some(5), Some(477)));
+    assert!(reqs[0]["y4m"].as_str().unwrap().ends_with("/out.y4m") && reqs[0]["y4m"] != reqs[1]["y4m"]);
+    let starts = lines("longlive.starts");
+    assert_eq!(starts.len(), 1, "the model was loaded once: {starts:?}");
+    let s = &starts[0];
+    assert!(s.contains("--variant longlive ") && s.contains("--lora /workspace/w/longlive-rs/longlive-1.3b-lora.safetensors"), "{s}");
+    assert!(s.contains("--width 832 --height 480") && s.contains(&format!("--out-dir {}", dir.join("jobs").display())), "{s}");
+    // The engine's own limit is 60 s; the catalog's longest clip is 969 frames at 16 fps.
+    assert!(s.contains("--max-seconds 69"), "{s}");
+    if fvstudio::mux::ffmpeg_path().is_some() {
+        assert_eq!(a["status"], "COMPLETED", "{a}");
+        assert_eq!(a["output"]["timings"]["denoise_s"].as_f64(), Some(0.5), "{a}");
+    }
+    let f = submit("fail", 1);
+    assert_eq!(f["status"], "FAILED", "{f}");
+    assert!(f.to_string().contains("CUDA out of memory (stand-in)"), "{f}");
+    assert_eq!(lines("longlive.starts").len(), 1);
 }
 
 #[test]

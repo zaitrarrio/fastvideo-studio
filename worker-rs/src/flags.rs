@@ -122,6 +122,7 @@ pub const H3_ORDER: &[&str] = &[
     "--adapter-strength",
     "--tables",
     "--tae",
+    "--fast-vae",
     "--steps",
     "--attention",
     "--vsa-sparsity",
@@ -192,6 +193,10 @@ pub struct EngineSettings {
     /// `ltx serve` exists in this image's `ltx` (ltx-rs#13): the model stays loaded between
     /// jobs. Without it every job is one `ltx generate`.
     pub ltx_serve: bool,
+    /// This image's `longlive serve` takes `--out-dir` (longlive-rs#15): a job's `frames` and
+    /// `y4m` give `long`'s output from the resident engine. Without it every job is one
+    /// `longlive long`.
+    pub longlive_serve: bool,
     pub backend: String,
     pub synthetic: bool,
     /// realesr-animevideov3.safetensors
@@ -199,6 +204,15 @@ pub struct EngineSettings {
     /// taeh3.safetensors for h3 --preview
     pub taeh3: Option<String>,
     pub h3_ref_transformer: String,
+    /// The fast (Sol-H3) video decoder for `h3 --fast-vae`, when its tree is on the pod.
+    pub h3_fast_vae: Option<String>,
+    /// A directory for `h3 serve --tables-cache` files (one per recipe), when this image's
+    /// `h3` has the flag (h3-rs#23): a recipe without a tables file computes its AdaLN
+    /// tables once per pod, not once per engine start.
+    pub h3_tables_cache: Option<String>,
+    /// A directory for `h3 serve --prompt-cache`: a prompt encoded once is not encoded
+    /// again by a later engine of the same encoder.
+    pub h3_prompt_cache: Option<String>,
 }
 
 impl Default for EngineSettings {
@@ -209,11 +223,15 @@ impl Default for EngineSettings {
             longlive_bin: "longlive".into(),
             ltx_bin: "ltx".into(),
             ltx_serve: false,
+            longlive_serve: false,
             backend: "cuda".into(),
             synthetic: false,
             esrgan: None,
             taeh3: None,
             h3_ref_transformer: "/workspace/w/h3-ref2va/transformer_ref".into(),
+            h3_fast_vae: None,
+            h3_tables_cache: None,
+            h3_prompt_cache: None,
         }
     }
 }
@@ -539,6 +557,12 @@ pub fn h3_model_flags(
         };
         flags.set_str("--tae", tae);
         flags.set("--preview", FlagVal::Bool(true));
+    } else if let Some(fast) = &s.h3_fast_vae {
+        // The fast decoder by default (the `h3.fast_vae` knob; 768p in ~3 s against 9.4 s on
+        // a 600 W PRO 6000, h3-rs 2026-11-24), where its file is on the pod.
+        if job.model.knobs.iter().any(|k| k == "h3.fast_vae") && job.opt("fast_vae").map(truthy).unwrap_or(true) {
+            flags.set_str("--fast-vae", fast);
+        }
     }
     if job.is_explicit("adapter_strength") {
         let v = job
@@ -614,6 +638,15 @@ pub fn h3_serve_argv(
         let mut flags = h3_model_flags(job, s, knobs, true)?;
         flags.update(&h3_attn_flags(job, knobs)?);
         argv.extend(emit(&flags, H3_ORDER));
+        // No tables file for this recipe (the Turbo and CFG LoRAs, a step count without a
+        // file): the engine computes them at start, ~46 s on the real model. Kept in a file
+        // named by everything the engine is started for, a later start reads them back.
+        if let (Some(dir), false) = (&s.h3_tables_cache, flags.contains("--tables")) {
+            argv.extend(["--tables-cache".to_string(), format!("{dir}/{:016x}.tables", fnv1a(&argv.join("\u{1f}")))]);
+        }
+        if let Some(dir) = &s.h3_prompt_cache {
+            argv.extend(["--prompt-cache".to_string(), dir.clone()]);
+        }
     }
     argv.extend([
         "--max-pixels".to_string(),
@@ -640,6 +673,11 @@ pub fn h3_serve_key(
     knobs: &IndexMap<String, Knob>,
 ) -> JobResult<String> {
     Ok(h3_serve_argv(job, s, knobs, 0)?.join(" "))
+}
+
+/// FNV-1a, 64 bits: a file name for a recipe that is the same on every start of the worker.
+pub fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 pub fn h3_max_pixels(job: &Job) -> i64 {
@@ -1027,15 +1065,14 @@ pub fn ltx_generate_argv(
     out: &Path,
     seed: i64,
 ) -> JobResult<Vec<String>> {
-    let r = &job.model.recipe;
     let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "generate".into(), "--backend".into(), s.backend.clone()];
     if s.synthetic {
         argv.push("--synthetic".into());
     } else {
-        let Some(md) = recipe_str(r, "model_dir") else {
+        let Some(md) = ltx_model_dir(job) else {
             return Err(JobError::validate(format!("{}: recipe has no model_dir for ltx generate", job.model.id)));
         };
-        argv.extend(["--model-dir".into(), md.into()]);
+        argv.extend(["--model-dir".into(), md]);
         argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
     }
     argv.extend([
@@ -1057,6 +1094,89 @@ pub fn ltx_generate_argv(
     Ok(argv)
 }
 
+/// `longlive serve` for this job's recipe: what `longlive_long_argv` loads (variant, DiT,
+/// LoRAs, TAEHV, text encoder, weights / attention knobs) and the canvas, which the engine
+/// fixes at start; the prompt, length and seed go in each request (`longlive_request`).
+pub fn longlive_serve_argv(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    port: u16,
+    out_dir: &Path,
+) -> JobResult<Vec<String>> {
+    let r = &job.model.recipe;
+    let Some(variant) = recipe_str(r, "variant") else {
+        return Err(JobError::validate(format!("{}: recipe has no variant for longlive", job.model.id)));
+    };
+    let mut argv: Vec<String> = vec![s.longlive_bin.clone(), "serve".into(), "--backend".into(), s.backend.clone(), "--variant".into(), variant.into()];
+    if s.synthetic {
+        argv.push("--synthetic".into());
+    } else {
+        for key in ["transformer", "tae", "text_encoder", "tokenizer"] {
+            if recipe_str(r, key).is_none() {
+                return Err(JobError::validate(format!("{}: recipe lacks {key} for longlive serve", job.model.id)));
+            }
+        }
+        argv.extend(["--transformer".into(), recipe_str(r, "transformer").unwrap().into()]);
+        for l in r.get("lora").and_then(Value::as_array).into_iter().flatten() {
+            argv.extend(["--lora".into(), py_str(l)]);
+        }
+        argv.extend([
+            "--tae".into(),
+            recipe_str(r, "tae").unwrap().into(),
+            "--text-encoder".into(),
+            recipe_str(r, "text_encoder").unwrap().into(),
+            "--tokenizer".into(),
+            recipe_str(r, "tokenizer").unwrap().into(),
+        ]);
+        argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
+        argv.extend(["--width".into(), job.width.to_string(), "--height".into(), job.height.to_string()]);
+    }
+    // The longest clip the catalog offers, with room: the engine's own default is 60 s.
+    let max_s = (job.model.frames.max as f64 / job.fps_for().max(1) as f64).ceil() as i64 + 8;
+    argv.extend([
+        "--max-seconds".into(),
+        max_s.to_string(),
+        "--addr".into(),
+        format!("127.0.0.1:{port}"),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+    ]);
+    Ok(argv)
+}
+
+/// What a `longlive serve` process is loaded for: a job with another key restarts it.
+pub fn longlive_serve_key(job: &Job, s: &EngineSettings, knobs: &IndexMap<String, Knob>) -> JobResult<String> {
+    Ok(longlive_serve_argv(job, s, knobs, 0, Path::new(""))?.join(" "))
+}
+
+/// `POST /api/generate` of `longlive serve`: `long --frames`' clip, written lossless to
+/// `y4m` under the engine's `--out-dir`.
+pub fn longlive_request(job: &Job, seed: i64, y4m: &str) -> Value {
+    serde_json::json!({"prompt": job.prompt, "frames": job.frames, "seed": seed, "y4m": y4m})
+}
+
+/// The stored quantized tree for this job's `--weights` (recipe `stored`: `{weights:
+/// {model_dir, tree}}`), when the recipe names one: `(model_dir, tree entry)`.
+pub fn stored_tree(job: &Job) -> Option<(String, String)> {
+    let w = job.opt("weights")?.as_str()?;
+    let s = job.model.recipe.get("stored")?.get(w)?;
+    Some((s.get("model_dir")?.as_str()?.to_string(), s.get("tree")?.as_str()?.to_string()))
+}
+
+/// `--model-dir` of an ltx job: the stored tree of its `--weights` when that tree is on the
+/// pod (it loads in 25 s where quantizing the bf16 tree at load takes 172 s, ltx-rs
+/// 2026-12-11; a stored file decides its own format, so `--weights` stays as given), else the
+/// recipe's.
+fn ltx_model_dir(job: &Job) -> Option<String> {
+    if let Some((dir, _)) = stored_tree(job) {
+        if Path::new(&dir).join("transformer").is_dir() {
+            return Some(dir);
+        }
+    }
+    recipe_str(&job.model.recipe, "model_dir").map(str::to_string)
+}
+
 /// `ltx serve`: `generate`'s flags that decide what is loaded; the clip's own (prompt, seed,
 /// canvas, length, fps) go in each request (`ltx_request`). `--prompt` is only the default of
 /// a request without one, which the worker never sends.
@@ -1067,15 +1187,14 @@ pub fn ltx_serve_argv(
     port: u16,
     out_dir: &Path,
 ) -> JobResult<Vec<String>> {
-    let r = &job.model.recipe;
     let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "serve".into(), "--backend".into(), s.backend.clone()];
     if s.synthetic {
         argv.push("--synthetic".into());
     } else {
-        let Some(md) = recipe_str(r, "model_dir") else {
+        let Some(md) = ltx_model_dir(job) else {
             return Err(JobError::validate(format!("{}: recipe has no model_dir for ltx serve", job.model.id)));
         };
-        argv.extend(["--model-dir".into(), md.into()]);
+        argv.extend(["--model-dir".into(), md]);
         argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
     }
     if !job.model.audio {
@@ -1750,6 +1869,105 @@ mod tests {
         let syn = EngineSettings { synthetic: true, backend: "cpu".into(), ..s };
         let argv = ltx_generate_argv(&j, &syn, &c.knobs, Path::new("out"), 5).unwrap();
         assert!(argv.contains(&"--synthetic".to_string()) && !argv.contains(&"--model-dir".to_string()));
+    }
+
+    #[test]
+    fn h3_decodes_with_the_fast_decoder_where_the_pod_has_it() {
+        let c = catalog();
+        let with = EngineSettings { h3_fast_vae: Some("/w/vae_fast".into()), taeh3: Some("/w/taeh3".into()), ..Default::default() };
+        let line = |s: &EngineSettings, extra: Value| {
+            let mut j = json!({"engine": "h3", "model": "h3-plug4", "prompt": "a fox"});
+            for (k, v) in extra.as_object().unwrap() {
+                j[k] = v.clone();
+            }
+            h3_serve_argv(&c.validate(&j).unwrap(), s, &c.knobs, 7860).unwrap().join(" ")
+        };
+        assert!(line(&with, json!({})).contains("--fast-vae /w/vae_fast"));
+        // Not without the file, with the knob off, or under a TAEH3 preview.
+        assert!(!line(&EngineSettings::default(), json!({})).contains("--fast-vae"));
+        assert!(!line(&with, json!({"options": {"fast_vae": false}})).contains("--fast-vae"));
+        let preview = line(&with, json!({"options": {"preview": true}}));
+        assert!(preview.contains("--preview") && !preview.contains("--fast-vae"), "{preview}");
+        // Regenerate 2K decodes with its own tree's fast decoder already: no knob, no flag.
+        let regen = c.validate(&json!({"engine": "h3", "model": "regen-2k", "prompt": "a fox"}));
+        if let Ok(j) = regen {
+            assert!(!h3_serve_argv(&j, &with, &c.knobs, 7860).unwrap().join(" ").contains("--fast-vae"));
+        }
+    }
+
+    #[test]
+    fn h3_serve_keeps_its_tables_and_prompts_where_the_image_can() {
+        let c = catalog();
+        let s = EngineSettings { h3_tables_cache: Some("/c/tables".into()), h3_prompt_cache: Some("/c/prompts".into()), ..Default::default() };
+        let argv = |model: &str, extra: Value| {
+            let mut j = json!({"engine": "h3", "model": model, "prompt": "a fox"});
+            for (k, v) in extra.as_object().unwrap() {
+                j[k] = v.clone();
+            }
+            h3_serve_argv(&c.validate(&j).unwrap(), &s, &c.knobs, 7860).unwrap()
+        };
+        let cache_of = |a: &[String]| a.iter().position(|x| x == "--tables-cache").map(|i| a[i + 1].clone());
+        // A recipe with a tables file needs no cache; one without gets a file of its own.
+        let plug = argv("h3-plug4", json!({}));
+        assert!(plug.iter().any(|x| x == "--tables") && cache_of(&plug).is_none(), "{plug:?}");
+        let turbo = cache_of(&argv("h3-turbo4", json!({}))).expect("a tables cache for h3-turbo4");
+        assert!(turbo.starts_with("/c/tables/") && turbo.ends_with(".tables"), "{turbo}");
+        // The same recipe names the same file; another prompt or seed is the same recipe.
+        assert_eq!(cache_of(&argv("h3-turbo4", json!({"prompt": "an owl", "seed": 4}))).unwrap(), turbo);
+        // Another variant, an adapter strength or the tables knob off: another file.
+        let others = [
+            cache_of(&argv("h3-turbo8", json!({}))).unwrap(),
+            cache_of(&argv("h3-cfg", json!({}))).unwrap(),
+            cache_of(&argv("h3-turbo4", json!({"options": {"adapter_strength": 0.5}}))).unwrap(),
+            cache_of(&argv("h3-plug4", json!({"options": {"tables": false}}))).unwrap(),
+        ];
+        for (i, o) in others.iter().enumerate() {
+            assert_ne!(*o, turbo, "{i}");
+            assert!(others.iter().filter(|x| *x == o).count() == 1, "{others:?}");
+        }
+        assert!(plug.windows(2).any(|w| w[0] == "--prompt-cache" && w[1] == "/c/prompts"));
+        // An image without the flags starts h3 serve as before.
+        let old = h3_serve_argv(&c.validate(&json!({"engine": "h3", "model": "h3-turbo4", "prompt": "a fox"})).unwrap(), &EngineSettings::default(), &c.knobs, 7860).unwrap();
+        assert!(!old.iter().any(|x| x == "--tables-cache" || x == "--prompt-cache"));
+        assert_eq!(fnv1a(""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a("a"), 0xaf63dc4c8601ec8c);
+    }
+
+    #[test]
+    fn ltx_loads_a_stored_quantized_tree_when_the_pod_has_it() {
+        let dir = crate::tempdir("flags-ltx-stored");
+        let stored = dir.join("ltx25-int8");
+        // The catalog with the stored tree at a place this test controls.
+        let mut data = catalog().data.clone();
+        for m in data["models"].as_array_mut().unwrap() {
+            if m["id"] == "ltx25-rs" {
+                assert_eq!(m["recipe"]["stored"]["int8"]["tree"], "weights/ltx25-int8");
+                m["recipe"]["stored"]["int8"]["model_dir"] = json!(stored.to_string_lossy());
+            }
+        }
+        let c = Catalog::new(data).unwrap();
+        let s = EngineSettings::default();
+        let job = |w: &str| c.validate(&json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "a fox", "options": {"weights": w}})).unwrap();
+        let dir_of = |j: &Job| {
+            let a = ltx_serve_argv(j, &s, &c.knobs, 1, Path::new("/jobs")).unwrap();
+            let g = ltx_generate_argv(j, &s, &c.knobs, Path::new("out"), 1).unwrap();
+            let at = |v: &[String]| v[v.iter().position(|x| x == "--model-dir").unwrap() + 1].clone();
+            assert_eq!(at(&a), at(&g));
+            at(&a)
+        };
+        // Not on the pod: the bf16 tree, quantized at load, as before.
+        assert_eq!(stored_tree(&job("int8")).unwrap().1, "weights/ltx25-int8");
+        assert_eq!(dir_of(&job("int8")), "/workspace/w/ltx25");
+        std::fs::create_dir_all(stored.join("transformer")).unwrap();
+        assert_eq!(dir_of(&job("int8")), stored.to_string_lossy());
+        assert!(ltx_serve_argv(&job("int8"), &s, &c.knobs, 1, Path::new("/jobs")).unwrap().join(" ").contains("--weights int8"));
+        // Other weights have no stored tree, or theirs is not here.
+        assert!(stored_tree(&job("native")).is_none() && stored_tree(&job("mxfp8")).is_none());
+        assert_eq!(dir_of(&job("native")), "/workspace/w/ltx25");
+        assert_eq!(stored_tree(&job("int4-hqq-g64")).unwrap().1, "weights/ltx25-int4");
+        assert_eq!(dir_of(&job("int4-hqq-g64")), "/workspace/w/ltx25");
+        // The two are different processes.
+        assert_ne!(ltx_serve_key(&job("int8"), &s, &c.knobs).unwrap(), ltx_serve_key(&job("native"), &s, &c.knobs).unwrap());
     }
 
     #[test]

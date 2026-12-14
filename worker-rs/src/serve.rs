@@ -2626,6 +2626,7 @@ fn warm_begin(state: &Arc<State>, model_id: &str) -> (u16, Value) {
             Ok((load_s, weights_only, stage_s)) => json!({
                 "model": id, "state": "ready", "load_s": crate::py::round_to(load_s, 1),
                 "stage_s": crate::py::round_to(stage_s, 1),
+                "warm_clip_s": st.worker.warm_clip_s(&id).filter(|_| load_s > 0.0 && !weights_only).map(|s| crate::py::round_to(s, 1)),
                 "weights_only": weights_only,
                 "elapsed_s": crate::py::round_to(now_s() - started, 1),
             }),
@@ -2694,9 +2695,9 @@ fn warm_holds(state: &Arc<State>, engine: &str, model: &crate::catalog::Model, e
     if entry["weights_only"] != false {
         return true;
     }
-    match (state.worker.resident_key(engine, model), state.worker.sidecars.get(engine)) {
-        (Some(key), Some(sc)) => sc.alive() && sc.key == key,
-        _ => false,
+    match state.worker.resident_key(engine, model) {
+        Some(key) => state.worker.sidecars.holding(engine, &key).is_some(),
+        None => false,
     }
 }
 

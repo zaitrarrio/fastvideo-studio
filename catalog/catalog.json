@@ -282,6 +282,13 @@
    "help": "Tiny decoder instead of the full video VAE (draft quality).",
    "cli": "--preview"
   },
+  "h3.fast_vae": {
+   "label": "Fast video decoder",
+   "type": "bool",
+   "default": true,
+   "group": "speed",
+   "help": "Decode with the fast (Sol-H3) VAE decoder when its file is on the pod: 768p in about 3 s against 9.4 s on a 600 W PRO 6000, 34.5 dB from the released decoder's output. Off: the released decoder."
+  },
   "h3.upscale_factor": {
    "label": "Real-ESRGAN upscale",
    "type": "select",
@@ -547,6 +554,10 @@
      "int8"
     ],
     [
+     "int4-hqq-g64",
+     "int4 HQQ g64"
+    ],
+    [
      "mxfp8",
      "MXFP8 W8A8 (29.9 dB)"
     ],
@@ -557,7 +568,8 @@
    ],
    "default": "native",
    "group": "speed",
-   "cli": "--weights"
+   "cli": "--weights",
+   "help": "int8 and int4 load from the stored trees (ltx25-int8, ltx25-int4) when the pod has them: 25 s against 172 s quantizing at load."
   },
   "ltx.attn8": {
    "label": "8-bit attention",
@@ -653,6 +665,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -758,6 +771,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -860,6 +874,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -964,6 +979,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.adapter_strength",
     "expand.prompt"
@@ -1062,6 +1078,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.adapter_strength",
     "expand.prompt"
@@ -1160,6 +1177,7 @@
     "h3.dense_first_steps",
     "h3.stream_blocks",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.adapter_strength",
     "expand.prompt"
@@ -1257,6 +1275,7 @@
     "h3.dense_first_steps",
     "h3.stream_blocks",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.adapter_strength",
     "expand.prompt"
@@ -1357,6 +1376,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.steps",
     "expand.prompt"
@@ -1463,6 +1483,7 @@
     "h3.dense_first_steps",
     "h3.stream_blocks",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "h3.steps",
     "h3.adapter_strength",
@@ -1567,6 +1588,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -1665,6 +1687,7 @@
     "h3.dense_first_steps",
     "h3.stream_blocks",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -1752,6 +1775,7 @@
     "h3.stream_blocks",
     "h3.tables",
     "h3.preview",
+    "h3.fast_vae",
     "h3.upscale_factor",
     "expand.prompt"
    ],
@@ -3657,7 +3681,17 @@
    ],
    "recipe": {
     "model_dir": "/workspace/w/ltx25",
-    "flags": []
+    "flags": [],
+    "stored": {
+     "int8": {
+      "model_dir": "/workspace/w/ltx25-int8",
+      "tree": "weights/ltx25-int8"
+     },
+     "int4-hqq-g64": {
+      "model_dir": "/workspace/w/ltx25-int4",
+      "tree": "weights/ltx25-int4"
+     }
+    }
    },
    "trees": [
     "weights/ltx25"
@@ -3674,7 +3708,16 @@
   "volume_extras": "/runpod-volume/h3-rs",
   "stage_dir": "/workspace/stage",
   "link_root": "/workspace/w",
-  "note": "`trees` entries: `weights/<tree>` and `h3-rs/<sub>` are volume paths relative to /runpod-volume; `r2:<bucket>/<prefix>=<name>` and `https:<host>/<path>=<name>` are fetched to the stage dir on first use. `stage` entries follow h3-rs make_boot.py: TREE[:SUB,SUB] copied to the container disk, the rest symlinked back."
+  "note": "`trees` entries: `weights/<tree>` and `h3-rs/<sub>` are volume paths relative to /runpod-volume; `r2:<bucket>/<prefix>=<name>` and `https:<host>/<path>=<name>` are fetched to the stage dir on first use. `stage` entries follow h3-rs make_boot.py: TREE[:SUB,SUB] copied to the container disk, the rest symlinked back. `parts`: for a tree too large to copy whole when a model names no `stage` entries, the sub-trees that are copied on their own.",
+  "parts": {
+   "h3-base": [
+    "transformer",
+    "text_encoder",
+    "tokenizer",
+    "vae",
+    "audio_vae"
+   ]
+  }
  },
  "upload_limits": {
   "inline_b64_bytes": 6291456,

@@ -74,6 +74,9 @@ synthetic, image, URL TTL, ESRGAN / TAEH3 weights, `STUDIO_R2_LOCAL_DIR`,
 `STUDIO_STAGE_DRY_RUN`, `STUDIO_KEEP_JOB_DIRS`), `FV_R2_*` /
 `STUDIO_R2_*` for R2, `RUNPOD_*` from the platform. Of this worker only:
 `STUDIO_LTX_SERVE` / `STUDIO_LTX_PORT` (the resident `ltx serve`),
+`STUDIO_LONGLIVE_SERVE` / `STUDIO_LONGLIVE_PORT` (the resident `longlive serve`),
+`STUDIO_H3_TABLES_CACHE`, `STUDIO_H3_PROMPT_CACHE`, `STUDIO_H3_FAST_VAE`,
+`STUDIO_WARM_CLIP`, `STUDIO_ENGINE_SLOTS` ("Second round" in the pod doc),
 `STUDIO_PREWARM` (`serve`: models warmed at boot, in order), `STUDIO_AUTO_STAGE`
 (default on: a model without catalog `stage` entries has its volume trees
 copied to the container disk) and `STUDIO_AUTO_STAGE_MAX_GB` (100: the largest

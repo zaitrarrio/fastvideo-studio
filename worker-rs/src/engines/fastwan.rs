@@ -57,9 +57,10 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
         }
         return Ok(res);
     }
-    let port = ctx.port(ENGINE);
-    let base = format!("http://127.0.0.1:{port}");
     let key = flags::fastwan_serve_key(job, st, ctx.knobs)?;
+    let (slot, slot_i) = ctx.sidecars.slot(ENGINE, &key, job.model.vram_gib);
+    let port = crate::sidecar::slot_port(ctx.port(ENGINE), slot_i);
+    let base = format!("http://127.0.0.1:{port}");
     let serve_argv = flags::fastwan_serve_argv(job, st, ctx.knobs, port)?;
     let env = ctx.env_of(ENGINE);
     let make = || {
@@ -74,7 +75,7 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     let loading = |_: &str, t: f64| ctx.report.detail("loading", &format!("{t:.0} s"));
     let (sc, load_s) =
         ctx.sidecars
-            .ensure(ENGINE, &key, &make, job.model.vram_gib, Some(&loading))?;
+            .ensure(&slot, &key, &make, job.model.vram_gib, Some(&loading))?;
     let body = json!({"prompt": job.prompt, "width": job.width, "height": job.height, "frames": job.frames, "seed": seed, "upscale": job.upscale});
     let clip = run_serve_job(
         &base,

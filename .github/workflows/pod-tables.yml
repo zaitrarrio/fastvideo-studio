@@ -9,9 +9,6 @@ on:
       image_tag:
         description: "worker image tag (default: the newest image built from main)"
         required: false
-  push:
-    branches: [claude/pod-tables]
-    paths: [.github/workflows/pod-tables.yml, scripts/runpod/tables.py]
 concurrency: pod-tables
 jobs:
   tables:

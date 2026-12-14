@@ -1,0 +1,17 @@
+{
+ "model": "fasth3-trim",
+ "warm": {
+  "state": "ready",
+  "stage_s": 26.7,
+  "load_s": 52.1,
+  "warm_clip_s": 43.2,
+  "weights_only": false,
+  "wall_s": 129.4
+ },
+ "tables": "computed",
+ "engine_lines": [
+  "engine: computing the AdaLN tables once (18 timesteps) (50.7s)",
+  "AdaLN tables: 18 timesteps in 0.5s, reused by every job",
+  "AdaLN tables: kept in /workspace/cache/tables/90cfe727090b93d4.tables"
+ ]
+}

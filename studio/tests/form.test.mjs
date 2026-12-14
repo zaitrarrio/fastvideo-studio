@@ -57,7 +57,7 @@ describe("knob defaults and `when`", () => {
   test("options use short names, drop hidden knobs and the upscale knob", () => {
     const d = knobDefaults(catalog, v2);
     const o = buildOptions(catalog, v2, d);
-    assert.deepEqual(o, { weights: "mxfp8", decoder_weights: "mxfp8", vsa_qk8: true, pv8: true, attention: "auto", stream_blocks: false, tables: true, preview: false, prompt: "off" });
+    assert.deepEqual(o, { weights: "mxfp8", decoder_weights: "mxfp8", vsa_qk8: true, pv8: true, attention: "auto", stream_blocks: false, tables: true, preview: false, fast_vae: true, prompt: "off" });
     const vsa = buildOptions(catalog, v2, { ...d, "h3.attention": "vsa", "h3.vsa_sparsity": "0.85", "h3.dense_first_steps": "2" });
     assert.equal(vsa.vsa_sparsity, 0.85);
     assert.equal(vsa.dense_first_steps, 2);
@@ -99,7 +99,7 @@ describe("the job input", () => {
     const req = buildRequest(catalog, v2, state(v2), { studio: "test", job: "j1" });
     assert.deepEqual(req, {
       op: "generate", engine: "h3", model: "fasth3-v2", task: "t2v", prompt: "A red fox", width: 1344, height: 768, frames: 124, seed: 7,
-      inputs: {}, options: { weights: "mxfp8", decoder_weights: "mxfp8", vsa_qk8: true, pv8: true, attention: "auto", stream_blocks: false, tables: true, preview: false, prompt: "off" },
+      inputs: {}, options: { weights: "mxfp8", decoder_weights: "mxfp8", vsa_qk8: true, pv8: true, attention: "auto", stream_blocks: false, tables: true, preview: false, fast_vae: true, prompt: "off" },
       upscale: 0, client: { studio: "test", job: "j1" },
     });
   });

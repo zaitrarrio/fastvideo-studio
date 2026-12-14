@@ -331,6 +331,22 @@ pub struct SidecarManager {
     pub load_timeout_s: f64,
     pub vram_margin_gib: f64,
     pub gpu_query: GpuQuery,
+    /// How many processes of one engine may be resident at once, each for its own recipe
+    /// (`slot`). 1: an engine holds one recipe and another replaces it.
+    pub max_slots: usize,
+    /// slot name → when a job last chose it (`slot`), for the least recently used.
+    last_used: Mutex<HashMap<String, f64>>,
+}
+
+/// The name a slot's sidecar is kept under: the engine's for the first, `engine#i` after.
+pub fn slot_name(engine: &str, i: usize) -> String {
+    if i == 0 { engine.to_string() } else { format!("{engine}#{i}") }
+}
+
+/// A slot's port: the engine's for the first, 100 apart after (the engines' own ports are
+/// neighbours).
+pub fn slot_port(base: u16, i: usize) -> u16 {
+    base + 100 * i as u16
 }
 
 impl Default for SidecarManager {
@@ -348,7 +364,55 @@ impl SidecarManager {
             load_timeout_s,
             vram_margin_gib: 1.0,
             gpu_query: Arc::new(|| gpu::query(0)),
+            max_slots: 1,
+            last_used: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The slot of `engine` a recipe (`key`) runs in: `(sidecar name, slot index)`.
+    ///
+    /// With one slot per engine (the default) it is always the engine's own, and a recipe
+    /// replaces whatever the engine held: going from a draft model to a refine model and back
+    /// reloads each time. With more slots a recipe that is already resident keeps its slot;
+    /// a new one takes a free slot when the GPU has the model's `vram_gib` (plus the margin)
+    /// free right now, and otherwise replaces the engine's least recently used slot. Only
+    /// free VRAM is checked: a resident engine's next job may still need more than it holds
+    /// now, which is why more than one slot is opt-in (`STUDIO_ENGINE_SLOTS`).
+    pub fn slot(&self, engine: &str, key: &str, vram_gib: f64) -> (String, usize) {
+        let names: Vec<String> = (0..self.max_slots.max(1)).map(|i| slot_name(engine, i)).collect();
+        let held: Vec<Option<Sidecar>> = names.iter().map(|n| self.get(n).filter(|s| s.alive())).collect();
+        let pick = held
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| s.key == key))
+            .or_else(|| {
+                let free = held.iter().position(Option::is_none)?;
+                // The first slot of an idle engine needs no room check: `ensure` makes room.
+                if held.iter().all(Option::is_none) {
+                    return Some(free);
+                }
+                let g = (self.gpu_query)()?;
+                (vram_gib > 0.0 && g.free_gib() >= vram_gib + self.vram_margin_gib).then_some(free)
+            })
+            .unwrap_or_else(|| {
+                let used = self.last_used.lock().unwrap();
+                // Among the slots in use: an empty one was just refused for want of room.
+                (0..names.len())
+                    .filter(|i| held[*i].is_some())
+                    .min_by(|a, b| {
+                        let t = |i: &usize| used.get(&names[*i]).copied().unwrap_or(0.0);
+                        t(a).total_cmp(&t(b))
+                    })
+                    .unwrap_or(0)
+            });
+        self.last_used.lock().unwrap().insert(names[pick].clone(), now_s());
+        (names[pick].clone(), pick)
+    }
+
+    /// The live sidecar of `engine`, in any slot, that holds `key`.
+    pub fn holding(&self, engine: &str, key: &str) -> Option<Sidecar> {
+        (0..self.max_slots.max(1))
+            .filter_map(|i| self.get(&slot_name(engine, i)))
+            .find(|s| s.alive() && s.key == key)
     }
 
     pub fn resident(&self) -> Map<String, Value> {
@@ -641,6 +705,64 @@ mod tests {
             )
             .unwrap();
         assert_ne!(b.pid(), pid);
+        m.stop_all();
+    }
+
+    #[test]
+    fn slots_keep_two_recipes_of_an_engine_when_the_gpu_has_room() {
+        let free = Arc::new(Mutex::new(40_000i64));
+        let f = free.clone();
+        let manager = |max_slots: usize| SidecarManager {
+            max_slots,
+            gpu_query: {
+                let f = f.clone();
+                Arc::new(move || {
+                    Some(GpuInfo { name: "g".into(), driver: "1".into(), memory_total_mib: 98_000, memory_free_mib: *f.lock().unwrap(), compute_cap: None })
+                })
+            },
+            ..SidecarManager::new(crate::null_log(), 5.0)
+        };
+        let make = |key: &'static str| {
+            move || Sidecar::new("h3", key, sh("trap 'exit 0' TERM; while true; do sleep 0.1; done"), HashMap::new(), Arc::new(|| (true, None)))
+        };
+        let start = |m: &SidecarManager, key: &'static str, vram: f64| {
+            let (slot, i) = m.slot("h3", key, vram);
+            let sc = m.ensure(&slot, key, &make(key), 0.0, None).unwrap().0;
+            (slot, i, sc)
+        };
+        // One slot (the default): always the engine's own, a recipe replaces the last.
+        let m = manager(1);
+        let (s1, i1, a) = start(&m, "draft", 30.0);
+        let (s2, i2, _b) = start(&m, "refine", 30.0);
+        assert_eq!((s1.as_str(), i1, s2.as_str(), i2), ("h3", 0, "h3", 0));
+        assert!(!a.alive() && m.engines() == ["h3"]);
+        assert!(m.holding("h3", "draft").is_none() && m.holding("h3", "refine").is_some());
+        m.stop_all();
+
+        // Two slots and room: both stay, each on its own port, and each is found again.
+        let m = manager(2);
+        let (_, _, draft) = start(&m, "draft", 30.0);
+        let (s, i, refine) = start(&m, "refine", 30.0);
+        assert_eq!((s.as_str(), i), ("h3#1", 1));
+        assert_eq!((slot_port(7861, 0), slot_port(7861, 1)), (7861, 7961));
+        assert!(draft.alive() && refine.alive());
+        assert_eq!(m.slot("h3", "draft", 30.0), ("h3".to_string(), 0));
+        assert_eq!(m.slot("h3", "refine", 30.0), ("h3#1".to_string(), 1));
+        assert_eq!(m.holding("h3", "refine").unwrap().pid(), refine.pid());
+        // A third recipe replaces the least recently used (the draft was chosen before the
+        // refine just now), and the other stays.
+        let (s, _, third) = start(&m, "third", 30.0);
+        assert_eq!(s, "h3");
+        assert!(!draft.alive() && refine.alive() && third.alive());
+        m.stop_all();
+
+        // Two slots, no room for a second model: it replaces, as with one slot.
+        let m = manager(2);
+        let (_, _, a) = start(&m, "draft", 30.0);
+        *free.lock().unwrap() = 20_000;
+        let (s, i, b) = start(&m, "refine", 30.0);
+        assert_eq!((s.as_str(), i), ("h3", 0));
+        assert!(!a.alive() && b.alive() && m.engines() == ["h3"]);
         m.stop_all();
     }
 

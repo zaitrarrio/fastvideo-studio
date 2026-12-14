@@ -298,6 +298,54 @@ file it names to the container disk and points its link at the copy (`auto_units
 
 Not measured: the copy rate of each tree on a pod, and the load times after it.
 
+### Second round (2026-12-13)
+
+Six more changes to what a pod spends before and between clips. As with the first round, the
+engines in the tests are stand-ins and nothing here has run on a GPU.
+
+- **Stored quantized trees.** A recipe can name a stored tree per `--weights` value (`recipe.stored`:
+  `{weights: {model_dir, tree}}`). `ltx25-rs` has `int8` → `ltx25-int8` and `int4-hqq-g64` →
+  `ltx25-int4` (ltx-rs measured the stored int8 tree at 25 s to load against 172 s quantizing the
+  bf16 tree at load). When the pod has the tree, a job with those weights stages and loads only
+  it (`flags::stored_tree`, `ltx_model_dir`); when it does not, the bf16 tree is quantized at load
+  as before. The default (`native`, bf16) is unchanged, and so is every h3 recipe: `fasth3-v2`
+  already loads its stored MXFP8 file, and the other h3 recipes have no stored tree on the volume.
+- **A tables cache for h3 recipes without a tables file** (`h3-turbo4` / `-turbo8` / `h3-cfg`, a
+  step count without a file, the tables knob off). `h3 serve` computes those tables at every
+  start, ~46 s on the real model. With an `h3` that has `--tables-cache` (h3-rs#23, checked at
+  start by `h3 serve --help`; `STUDIO_H3_TABLES_CACHE=0` turns it off) the worker gives each
+  recipe a file under `/workspace/cache/tables/` named by a hash of the engine's whole command
+  line, so the cost is once per pod and recipe instead of once per engine start.
+- **A prompt cache** (`h3 serve --prompt-cache /workspace/cache/prompts`, `STUDIO_H3_PROMPT_CACHE`):
+  a prompt encoded once is not encoded again by a later engine with the same encoder. Small
+  where the encoder is resident (~0.1 s per prompt on the Server Edition), seconds where it is
+  streamed. The directory is kept under 8 GB (oldest files first) before each job.
+- **The fast video decoder by default** (`h3.fast_vae`, on): h3 models decode with the Sol-H3
+  decoder (`weights/open-h3-regenerate-2k/vae_fast`, linked at start with the other helper
+  files) when the pod has it: 768p in about 3 s against 9.4 s on a 600 W PRO 6000, 34.5 dB from
+  the released decoder's output (h3-rs 2026-11-24). Off, a TAEH3 preview, or a pod without the
+  file: the released decoder. Regenerate 2K already decodes with its own.
+- **`h3-base` by parts** (`trees.parts` in the catalog). A model without `stage` entries that names
+  a tree over the automatic limit has the parts the catalog lists for it staged on their own
+  (`h3-base`: transformer, text encoder, tokenizer, VAEs), so fastvideo-rs's H3 recipes no longer
+  depend on an h3-engine model having staged them first.
+- **A warm-up clip** (`STUDIO_WARM_CLIP`, on). A warm-up that has just started `h3 serve`,
+  `fastwan serve` or `ltx serve` for a model of at most 8 steps runs one clip at the model's
+  default canvas and length and throws it away (`Worker::warm_clip`), so the first clip that is
+  asked for does not pay the engine's first-use costs (cuBLASLt timing its candidates per GEMM
+  shape, first allocations). The warm-up reports `warm_clip_s`. A failed warm-up clip is a log
+  line. How much the first real clip gains is not measured.
+
+And one that is off by default:
+
+- **Two recipes of one engine resident** (`STUDIO_ENGINE_SLOTS=2`, up to 4). An engine holds one
+  recipe; going from a draft model to a refine model and back reloads each time. With more
+  slots (`SidecarManager::slot`) a recipe that is resident keeps its process, a new one takes a
+  free slot (its own port, 100 above) when the GPU has the model's `vram_gib` free right now,
+  and otherwise replaces the least recently used. Only free VRAM at that moment is checked: a
+  resident engine's next job can need more than it holds, and two engines hold their host
+  memory twice. It stays opt-in until a pod run shows which pairs fit.
+
 ## Host RAM
 
 RunPod gives a pod 94, 188 or 283 GB of host RAM depending on the host (`gpu.memory` in the pod

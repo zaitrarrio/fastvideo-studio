@@ -28,7 +28,7 @@ use crate::py::{dumps, realpath};
 use crate::r2::ObjectStore;
 use crate::{now_s, EnvMap, Log};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -291,6 +291,9 @@ pub struct WeightsResolver {
     /// anyway (`STUDIO_AUTO_STAGE=0` turns it off), each up to `auto_stage_max` bytes.
     pub auto_stage: bool,
     pub auto_stage_max: u64,
+    /// The parts of a tree over that limit that are staged on their own (catalog
+    /// `trees.parts`).
+    pub tree_parts: HashMap<String, Vec<String>>,
     /// The R2 fetch in flight, or the last one (`download_snapshot`).
     pub download: Arc<Mutex<Option<Arc<Download>>>>,
 }
@@ -401,6 +404,7 @@ impl WeightsResolver {
             stage_reserve: STAGE_RESERVE_BYTES,
             auto_stage: true,
             auto_stage_max: AUTO_STAGE_MAX_BYTES,
+            tree_parts: HashMap::new(),
             download: Arc::new(Mutex::new(None)),
         }
     }
@@ -602,18 +606,22 @@ impl WeightsResolver {
     /// larger than `auto_stage_max`. A renamed entry (`weights/a=b`) and one that is not on the
     /// volume (an R2 fetch is on the container disk already) are left as they are.
     pub fn auto_units(&self, trees: &[String]) -> Vec<(String, u64)> {
-        let mut out: Vec<(String, u64)> = Vec::new();
+        let mut queue: std::collections::VecDeque<String> = Default::default();
         for entry in trees {
             let Ok(t) = TreeEntry::parse(entry) else { continue };
-            if t.kind != "volume" || out.iter().any(|(n, _)| *n == t.name) {
+            if t.kind != "volume" || queue.contains(&t.name) {
                 continue;
             }
             let Some(src) = self.volume_path(&t) else { continue };
             // Under its own name only: staging keys the copy and the link by the name.
-            if !exists(&src) || self.unit_source(&t.name).map(|p| realpath(&p)) != Some(realpath(&src)) {
-                continue;
+            if exists(&src) && self.unit_source(&t.name).map(|p| realpath(&p)) == Some(realpath(&src)) {
+                queue.push_back(t.name);
             }
-            let dst = self.roots.stage_dir.join(&t.name);
+        }
+        let mut out: Vec<(String, u64)> = Vec::new();
+        while let Some(name) = queue.pop_front() {
+            let Some(src) = self.unit_source(&name) else { continue };
+            let dst = self.roots.stage_dir.join(&name);
             let mut files = Vec::new();
             if src.is_file() {
                 files.push(src.clone());
@@ -634,17 +642,41 @@ impl WeightsResolver {
                 continue;
             }
             if total > self.auto_stage_max {
-                (self.log)(&format!(
-                    "auto-stage {}: {:.0} GB is over the {:.0} GB limit, left on the volume (name its parts in the catalog's `stage`)",
-                    t.name,
-                    total as f64 / 1e9,
-                    self.auto_stage_max as f64 / 1e9
-                ));
+                // Too large whole: the parts the catalog names for it (`trees.parts`: what the
+                // engines load of `h3-base`), each under the same limit; the rest stays linked
+                // to the volume.
+                match self.tree_parts.get(&name) {
+                    Some(parts) => {
+                        for p in parts {
+                            let part = format!("{name}/{p}");
+                            if !queue.contains(&part) && !out.iter().any(|(n, _)| *n == part) {
+                                queue.push_back(part);
+                            }
+                        }
+                    }
+                    None => (self.log)(&format!(
+                        "auto-stage {name}: {:.0} GB is over the {:.0} GB limit, left on the volume (name its parts in the catalog's `trees.parts` or a `stage` entry)",
+                        total as f64 / 1e9,
+                        self.auto_stage_max as f64 / 1e9
+                    )),
+                }
                 continue;
             }
-            out.push((t.name, missing));
+            if !out.iter().any(|(n, _)| *n == name) {
+                out.push((name, missing));
+            }
         }
         out
+    }
+
+    /// Every entry of `trees` is on the volume or already on the container disk: a model
+    /// that could use them will not have to fall back.
+    pub fn trees_available(&self, trees: &[String]) -> bool {
+        trees.iter().all(|e| {
+            TreeEntry::parse(e).is_ok_and(|t| {
+                self.volume_path(&t).is_some_and(|p| exists(&p)) || exists(&self.roots.stage_dir.join(&t.name))
+            })
+        })
     }
 
     /// Where a unit of that name lives on the volume: a directory or a file.
@@ -1928,6 +1960,39 @@ mod tests {
             }
         }
         assert_eq!(count(&r.volume), before, "the volume was written");
+    }
+
+    #[test]
+    fn a_tree_over_the_limit_is_staged_by_the_parts_the_catalog_names() {
+        let dir = tempdir("w-auto-parts");
+        let r = roots(&dir);
+        for (f, n) in [
+            ("base/transformer/a.bin", 30),
+            ("base/text_encoder/b.bin", 30),
+            ("base/transformer_ref/c.bin", 30),
+            ("base/huge/d.bin", 80),
+            ("lora/x.bin", 5),
+        ] {
+            let p = r.volume_weights.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, vec![b'x'; n]).unwrap();
+        }
+        let mut w = resolver(r.clone(), None);
+        w.auto_stage_max = 60;
+        w.tree_parts.insert("base".into(), vec!["transformer".into(), "text_encoder".into(), "huge".into(), "absent".into()]);
+        let trees = vec!["weights/base".to_string(), "weights/lora".to_string()];
+        let rep = w.ensure_model(&trees, &[], None, None).unwrap();
+        let mut staged = rep.staged.clone();
+        staged.sort();
+        // The named parts under the limit; not the one over it, the unnamed one or a missing one.
+        assert_eq!(staged, ["base/text_encoder", "base/transformer", "lora"]);
+        assert!(off_the_volume(&r, &r.link_root.join("base/transformer")));
+        assert!(off_the_volume(&r, &r.link_root.join("base/text_encoder")));
+        for rest in ["base/transformer_ref/c.bin", "base/huge/d.bin"] {
+            assert!(realpath(&r.link_root.join(rest)).starts_with(realpath(&r.volume)), "{rest}");
+        }
+        assert!(w.model_present(&trees, &[]));
+        assert!(w.ensure_model(&trees, &[], None, None).unwrap().staged.is_empty());
     }
 
     #[test]

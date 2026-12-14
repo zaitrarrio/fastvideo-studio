@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The engines that are one Rust binary in `bin_dir` (CUDA runtime from
 /// `STUDIO_CUDA12_LIB`, a `check` subcommand, a `<name>.sha` build stamp).
@@ -56,6 +56,8 @@ pub struct Config {
     pub taeh3: Option<String>,
     pub keep_job_dirs: bool,
     pub load_timeout_s: f64,
+    /// A warm-up that starts an engine also runs one throwaway clip on it (`STUDIO_WARM_CLIP`).
+    pub warm_clip: bool,
 }
 
 /// Whether this `ltx` has `serve` (ltx-rs#13): `ltx serve --help` succeeds. An older binary
@@ -101,6 +103,7 @@ impl Config {
             taeh3: None,
             keep_job_dirs: false,
             load_timeout_s: 1800.0,
+            warm_clip: false,
         }
     }
 
@@ -147,6 +150,7 @@ impl Config {
                 .unwrap_or_else(|| "/workspace/w/auxiliary/tae/taeh3.safetensors".into()),
         );
         c.keep_job_dirs = env_flag(e, "STUDIO_KEEP_JOB_DIRS", false);
+        c.warm_clip = env_flag(e, "STUDIO_WARM_CLIP", true);
         c.load_timeout_s = get("STUDIO_LOAD_TIMEOUT_S")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(c.load_timeout_s);
@@ -167,6 +171,8 @@ pub struct Worker {
     pub settings: EngineSettings,
     pub started: f64,
     pub jobs_done: AtomicU64,
+    /// Seconds of the last warm-up clip per model (`warm_clip`).
+    pub warm_clips: Mutex<HashMap<String, f64>>,
 }
 
 /// The host RAM this worker may use: the container's cgroup limit when there is one,
@@ -213,10 +219,54 @@ pub fn check_host_ram(model: &crate::catalog::Model, have: Option<f64>) -> JobRe
 
 /// Volume trees the `upscale` and `preview` options point at: the Real-ESRGAN network
 /// (`weights/fastwan-public`, from the public bucket) and the TAEH3 weights.
-const HELPER_TREES: [&str; 2] = [
+const HELPER_TREES: [&str; 3] = [
     "weights/fastwan-public/realesr-animevideov3.safetensors",
     "weights/auxiliary/tae/taeh3.safetensors",
+    FAST_VAE_TREE,
 ];
+/// The most sampler steps of a model whose warm-up runs a clip.
+const WARM_CLIP_MAX_STEPS: i64 = 8;
+/// The fast (Sol-H3) video decoder h3 models decode with by default (`h3.fast_vae`).
+const FAST_VAE_TREE: &str = "weights/open-h3-regenerate-2k/vae_fast";
+/// The most the prompt cache may hold: an encoded prompt is megabytes of f32 rows.
+const PROMPT_CACHE_MAX_BYTES: u64 = 8 << 30;
+
+/// Whether `bin serve --help` names `flag`: what this image's engine can be started with.
+fn serve_has_flag(bin: &Path, flag: &str) -> bool {
+    std::process::Command::new(bin)
+        .args(["serve", "--help"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains(flag))
+        .unwrap_or(false)
+}
+
+/// Keep `dir` under `max` bytes by removing its least recently modified files.
+pub fn prune_dir(dir: &Path, max: u64) -> u64 {
+    let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    files.sort();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    let mut removed = 0;
+    for (_, size, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= size;
+            removed += size;
+        }
+    }
+    removed
+}
 
 impl Worker {
     pub fn new(
@@ -241,7 +291,17 @@ impl Worker {
         if let Some(gb) = env.get("STUDIO_AUTO_STAGE_MAX_GB").and_then(|v| v.trim().parse::<f64>().ok()).filter(|g| *g > 0.0) {
             weights.auto_stage_max = (gb * 1e9) as u64;
         }
-        let sidecars = SidecarManager::new(log.clone(), cfg.load_timeout_s);
+        // The parts of a tree too large to stage whole (catalog `trees.parts`).
+        if let Some(parts) = catalog.trees.get("parts").and_then(|p| p.as_object()) {
+            for (tree, list) in parts {
+                let list: Vec<String> = list.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                weights.tree_parts.insert(tree.clone(), list);
+            }
+        }
+        let mut sidecars = SidecarManager::new(log.clone(), cfg.load_timeout_s);
+        // More than one recipe of an engine resident at once (h3 draft + refine): opt-in,
+        // `SidecarManager::slot` says why.
+        sidecars.max_slots = env.get("STUDIO_ENGINE_SLOTS").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 4);
         // The two helper files the h3 / fastwan options point at (Real-ESRGAN for
         // `upscale`, TAEH3 for `preview`) are in trees no model lists. They are
         // checked once, below, so they are linked first: on a fresh pod or a cold
@@ -254,6 +314,7 @@ impl Worker {
                 }
             }
         }
+        let cache_root = roots.stage_dir.parent().unwrap_or(&roots.stage_dir).join("cache");
         let settings = EngineSettings {
             h3_bin: cfg.bin_dir.join("h3").to_string_lossy().into_owned(),
             fastwan_bin: cfg.bin_dir.join("fastwan").to_string_lossy().into_owned(),
@@ -274,6 +335,17 @@ impl Worker {
                 .join("transformer_ref")
                 .to_string_lossy()
                 .into_owned(),
+            h3_fast_vae: Some(roots.link_root.join(FAST_VAE_TREE.trim_start_matches("weights/")))
+                .filter(|p| p.is_dir() && env_flag(&env, "STUDIO_H3_FAST_VAE", true))
+                .map(|p| p.to_string_lossy().into_owned()),
+            // Beside the stage dir, not in it: everything in the stage dir is a staged tree
+            // to the eviction rule.
+            h3_tables_cache: Some(cache_root.join("tables"))
+                .filter(|_| env_flag(&env, "STUDIO_H3_TABLES_CACHE", true) && serve_has_flag(&cfg.bin_dir.join("h3"), "--tables-cache"))
+                .map(|p| p.to_string_lossy().into_owned()),
+            h3_prompt_cache: Some(cache_root.join("prompts"))
+                .filter(|_| env_flag(&env, "STUDIO_H3_PROMPT_CACHE", true) && serve_has_flag(&cfg.bin_dir.join("h3"), "--prompt-cache"))
+                .map(|p| p.to_string_lossy().into_owned()),
         };
         Worker {
             cfg,
@@ -288,6 +360,7 @@ impl Worker {
             settings,
             started: now_s(),
             jobs_done: AtomicU64::new(0),
+            warm_clips: Mutex::new(HashMap::new()),
         }
     }
 
@@ -437,6 +510,42 @@ impl Worker {
         self.catalog.validate(&probe)
     }
 
+    /// A few-step model's first clip on a fresh engine pays what no later clip does: cuBLASLt
+    /// timing its candidates per GEMM shape, the text encoder's first pass, first-use
+    /// allocations. A warm-up that has just started the engine runs one clip at the model's
+    /// default canvas and length and throws it away, so the first clip that is asked for does
+    /// not. Best effort: a failed warm-up clip is a log line. Not for the many-step models (a
+    /// 49-step clip is minutes), fv-serve (it warms itself) or the per-job engines.
+    fn warm_clip(&self, engine: &str, model: &crate::catalog::Model, job: &Job, ctx: &Ctx, report: &Reporter) {
+        if !self.cfg.warm_clip || !model.steps.is_some_and(|s| s <= WARM_CLIP_MAX_STEPS) {
+            return;
+        }
+        let run: fn(&Ctx, &Job) -> JobResult<crate::engines::RunResult> = match engine {
+            "h3" => h3::run,
+            "fastwan" => fastwan::run,
+            "ltx" if self.settings.ltx_serve => longlive::run_ltx,
+            _ => return,
+        };
+        report.detail_force("loading", "first clip");
+        let t0 = now_s();
+        let _ = std::fs::remove_dir_all(&ctx.job_dir);
+        let made = std::fs::create_dir_all(&ctx.job_dir).map_err(JobError::from).and_then(|_| run(ctx, job));
+        let _ = std::fs::remove_dir_all(&ctx.job_dir);
+        let dt = now_s() - t0;
+        match made {
+            Ok(_) => {
+                (self.log)(&format!("warm-up clip of {}: {dt:.1} s", model.id));
+                self.warm_clips.lock().unwrap().insert(model.id.clone(), dt);
+            }
+            Err(e) => (self.log)(&format!("warm-up clip of {}: failed after {dt:.1} s ({})", model.id, e.message)),
+        }
+    }
+
+    /// The seconds the model's last warm-up clip took, when one ran.
+    pub fn warm_clip_s(&self, model_id: &str) -> Option<f64> {
+        self.warm_clips.lock().unwrap().get(model_id).copied()
+    }
+
     /// The key of the sidecar `start_resident` starts for this model (`None`: the engine keeps
     /// no resident process for it: a CLI-only model, longlive-rs, ltx-rs).
     pub fn resident_key(&self, engine: &str, model: &crate::catalog::Model) -> Option<String> {
@@ -470,8 +579,9 @@ impl Worker {
         let mut load_s = 0.0;
         let loading = |_: &str, t: f64| report.detail("loading", &format!("{t:.0} s"));
         if engine == "h3" && !model.cli_only {
-            let port = *self.cfg.ports.get("h3").unwrap_or(&7861);
             let key = flags::h3_serve_key(&job, &self.settings, &self.catalog.knobs)?;
+            let (slot, slot_i) = self.sidecars.slot("h3", &key, model.vram_gib);
+            let port = crate::sidecar::slot_port(*self.cfg.ports.get("h3").unwrap_or(&7861), slot_i);
             let argv = flags::h3_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
             let env = ctx.env_of("h3");
             let make = || {
@@ -485,11 +595,12 @@ impl Worker {
             };
             load_s = self
                 .sidecars
-                .ensure("h3", &key, &make, model.vram_gib, Some(&loading))?
+                .ensure(&slot, &key, &make, model.vram_gib, Some(&loading))?
                 .1;
         } else if engine == "fastwan" && !model.cli_only {
-            let port = *self.cfg.ports.get("fastwan").unwrap_or(&7862);
             let key = flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs)?;
+            let (slot, slot_i) = self.sidecars.slot("fastwan", &key, model.vram_gib);
+            let port = crate::sidecar::slot_port(*self.cfg.ports.get("fastwan").unwrap_or(&7862), slot_i);
             let argv = flags::fastwan_serve_argv(&job, &self.settings, &self.catalog.knobs, port)?;
             let env = ctx.env_of("fastwan");
             let make = || {
@@ -503,7 +614,7 @@ impl Worker {
             };
             load_s = self
                 .sidecars
-                .ensure("fastwan", &key, &make, model.vram_gib, Some(&loading))?
+                .ensure(&slot, &key, &make, model.vram_gib, Some(&loading))?
                 .1;
         } else if engine == "ltx" && self.settings.ltx_serve {
             let port = *self.cfg.ports.get("ltx").unwrap_or(&7863);
@@ -535,6 +646,9 @@ impl Worker {
                     Some(&loading),
                 )?
                 .1;
+        }
+        if load_s > 0.0 {
+            self.warm_clip(engine, model, &job, &ctx, report);
         }
         Ok(load_s)
     }
@@ -934,7 +1048,7 @@ impl Worker {
         report.force("done");
         Ok(
             json!({"op": "warm", "engine": engine, "model": model.id, "stage_s": staged.stage_s, "fetched": staged.fetched, "staged": staged.staged, "evicted": staged.evicted,
-                  "load_s": crate::py::round_to(load_s, 1), "total_s": crate::py::round_to(now_s() - t0, 1), "sidecars": self.sidecars.resident()}),
+                  "load_s": crate::py::round_to(load_s, 1), "warm_clip_s": self.warm_clip_s(&model.id).filter(|_| load_s > 0.0).map(|s| crate::py::round_to(s, 1)), "total_s": crate::py::round_to(now_s() - t0, 1), "sidecars": self.sidecars.resident()}),
         )
     }
 
@@ -958,12 +1072,22 @@ impl Worker {
         std::fs::create_dir_all(&job_dir)?;
         let result = (|| -> JobResult<Value> {
             report.force("staging");
+            // A stored quantized tree for this job's weights, when the pod has it, is the
+            // whole model: the recipe's bf16 tree is then neither staged nor read.
+            let stored = flags::stored_tree(&job).map(|(_, tree)| vec![tree]).filter(|t| self.weights.trees_available(t));
+            let (trees, stage): (&[String], &[String]) = match &stored {
+                Some(t) => (t, &[]),
+                None => (&job.model.trees, &job.model.stage),
+            };
             let staged = self.weights.ensure_model(
-                &job.model.trees,
-                &job.model.stage,
+                trees,
+                stage,
                 Some(&|d: &str| report.detail("staging", d)),
                 Some(&|| self.sidecars.stop_all()),
             )?;
+            if let Some(dir) = &self.settings.h3_prompt_cache {
+                prune_dir(Path::new(dir), PROMPT_CACHE_MAX_BYTES);
+            }
             let original_prompt = job.prompt.clone();
             let expanded = self.expand_prompt(&mut job, &job_dir, &report);
             let engine_env = self.engine_env();

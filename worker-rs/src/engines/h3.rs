@@ -307,9 +307,13 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
         let argv = flags::h3_generate_argv(job, st, ctx.knobs, &local, &out, seed)?;
         return run_cli_job(ctx, job, &argv, &out, seed, Some(command));
     }
-    let port = ctx.port(ENGINE);
-    let base = format!("http://127.0.0.1:{port}");
     let key = flags::h3_serve_key(job, st, ctx.knobs)?;
+    // The process this recipe runs in: the engine's own, or another slot of it when more
+    // than one recipe may be resident (`SidecarManager::slot`).
+    let (slot, slot_i) = ctx.sidecars.slot(ENGINE, &key, job.model.vram_gib);
+    let slot = slot.as_str();
+    let port = crate::sidecar::slot_port(ctx.port(ENGINE), slot_i);
+    let base = format!("http://127.0.0.1:{port}");
     let serve_argv = flags::h3_serve_argv(job, st, ctx.knobs, port)?;
     let env = ctx.env_of(ENGINE);
     let make = || {
@@ -324,7 +328,7 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     let loading = |_: &str, t: f64| ctx.report.detail("loading", &format!("{t:.0} s"));
 
     // A sidecar already up for this recipe answers whether it takes the task.
-    let cur = ctx.sidecars.get(ENGINE);
+    let cur = ctx.sidecars.get(slot);
     let mut info: Option<Value> = None;
     if cur
         .as_ref()
@@ -335,7 +339,7 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     } else if job.task != "t2v" {
         let (sc, _load_s) =
             ctx.sidecars
-                .ensure(ENGINE, &key, &make, job.model.vram_gib, Some(&loading))?;
+                .ensure(slot, &key, &make, job.model.vram_gib, Some(&loading))?;
         ctx.report.force("loading");
         info = Some(
             httpc::get_json(&format!("{base}/api/info"), 5.0)
@@ -344,7 +348,7 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
         if !serve_supports(info.as_ref(), &job.task) {
             // serve cannot take it: stop it so the CLI has the VRAM.
             sc.stop(15.0);
-            ctx.sidecars.remove(ENGINE);
+            ctx.sidecars.remove(slot);
         }
     }
     if !serve_supports(info.as_ref(), &job.task) || !serve_fits(&local) {

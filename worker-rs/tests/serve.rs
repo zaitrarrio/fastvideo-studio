@@ -23,6 +23,8 @@ fn env_map(dir: &std::path::Path) -> HashMap<String, String> {
             .to_string_lossy()
             .into_owned(),
     );
+    // A warm-up's throwaway clip has its own test; the stand-in engines of the others make none.
+    e.insert("STUDIO_WARM_CLIP".into(), "0".into());
     e.insert(
         "STUDIO_R2_LOCAL_DIR".into(),
         dir.join("r2").to_string_lossy().into_owned(),
@@ -680,6 +682,29 @@ fn ltx_stays_loaded_between_jobs_when_its_binary_has_serve() {
     assert_eq!(lines("ltx.starts").len(), 1);
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["sidecars"]["ltx"]["alive"], true, "{h}");
+}
+
+#[test]
+fn a_warm_up_that_starts_a_few_step_engine_runs_one_clip_on_it() {
+    let dir = fvstudio::tempdir("serve-warm-clip");
+    let mut env = env_map(&dir);
+    env.remove("STUDIO_WARM_CLIP");
+    fake_ltx(&dir, &mut env, false);
+    let pod = Pod::start(env);
+    let (code, w) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!(code, 202, "{w}");
+    let done = wait_warm(&pod, "ltx25-rs");
+    assert_eq!(done["state"], "ready", "{done}");
+    assert!(done["warm_clip_s"].as_f64().is_some(), "{done}");
+    // One clip at the model's defaults reached the engine, and nothing of it is left.
+    let reqs: Vec<Value> = std::fs::read_to_string(dir.join("bin/ltx.requests")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!((reqs[0]["out"].as_str(), reqs[0]["width"].as_u64(), reqs[0]["frames"].as_u64()), (Some("warm/out"), Some(832), Some(121)), "{reqs:?}");
+    assert!(!dir.join("jobs/warm").exists());
+    // Asked again, the engine is up: no second clip.
+    let (code, again) = pod.call("POST", "/warm", Some(json!({"model": "ltx25-rs"})), true);
+    assert_eq!((code, again["state"].as_str()), (200, Some("ready")), "{again}");
+    assert_eq!(std::fs::read_to_string(dir.join("bin/ltx.requests")).unwrap().lines().count(), 1);
 }
 
 #[test]

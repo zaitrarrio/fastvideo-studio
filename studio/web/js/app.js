@@ -326,7 +326,7 @@ async function runPrewarm() {
     }
     if (s.state === "ready") {
       S.prewarm.done = prewarmKey(podId, modelId);
-      if (s.load_s != null || s.stage_s != null) log.info("warm", "warm.ahead.ready", `${modelId} is warm${s.stage_s != null ? `: staged in ${s.stage_s} s` : ""}${s.load_s != null ? `, loaded in ${s.load_s} s` : ""}`, { model: modelId, stage_s: s.stage_s, load_s: s.load_s, weights_only: s.weights_only });
+      if (s.load_s != null || s.stage_s != null) log.info("warm", "warm.ahead.ready", `${modelId} is warm${s.stage_s != null ? `: staged in ${s.stage_s} s` : ""}${s.load_s != null ? `, loaded in ${s.load_s} s` : ""}${s.warm_clip_s != null ? `, first clip ${s.warm_clip_s} s` : ""}`, { model: modelId, stage_s: s.stage_s, load_s: s.load_s, warm_clip_s: s.warm_clip_s, weights_only: s.weights_only });
     } else if (s.state === "failed") {
       // Not retried on its own: the start that needs the model reports the cause.
       S.prewarm.done = prewarmKey(podId, modelId);

@@ -1,0 +1,79 @@
+# Compute the AdaLN tables of the H3 recipes without a tables file on a RunPod pod, so the worker
+# publishes them to the job bucket (scripts/runpod/tables.py), then start a second pod and check
+# that it fetches one instead of computing it. Both pods are terminated at the end, whatever
+# happened, and each terminates itself after POD_HOURS anyway.
+name: pod-tables
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "worker image tag (default: the newest image built from main)"
+        required: false
+  push:
+    branches: [claude/pod-tables]
+    paths: [.github/workflows/pod-tables.yml, scripts/runpod/tables.py]
+concurrency: pod-tables
+jobs:
+  tables:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      STUDIO_R2_ENDPOINT: https://0cd06fd37ee4e07de370821cb3852a8a.r2.cloudflarestorage.com
+      POD_HOURS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secret is set
+        run: '[ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY is not set"; exit 1; }'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Which worker image
+        id: image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: workflow_dispatch
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: scripts/ci/resolve-pod-image.sh
+      - name: Pod 1 up
+        env:
+          STUDIO_IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          for i in $(seq 1 40); do
+            python3 scripts/runpod/pod.py up 2> up.err && break
+            tail -2 up.err | cut -c1-300; rm -f .runpod-pod.json; sleep 30
+            [ "$i" = 40 ] && { echo "::error::no pod after 20 min"; exit 1; }
+          done
+          python3 scripts/runpod/pod.py wait --timeout 1800
+      - name: Compute the tables
+        run: python3 scripts/runpod/tables.py --out record/pod1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pod 1 down
+        if: always()
+        run: '[ -f .runpod-pod.json ] && python3 scripts/runpod/pod.py down --yes || true'
+      - name: Pod 2 up
+        env:
+          STUDIO_IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          for i in $(seq 1 40); do
+            python3 scripts/runpod/pod.py up 2> up.err && break
+            tail -2 up.err | cut -c1-300; rm -f .runpod-pod.json; sleep 30
+            [ "$i" = 40 ] && { echo "::error::no pod after 20 min"; exit 1; }
+          done
+          python3 scripts/runpod/pod.py wait --timeout 1800
+      - name: A fresh pod fetches them
+        run: python3 scripts/runpod/tables.py --out record/pod2 --expect cache h3-turbo4 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pod 2 down
+        if: always()
+        run: '[ -f .runpod-pod.json ] && python3 scripts/runpod/pod.py down --yes || true'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pod-tables-record
+          path: record/

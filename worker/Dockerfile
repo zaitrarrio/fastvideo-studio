@@ -50,16 +50,16 @@ FROM rust-builder AS engines
 ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
 # Images pin merged work only: commits of each engine's main.
-# h3-rs main after #22 (the AdaLN tables computed once per `h3 serve`; #21 is the TPU backend, not built here).
-ARG H3_REF=c0f27fcd46e3df3736b4da07436ba15b833e3088
+# h3-rs main after #23 (`h3 serve --tables-cache`, which the worker passes when present; #22 the tables once per engine).
+ARG H3_REF=06523ed6f92c262958382895fdda34400a6a2457
 # fastwan-rs main after #21 (pinned upload ring, lazy step events).
 ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git
 ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
-# longlive-rs main after #13 (kernels loaded as a cubin: the image's NVRTC 13.4 PTX is refused by R595).
-ARG LONGLIVE_REF=cc5ce39aad44bdd0bf7d26d7d139a4f523c04150
-# ltx-rs main after #13 (`ltx serve`, which the worker uses when present; #11 quantize, #12 in-place variants).
-ARG LTX_REF=1f24d0aad75a08cdf73d0148ff9de5c1ebcaf18d
+# longlive-rs main after #15 (`longlive serve --out-dir`: a job's `frames` and `y4m`, which the worker uses when present).
+ARG LONGLIVE_REF=6b2d342b1953d6a0a52339833a145721fd335096
+# ltx-rs main after #14 (`ltx serve`, which the worker uses when present, and its `--conditions`).
+ARG LTX_REF=78c48caf722b4df329fb2319c1720e9c4dc5a665
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \
     set -eu; \

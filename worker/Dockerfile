@@ -59,7 +59,7 @@ ARG LTX_REPO=https://github.com/zaitrarrio/ltx-rs.git
 # longlive-rs main after #15 (`longlive serve --out-dir`: a job's `frames` and `y4m`, which the worker uses when present).
 ARG LONGLIVE_REF=6b2d342b1953d6a0a52339833a145721fd335096
 # ltx-rs main after #14 (`ltx serve`, which the worker uses when present, and its `--conditions`).
-ARG LTX_REF=78c48caf722b4df329fb2319c1720e9c4dc5a665
+ARG LTX_REF=0cfeedd53c635ce58868f8968c1c7baf037d8ad9
 WORKDIR /src
 RUN --mount=type=secret,id=repo_token,required=false \
     set -eu; \

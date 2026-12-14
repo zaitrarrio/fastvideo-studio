@@ -3637,9 +3637,10 @@
    "engine": "ltx",
    "family": "ltx-rs",
    "label": "LTX-2.5 22B distilled \u00b7 ltx-rs",
-   "blurb": "LTX-2.5's distilled single stage with audio in Rust: 832\u00d7480\u00d7121 denoise 5.86 s bf16, 4.24 s with MXFP8 + FP8 attention on a 600 W PRO 6000. The fast recipe (MXFP8 or NVFP4 weights, FP8 attention) makes another sample of the scene for a seed.",
+   "blurb": "LTX-2.5's distilled single stage with audio in Rust: 832\u00d7480\u00d7121 denoise 5.86 s bf16, 4.24 s with MXFP8 + FP8 attention on a 600 W PRO 6000. The fast recipe (MXFP8 or NVFP4 weights, FP8 attention) makes another sample of the scene for a seed. Image to video conditions the clip on a first frame.",
    "tasks": [
-    "t2v"
+    "t2v",
+    "i2v"
    ],
    "steps": 8,
    "audio": true,

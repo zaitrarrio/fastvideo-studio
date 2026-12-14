@@ -585,7 +585,7 @@ OLD = __OLD__
 if args[:1] == ["serve"] and OLD:
     sys.stderr.write("error: unrecognized subcommand 'serve'\n"); sys.exit(2)
 if args[:2] == ["serve", "--help"]:
-    print("ltx serve"); sys.exit(0)
+    print("ltx serve\n      --conditions"); sys.exit(0)
 if args[:1] != ["serve"]:
     print("ltx 0.0.0-fake"); sys.exit(0)
 host, port = args[args.index("--addr") + 1].rsplit(":", 1)
@@ -603,6 +603,8 @@ class H(BaseHTTPRequestHandler):
         self.send(200, {"engine": "ltx", "ready": time.time() - t0 > 0.3, "error": None})
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "cond" in req:
+            req["cond_is_file"] = os.path.isfile(os.path.join(out_dir, req["cond"]["path"]))
         with open(os.path.join(here, "ltx.requests"), "a") as f:
             f.write(json.dumps(req) + "\n")
         if req["prompt"] == "fail":
@@ -802,6 +804,62 @@ fn longlive_stays_loaded_between_jobs_when_its_serve_writes_y4m() {
     assert_eq!(f["status"], "FAILED", "{f}");
     assert!(f.to_string().contains("CUDA out of memory (stand-in)"), "{f}");
     assert_eq!(lines("longlive.starts").len(), 1);
+}
+
+#[test]
+fn an_ltx_image_to_video_job_goes_to_the_resident_engine_with_its_first_frame() {
+    let dir = fvstudio::tempdir("serve-ltx-i2v");
+    let mut env = env_map(&dir);
+    fake_ltx(&dir, &mut env, false);
+    let pod = Pod::start(env);
+    let lines = |f: &str| {
+        std::fs::read_to_string(dir.join("bin").join(f))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    // A 1x1 PNG.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let run = |body: Value| {
+        let (code, s) = pod.call("POST", "/jobs", Some(body), true);
+        assert_eq!(code, 202, "{s}");
+        pod.wait(s["id"].as_str().unwrap())
+    };
+    let i2v = run(
+        json!({"engine": "ltx", "model": "ltx25-rs", "task": "i2v", "prompt": "a fox turns its head", "seed": 5,
+                         "inputs": {"first_image": {"b64": png, "mime": "image/png"}}}),
+    );
+    let t2v =
+        run(json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "an owl at night", "seed": 6}));
+    let reqs: Vec<Value> = lines("ltx.requests")
+        .iter()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(reqs.len(), 2, "{i2v} {t2v}");
+    // The first frame travels as a path under the engine's --out-dir, and was there.
+    let cond = reqs[0]["cond"]["path"].as_str().expect("a cond path");
+    assert!(
+        cond.contains("/in/first_image") && !cond.starts_with('/'),
+        "{cond}"
+    );
+    assert_eq!(reqs[0]["cond_is_file"], true, "{}", reqs[0]);
+    assert!(reqs[1].get("cond").is_none(), "{}", reqs[1]);
+    // One process for both tasks, started with the encoder.
+    let starts = lines("ltx.starts");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(starts[0].contains("--conditions"), "{}", starts[0]);
+    // The task needs its image.
+    let (code, e) = pod.call(
+        "POST",
+        "/jobs",
+        Some(json!({"engine": "ltx", "model": "ltx25-rs", "task": "i2v", "prompt": "a fox"})),
+        true,
+    );
+    assert!(
+        code == 400 || pod.wait(e["id"].as_str().unwrap_or(""))["status"] == "FAILED",
+        "{e}"
+    );
 }
 
 #[test]

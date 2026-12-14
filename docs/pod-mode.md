@@ -356,6 +356,30 @@ And one that is off by default:
   resident engine's next job can need more than it holds, and two engines hold their host
   memory twice. It stays opt-in until a pod run shows which pairs fit.
 
+### Third round (2026-12-13)
+
+- **ltx-rs image-to-video.** `ltx25-rs` lists `i2v`: the first frame goes to the resident engine
+  as `cond {path}` when the image's `ltx serve` has `--conditions` (the worker asks `serve --help`),
+  else to `ltx generate --cond` per job. The engine with `--conditions` also loads the VAE encoder.
+- **AdaLN tables are shared between pods.** A recipe without a tables file (`h3-turbo4` /
+  `-turbo8` / `h3-cfg`) has its tables computed by the engine at its first start (~46 s on the real
+  model, h3-rs) and kept in `--tables-cache` on the pod's disk, which dies with the pod. The worker
+  now uploads that file to the job bucket once (`cache/h3-tables/<image tag>/<recipe hash>.tables`)
+  and fetches it before an engine starts without it: once per recipe and worker image, not once
+  per pod. The engine still checks that a file fits and recomputes one that does not; a store
+  error is a log line. `STUDIO_H3_TABLES_SHARE=0` turns it off. The cache file's name no longer
+  includes the engine's port, so a second engine slot reads the same file.
+- **`/health` has `engine_slots`.**
+- **`scripts/runpod/measure.py`** writes the `docs/runs/` record none of this has yet: per model
+  the pod's `stage_s` / `load_s` / `warm_clip_s`, the wall to ready, a first and a second job, and
+  with `--slots` the warm-up again after the next model ran. Run it once with
+  `STUDIO_ENGINE_SLOTS=1` and once with `2` to decide the slots default.
+- **`scripts/runpod/h3-stored-base.sh`** (in the pod's terminal) writes a stored MXFP8 copy of the
+  H3 base DiT to the pod's disk for a load-time comparison. Nothing in the catalog uses it; it is
+  not published.
+
+Not run on a GPU: no number here is measured.
+
 ## Host RAM
 
 RunPod gives a pod 94, 188 or 283 GB of host RAM depending on the host (`gpu.memory` in the pod

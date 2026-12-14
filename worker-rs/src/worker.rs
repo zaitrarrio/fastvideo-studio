@@ -327,6 +327,7 @@ impl Worker {
                 Some(v) if !v.is_empty() => matches!(v.as_str(), "1" | "true" | "yes" | "on"),
                 _ => ltx_has_serve(&cfg.bin_dir.join("ltx")),
             },
+            ltx_serve_cond: serve_has_flag(&cfg.bin_dir.join("ltx"), "--conditions"),
             // STUDIO_LONGLIVE_SERVE=0 | 1, else whether this image's `longlive serve` can
             // write a job's Y4M (longlive-rs#15).
             longlive_serve: match env.get("STUDIO_LONGLIVE_SERVE").map(|v| v.trim().to_lowercase()) {
@@ -351,6 +352,9 @@ impl Worker {
             h3_tables_cache: Some(cache_root.join("tables"))
                 .filter(|_| env_flag(&env, "STUDIO_H3_TABLES_CACHE", true) && serve_has_flag(&cfg.bin_dir.join("h3"), "--tables-cache"))
                 .map(|p| p.to_string_lossy().into_owned()),
+            // Shared through the object store per worker image (`STUDIO_H3_TABLES_SHARE=0`: no).
+            h3_tables_share: Some(crate::tables_share::prefix_for(&cfg.image))
+                .filter(|_| store.is_some() && env_flag(&env, "STUDIO_H3_TABLES_SHARE", true)),
             h3_prompt_cache: Some(cache_root.join("prompts"))
                 .filter(|_| env_flag(&env, "STUDIO_H3_PROMPT_CACHE", true) && serve_has_flag(&cfg.bin_dir.join("h3"), "--prompt-cache"))
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -604,10 +608,16 @@ impl Worker {
                     http_info_probe(&format!("http://127.0.0.1:{port}/api/info")),
                 )
             };
+            let share = h3::TablesShare {
+                ctx: &ctx,
+                argv: &argv,
+            };
+            share.fetch();
             load_s = self
                 .sidecars
                 .ensure(&slot, &key, &make, model.vram_gib, Some(&loading))?
                 .1;
+            share.publish();
         } else if engine == "fastwan" && !model.cli_only {
             let key = flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs)?;
             let (slot, slot_i) = self.sidecars.slot("fastwan", &key, model.vram_gib);

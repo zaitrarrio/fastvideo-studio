@@ -160,6 +160,35 @@ pub fn media_kind(lm: &LocalMedia) -> JobResult<&'static str> {
     }
 }
 
+/// The engine's `--tables-cache` file, shared through the object store (`tables_share`).
+pub struct TablesShare<'a> {
+    pub ctx: &'a Ctx<'a>,
+    pub argv: &'a [String],
+}
+
+impl TablesShare<'_> {
+    pub fn fetch(&self) {
+        let c = self.ctx;
+        crate::tables_share::fetch(
+            c.store_ref(),
+            c.bucket.as_deref(),
+            c.settings.h3_tables_share.as_deref(),
+            self.argv,
+            &*c.log,
+        );
+    }
+    pub fn publish(&self) {
+        let c = self.ctx;
+        crate::tables_share::publish(
+            c.store_ref(),
+            c.bucket.as_deref(),
+            c.settings.h3_tables_share.as_deref(),
+            self.argv,
+            &*c.log,
+        );
+    }
+}
+
 fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -326,6 +355,12 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
         )
     };
     let loading = |_: &str, t: f64| ctx.report.detail("loading", &format!("{t:.0} s"));
+    // The recipe's AdaLN tables from another pod, when this one has none yet.
+    let share = TablesShare {
+        ctx,
+        argv: &serve_argv,
+    };
+    share.fetch();
 
     // A sidecar already up for this recipe answers whether it takes the task.
     let cur = ctx.sidecars.get(slot);
@@ -357,7 +392,8 @@ pub fn run(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     }
     let (sc, load_s) =
         ctx.sidecars
-            .ensure(ENGINE, &key, &make, job.model.vram_gib, Some(&loading))?;
+            .ensure(slot, &key, &make, job.model.vram_gib, Some(&loading))?;
+    share.publish();
     let mut body = Map::new();
     body.insert("prompt".into(), json!(job.prompt));
     body.insert("width".into(), json!(job.width));

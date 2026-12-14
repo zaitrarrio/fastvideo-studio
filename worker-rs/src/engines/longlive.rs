@@ -30,16 +30,59 @@ pub fn run_longlive(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     Ok(res)
 }
 
+/// An image-to-video job's first frame, fetched into the job directory: its path.
+fn ltx_first_image(ctx: &Ctx, job: &Job) -> JobResult<Option<std::path::PathBuf>> {
+    if job.task != "i2v" {
+        return Ok(None);
+    }
+    let Some(m) = job.inputs.get("first_image") else {
+        return Err(JobError::validate("image to video needs a first image"));
+    };
+    let lm = crate::media::fetch_media(
+        m,
+        &ctx.job_dir.join("in"),
+        "first_image",
+        ctx.store_ref(),
+        ctx.bucket.as_deref(),
+    )?;
+    if super::h3::media_kind(&lm)? != "image" {
+        return Err(JobError::validate("first_image must be an image"));
+    }
+    Ok(Some(lm.path))
+}
+
 pub fn run_ltx(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
-    if ctx.settings.ltx_serve {
-        return run_ltx_resident(ctx, job);
+    let cond = ltx_first_image(ctx, job)?;
+    // The resident process, unless the job has a first frame and this `ltx serve` cannot
+    // take one: then one `ltx generate --cond`, as before `serve`.
+    if ctx.settings.ltx_serve && (cond.is_none() || ctx.settings.ltx_serve_cond) {
+        return run_ltx_resident(ctx, job, cond.as_deref());
     }
     let seed = job.seed.unwrap_or_else(random_seed);
     // `ltx generate --out X` writes X.y4m (and X.wav with audio).
     let stem = ctx.job_dir.join("out");
-    let shown = flags::ltx_generate_argv(job, ctx.settings, ctx.knobs, Path::new("out"), seed)?;
-    let argv = flags::ltx_generate_argv(job, ctx.settings, ctx.knobs, &stem, seed)?;
-    let mut res = run_one(ctx, job, LTX, &argv, &shown, &ctx.job_dir.join("out.y4m"), seed)?;
+    let shown_cond = cond
+        .as_deref()
+        .map(|p| p.strip_prefix(&ctx.job_dir).unwrap_or(p));
+    let shown = flags::ltx_generate_argv_cond(
+        job,
+        ctx.settings,
+        ctx.knobs,
+        Path::new("out"),
+        seed,
+        shown_cond,
+    )?;
+    let argv =
+        flags::ltx_generate_argv_cond(job, ctx.settings, ctx.knobs, &stem, seed, cond.as_deref())?;
+    let mut res = run_one(
+        ctx,
+        job,
+        LTX,
+        &argv,
+        &shown,
+        &ctx.job_dir.join("out.y4m"),
+        seed,
+    )?;
     let wav = ctx.job_dir.join("out.wav");
     if job.model.audio && wav.is_file() {
         res.audio_wav = Some(wav);
@@ -173,7 +216,7 @@ pub fn ltx_sidecar(
 /// One clip from the resident `ltx serve` (ltx-rs `serve.rs`): the model is loaded by the first
 /// job of a recipe (or its warm-up) and stays loaded; `ltx generate` loaded it for every job
 /// (410-447 s per job on a pod, 2026-12-12).
-fn run_ltx_resident(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
+fn run_ltx_resident(ctx: &Ctx, job: &Job, cond: Option<&Path>) -> JobResult<RunResult> {
     let seed = job.seed.unwrap_or_else(random_seed);
     let port = ctx.port(LTX);
     let (Some(jobs_dir), Some(name)) = (ctx.job_dir.parent(), ctx.job_dir.file_name()) else {
@@ -185,7 +228,22 @@ fn run_ltx_resident(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     let (sc, load_s) = ctx.sidecars.ensure(LTX, &key, &make, job.model.vram_gib, Some(&loading))?;
     std::fs::create_dir_all(&ctx.job_dir)?;
     let rel = format!("{}/out", name.to_string_lossy());
-    let body = flags::ltx_request(job, seed, &rel);
+    // The first frame is in the job directory, which is under the engine's `--out-dir`.
+    let cond_rel = match cond {
+        Some(p) => Some(
+            p.strip_prefix(jobs_dir)
+                .map_err(|_| {
+                    JobError::engine(
+                        format!("{} is outside {}", p.display(), jobs_dir.display()),
+                        vec![],
+                    )
+                })?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => None,
+    };
+    let body = flags::ltx_request_cond(job, seed, &rel, cond_rel.as_deref());
     ctx.report.force("denoising");
     let t0 = crate::now_s();
     let answer = match httpc::post_json(&format!("{}/api/generate", ltx_base(port)), &body, 7200.0) {
@@ -218,7 +276,15 @@ fn run_ltx_resident(ctx: &Ctx, job: &Job) -> JobResult<RunResult> {
     res.timings.denoise_s = secs("denoise");
     res.timings.decode_s = secs("decode") + secs("audio");
     res.timings.total_s = crate::now_s() - t0;
-    let shown = flags::ltx_generate_argv(job, ctx.settings, ctx.knobs, Path::new("out"), seed)?;
+    let shown_cond = cond.map(|p| p.strip_prefix(&ctx.job_dir).unwrap_or(p));
+    let shown = flags::ltx_generate_argv_cond(
+        job,
+        ctx.settings,
+        ctx.knobs,
+        Path::new("out"),
+        seed,
+        shown_cond,
+    )?;
     res.command = flags::command_line(&shown);
     Ok(res)
 }

@@ -193,6 +193,9 @@ pub struct EngineSettings {
     /// `ltx serve` exists in this image's `ltx` (ltx-rs#13): the model stays loaded between
     /// jobs. Without it every job is one `ltx generate`.
     pub ltx_serve: bool,
+    /// That `ltx serve` takes `--conditions` (ltx-rs#14): an image-to-video job is a request
+    /// to the resident process too. Without it such a job is one `ltx generate --cond`.
+    pub ltx_serve_cond: bool,
     /// This image's `longlive serve` takes `--out-dir` (longlive-rs#15): a job's `frames` and
     /// `y4m` give `long`'s output from the resident engine. Without it every job is one
     /// `longlive long`.
@@ -213,6 +216,9 @@ pub struct EngineSettings {
     /// A directory for `h3 serve --prompt-cache`: a prompt encoded once is not encoded
     /// again by a later engine of the same encoder.
     pub h3_prompt_cache: Option<String>,
+    /// The object-store prefix the tables-cache files are shared under (`tables_share`):
+    /// a recipe's tables are then computed once for an image, not once per pod.
+    pub h3_tables_share: Option<String>,
 }
 
 impl Default for EngineSettings {
@@ -223,6 +229,7 @@ impl Default for EngineSettings {
             longlive_bin: "longlive".into(),
             ltx_bin: "ltx".into(),
             ltx_serve: false,
+            ltx_serve_cond: false,
             longlive_serve: false,
             backend: "cuda".into(),
             synthetic: false,
@@ -232,6 +239,7 @@ impl Default for EngineSettings {
             h3_fast_vae: None,
             h3_tables_cache: None,
             h3_prompt_cache: None,
+            h3_tables_share: None,
         }
     }
 }
@@ -642,7 +650,16 @@ pub fn h3_serve_argv(
         // file): the engine computes them at start, ~46 s on the real model. Kept in a file
         // named by everything the engine is started for, a later start reads them back.
         if let (Some(dir), false) = (&s.h3_tables_cache, flags.contains("--tables")) {
-            argv.extend(["--tables-cache".to_string(), format!("{dir}/{:016x}.tables", fnv1a(&argv.join("\u{1f}")))]);
+            // Named by what is loaded, not by the port (a second slot of the engine has another).
+            let recipe: Vec<&str> = argv
+                .iter()
+                .map(String::as_str)
+                .filter(|a| !a.starts_with("127.0.0.1:"))
+                .collect();
+            argv.extend([
+                "--tables-cache".to_string(),
+                format!("{dir}/{:016x}.tables", fnv1a(&recipe.join("\u{1f}"))),
+            ]);
         }
         if let Some(dir) = &s.h3_prompt_cache {
             argv.extend(["--prompt-cache".to_string(), dir.clone()]);
@@ -1065,7 +1082,25 @@ pub fn ltx_generate_argv(
     out: &Path,
     seed: i64,
 ) -> JobResult<Vec<String>> {
-    let mut argv: Vec<String> = vec![s.ltx_bin.clone(), "generate".into(), "--backend".into(), s.backend.clone()];
+    ltx_generate_argv_cond(job, s, knobs, out, seed, None)
+}
+
+/// `ltx generate`, with `--cond IMAGE` for an image-to-video job (the first frame; ltx-rs
+/// re-compresses a single image at its default CRF, as the model card's pipeline does).
+pub fn ltx_generate_argv_cond(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    out: &Path,
+    seed: i64,
+    cond: Option<&Path>,
+) -> JobResult<Vec<String>> {
+    let mut argv: Vec<String> = vec![
+        s.ltx_bin.clone(),
+        "generate".into(),
+        "--backend".into(),
+        s.backend.clone(),
+    ];
     if s.synthetic {
         argv.push("--synthetic".into());
     } else {
@@ -1090,7 +1125,15 @@ pub fn ltx_generate_argv(
     if !job.model.audio {
         argv.push("--no-audio".into());
     }
-    argv.extend(["--prompt".into(), job.prompt.clone(), "--out".into(), out.to_string_lossy().into_owned()]);
+    if let Some(c) = cond {
+        argv.extend(["--cond".into(), c.to_string_lossy().into_owned()]);
+    }
+    argv.extend([
+        "--prompt".into(),
+        job.prompt.clone(),
+        "--out".into(),
+        out.to_string_lossy().into_owned(),
+    ]);
     Ok(argv)
 }
 
@@ -1200,6 +1243,10 @@ pub fn ltx_serve_argv(
     if !job.model.audio {
         argv.push("--no-audio".into());
     }
+    // The VAE encoder too, when the model takes a first frame: one process for both tasks.
+    if s.ltx_serve_cond && job.model.tasks.iter().any(|t| t == "i2v") {
+        argv.push("--conditions".into());
+    }
     argv.extend([
         "--prompt".into(),
         String::new(),
@@ -1218,10 +1265,19 @@ pub fn ltx_serve_key(job: &Job, s: &EngineSettings, knobs: &IndexMap<String, Kno
 
 /// `POST /api/generate` of `ltx serve`; `out` is relative to its `--out-dir`.
 pub fn ltx_request(job: &Job, seed: i64, out: &str) -> Value {
-    serde_json::json!({
+    ltx_request_cond(job, seed, out, None)
+}
+
+/// `ltx_request` with a first frame: `cond` is the image's path relative to `--out-dir`.
+pub fn ltx_request_cond(job: &Job, seed: i64, out: &str, cond: Option<&str>) -> Value {
+    let mut v = serde_json::json!({
         "out": out, "prompt": job.prompt, "seed": seed,
         "width": job.width, "height": job.height, "frames": job.frames, "fps": job.fps_for(),
-    })
+    });
+    if let Some(c) = cond {
+        v["cond"] = serde_json::json!({"path": c});
+    }
+    v
 }
 
 // ---- fastvideo -------------------------------------------------------------------
@@ -1968,6 +2024,62 @@ mod tests {
         assert_eq!(dir_of(&job("int4-hqq-g64")), "/workspace/w/ltx25");
         // The two are different processes.
         assert_ne!(ltx_serve_key(&job("int8"), &s, &c.knobs).unwrap(), ltx_serve_key(&job("native"), &s, &c.knobs).unwrap());
+    }
+
+    #[test]
+    fn ltx_image_to_video_passes_the_first_frame() {
+        let c = catalog();
+        let job = c
+            .validate(
+                &json!({"engine": "ltx", "model": "ltx25-rs", "task": "i2v", "prompt": "a fox",
+            "inputs": {"first_image": {"url": "https://e/a.png"}}}),
+            )
+            .unwrap();
+        // One `ltx generate --cond` when the image's `ltx serve` takes no conditions.
+        let s = EngineSettings::default();
+        let argv = ltx_generate_argv_cond(
+            &job,
+            &s,
+            &c.knobs,
+            Path::new("out"),
+            1,
+            Some(Path::new("in/first_image.png")),
+        )
+        .unwrap();
+        assert!(
+            argv.windows(2)
+                .any(|w| w[0] == "--cond" && w[1] == "in/first_image.png"),
+            "{argv:?}"
+        );
+        assert!(!ltx_generate_argv(&job, &s, &c.knobs, Path::new("out"), 1)
+            .unwrap()
+            .iter()
+            .any(|x| x == "--cond"));
+        assert!(!ltx_serve_argv(&job, &s, &c.knobs, 1, Path::new("/jobs"))
+            .unwrap()
+            .iter()
+            .any(|x| x == "--conditions"));
+        // The resident engine is started for both tasks, so a text-to-video job has the same key.
+        let s = EngineSettings {
+            ltx_serve_cond: true,
+            ..Default::default()
+        };
+        assert!(ltx_serve_argv(&job, &s, &c.knobs, 1, Path::new("/jobs"))
+            .unwrap()
+            .iter()
+            .any(|x| x == "--conditions"));
+        let t2v = c
+            .validate(&json!({"engine": "ltx", "model": "ltx25-rs", "prompt": "an owl"}))
+            .unwrap();
+        assert_eq!(
+            ltx_serve_key(&job, &s, &c.knobs).unwrap(),
+            ltx_serve_key(&t2v, &s, &c.knobs).unwrap()
+        );
+        assert_eq!(
+            ltx_request_cond(&job, 1, "j/out", Some("j/in/first_image.png"))["cond"],
+            json!({"path": "j/in/first_image.png"})
+        );
+        assert!(ltx_request(&job, 1, "j/out").get("cond").is_none());
     }
 
     #[test]

@@ -513,6 +513,7 @@ impl State {
             "streams": self.live.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
             "segment_streams": self.seg_streams.lock().unwrap().keys().cloned().collect::<Vec<_>>(),
             "image": self.worker.cfg.image,
+            "engine_slots": self.worker.sidecars.max_slots,
             "sidecars": self.worker.sidecars.resident(),
             "warming": self.warming_phases(),
             "download": if self.worker.weights.downloading() { self.worker.weights.download_snapshot().unwrap_or(Value::Null) } else { Value::Null },

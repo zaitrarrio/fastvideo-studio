@@ -24,6 +24,7 @@ pub mod serve;
 pub mod sidecar;
 pub mod steer;
 pub mod story;
+pub mod tables_share;
 pub mod upsampler;
 pub mod weights;
 pub mod worker;

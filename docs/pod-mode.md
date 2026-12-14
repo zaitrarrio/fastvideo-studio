@@ -336,6 +336,16 @@ engines in the tests are stand-ins and nothing here has run on a GPU.
   shape, first allocations). The warm-up reports `warm_clip_s`. A failed warm-up clip is a log
   line. How much the first real clip gains is not measured.
 
+- **LongLive stays loaded.** `longlive long` loaded the model for every clip. `longlive serve`
+  keeps a variant resident, and since longlive-rs#15 a job's `frames` and `y4m` give `long
+  --frames`' clip, lossless, in a file (the same bytes as `long` on that repo's synthetic CPU
+  engine). With a `longlive` whose `serve` has `--out-dir` (checked at start;
+  `STUDIO_LONGLIVE_SERVE=0 | 1` decides instead) the worker keeps one `longlive serve` per recipe
+  and canvas (`flags::longlive_serve_key`; port `STUDIO_LONGLIVE_PORT`, 7864; `--max-seconds` from
+  the catalog's longest clip) and a job is one request, polled twice a second (the engine stops
+  a job nobody polls for a minute). With an older `longlive` nothing changes. Checked against a
+  stand-in `longlive` (`longlive_stays_loaded_between_jobs_when_its_serve_writes_y4m`).
+
 And one that is off by default:
 
 - **Two recipes of one engine resident** (`STUDIO_ENGINE_SLOTS=2`, up to 4). An engine holds one

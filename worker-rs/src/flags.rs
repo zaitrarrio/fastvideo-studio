@@ -193,6 +193,10 @@ pub struct EngineSettings {
     /// `ltx serve` exists in this image's `ltx` (ltx-rs#13): the model stays loaded between
     /// jobs. Without it every job is one `ltx generate`.
     pub ltx_serve: bool,
+    /// This image's `longlive serve` takes `--out-dir` (longlive-rs#15): a job's `frames` and
+    /// `y4m` give `long`'s output from the resident engine. Without it every job is one
+    /// `longlive long`.
+    pub longlive_serve: bool,
     pub backend: String,
     pub synthetic: bool,
     /// realesr-animevideov3.safetensors
@@ -219,6 +223,7 @@ impl Default for EngineSettings {
             longlive_bin: "longlive".into(),
             ltx_bin: "ltx".into(),
             ltx_serve: false,
+            longlive_serve: false,
             backend: "cuda".into(),
             synthetic: false,
             esrgan: None,
@@ -1087,6 +1092,68 @@ pub fn ltx_generate_argv(
     }
     argv.extend(["--prompt".into(), job.prompt.clone(), "--out".into(), out.to_string_lossy().into_owned()]);
     Ok(argv)
+}
+
+/// `longlive serve` for this job's recipe: what `longlive_long_argv` loads (variant, DiT,
+/// LoRAs, TAEHV, text encoder, weights / attention knobs) and the canvas, which the engine
+/// fixes at start; the prompt, length and seed go in each request (`longlive_request`).
+pub fn longlive_serve_argv(
+    job: &Job,
+    s: &EngineSettings,
+    knobs: &IndexMap<String, Knob>,
+    port: u16,
+    out_dir: &Path,
+) -> JobResult<Vec<String>> {
+    let r = &job.model.recipe;
+    let Some(variant) = recipe_str(r, "variant") else {
+        return Err(JobError::validate(format!("{}: recipe has no variant for longlive", job.model.id)));
+    };
+    let mut argv: Vec<String> = vec![s.longlive_bin.clone(), "serve".into(), "--backend".into(), s.backend.clone(), "--variant".into(), variant.into()];
+    if s.synthetic {
+        argv.push("--synthetic".into());
+    } else {
+        for key in ["transformer", "tae", "text_encoder", "tokenizer"] {
+            if recipe_str(r, key).is_none() {
+                return Err(JobError::validate(format!("{}: recipe lacks {key} for longlive serve", job.model.id)));
+            }
+        }
+        argv.extend(["--transformer".into(), recipe_str(r, "transformer").unwrap().into()]);
+        for l in r.get("lora").and_then(Value::as_array).into_iter().flatten() {
+            argv.extend(["--lora".into(), py_str(l)]);
+        }
+        argv.extend([
+            "--tae".into(),
+            recipe_str(r, "tae").unwrap().into(),
+            "--text-encoder".into(),
+            recipe_str(r, "text_encoder").unwrap().into(),
+            "--tokenizer".into(),
+            recipe_str(r, "tokenizer").unwrap().into(),
+        ]);
+        argv.extend(emit(&recipe_knob_flags(job, knobs)?, LL_ORDER));
+        argv.extend(["--width".into(), job.width.to_string(), "--height".into(), job.height.to_string()]);
+    }
+    // The longest clip the catalog offers, with room: the engine's own default is 60 s.
+    let max_s = (job.model.frames.max as f64 / job.fps_for().max(1) as f64).ceil() as i64 + 8;
+    argv.extend([
+        "--max-seconds".into(),
+        max_s.to_string(),
+        "--addr".into(),
+        format!("127.0.0.1:{port}"),
+        "--out-dir".into(),
+        out_dir.to_string_lossy().into_owned(),
+    ]);
+    Ok(argv)
+}
+
+/// What a `longlive serve` process is loaded for: a job with another key restarts it.
+pub fn longlive_serve_key(job: &Job, s: &EngineSettings, knobs: &IndexMap<String, Knob>) -> JobResult<String> {
+    Ok(longlive_serve_argv(job, s, knobs, 0, Path::new(""))?.join(" "))
+}
+
+/// `POST /api/generate` of `longlive serve`: `long --frames`' clip, written lossless to
+/// `y4m` under the engine's `--out-dir`.
+pub fn longlive_request(job: &Job, seed: i64, y4m: &str) -> Value {
+    serde_json::json!({"prompt": job.prompt, "frames": job.frames, "seed": seed, "y4m": y4m})
 }
 
 /// The stored quantized tree for this job's `--weights` (recipe `stored`: `{weights:

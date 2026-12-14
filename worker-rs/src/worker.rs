@@ -86,6 +86,7 @@ impl Config {
                 ("h3", 7861u16),
                 ("fastwan", 7862),
                 ("ltx", 7863),
+                ("longlive", 7864),
                 ("fastvideo", 8010), // not 8000: `studio-worker serve` listens there on a pod
                 ("upsampler", up::DEFAULT_PORT),
             ]
@@ -128,6 +129,7 @@ impl Config {
             ("h3", "STUDIO_H3_PORT"),
             ("fastwan", "STUDIO_FASTWAN_PORT"),
             ("ltx", "STUDIO_LTX_PORT"),
+            ("longlive", "STUDIO_LONGLIVE_PORT"),
             ("fastvideo", "STUDIO_FV_PORT"),
         ] {
             if let Some(p) = get(var).and_then(|v| v.trim().parse::<u16>().ok()) {
@@ -324,6 +326,12 @@ impl Worker {
             ltx_serve: match env.get("STUDIO_LTX_SERVE").map(|v| v.trim().to_lowercase()) {
                 Some(v) if !v.is_empty() => matches!(v.as_str(), "1" | "true" | "yes" | "on"),
                 _ => ltx_has_serve(&cfg.bin_dir.join("ltx")),
+            },
+            // STUDIO_LONGLIVE_SERVE=0 | 1, else whether this image's `longlive serve` can
+            // write a job's Y4M (longlive-rs#15).
+            longlive_serve: match env.get("STUDIO_LONGLIVE_SERVE").map(|v| v.trim().to_lowercase()) {
+                Some(v) if !v.is_empty() => matches!(v.as_str(), "1" | "true" | "yes" | "on"),
+                _ => serve_has_flag(&cfg.bin_dir.join("longlive"), "--out-dir"),
             },
             backend: cfg.backend.clone(),
             synthetic: cfg.synthetic,
@@ -524,6 +532,7 @@ impl Worker {
             "h3" => h3::run,
             "fastwan" => fastwan::run,
             "ltx" if self.settings.ltx_serve => longlive::run_ltx,
+            "longlive" if self.settings.longlive_serve => longlive::run_longlive,
             _ => return,
         };
         report.detail_force("loading", "first clip");
@@ -551,7 +560,8 @@ impl Worker {
     pub fn resident_key(&self, engine: &str, model: &crate::catalog::Model) -> Option<String> {
         // `cli_only` says the engine has no `serve` for the model; ltx-rs has one when this
         // image's `ltx` does.
-        if model.cli_only && !(engine == "ltx" && self.settings.ltx_serve) {
+        let served = (engine == "ltx" && self.settings.ltx_serve) || (engine == "longlive" && self.settings.longlive_serve);
+        if model.cli_only && !served {
             return None;
         }
         let job = self.resident_probe(engine, model).ok()?;
@@ -560,6 +570,7 @@ impl Worker {
             "fastwan" => flags::fastwan_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
             "fastvideo" => Some(fastvideo::KEY.to_string()),
             "ltx" if self.settings.ltx_serve => flags::ltx_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
+            "longlive" if self.settings.longlive_serve => flags::longlive_serve_key(&job, &self.settings, &self.catalog.knobs).ok(),
             _ => None,
         }
     }
@@ -622,6 +633,13 @@ impl Worker {
             load_s = self
                 .sidecars
                 .ensure("ltx", &key, &make, model.vram_gib, Some(&loading))?
+                .1;
+        } else if engine == "longlive" && self.settings.longlive_serve {
+            let port = *self.cfg.ports.get("longlive").unwrap_or(&7864);
+            let (key, make) = longlive::longlive_sidecar(&job, &self.settings, &self.catalog.knobs, port, &self.cfg.jobs_dir, ctx.env_of("longlive"))?;
+            load_s = self
+                .sidecars
+                .ensure("longlive", &key, &make, model.vram_gib, Some(&loading))?
                 .1;
         } else if engine == "fastvideo" && !self.cfg.fv_fake {
             let port = *self.cfg.ports.get("fastvideo").unwrap_or(&8010);

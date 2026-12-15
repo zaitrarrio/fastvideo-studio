@@ -1,0 +1,1 @@
+2026-12-15T22:46:40.199428Z ERROR fv_serve: fv-serve failed error=[[models]]: model ``: variant `fastwan-qad-fp8-1.3b` is not in families/*.toml (sol-h3, fasth3-4step-vsa, fasth3-4step-vsa-480p-taeh3, fasth3-8step-dense, fasth3-trim-8step, fasth3-trim-nvfp4, f

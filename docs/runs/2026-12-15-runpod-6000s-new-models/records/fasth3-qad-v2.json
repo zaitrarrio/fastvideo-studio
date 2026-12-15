@@ -1,0 +1,61 @@
+{
+ "model": "fasth3-qad-v2",
+ "cold": {
+  "state": "ready",
+  "stage_s": 79.4,
+  "load_s": 110.7,
+  "warm_clip_s": 28.6,
+  "weights_only": false,
+  "wall_s": 220.8
+ },
+ "first": {
+  "status": "COMPLETED",
+  "wall_s": 44.6,
+  "timings": {
+   "stage_s": 0.177,
+   "load_s": 0.0,
+   "encode_s": 0.045,
+   "denoise_s": 24.572,
+   "decode_s": 2.372,
+   "upscale_s": 0.0,
+   "mux_s": 0.999,
+   "total_s": 29.6,
+   "steps_s": [
+    3.144,
+    3.06,
+    3.056,
+    3.059,
+    3.063,
+    3.063,
+    3.062,
+    3.064
+   ]
+  },
+  "execution_ms": 41369
+ },
+ "second": {
+  "status": "COMPLETED",
+  "wall_s": 32.6,
+  "timings": {
+   "stage_s": 0.127,
+   "load_s": 0.0,
+   "encode_s": 0.0,
+   "denoise_s": 24.425,
+   "decode_s": 2.519,
+   "upscale_s": 0.0,
+   "mux_s": 2.314,
+   "total_s": 30.845,
+   "steps_s": [
+    3.038,
+    3.047,
+    3.049,
+    3.053,
+    3.056,
+    3.059,
+    3.06,
+    3.064
+   ]
+  },
+  "execution_ms": 31945
+ }
+}

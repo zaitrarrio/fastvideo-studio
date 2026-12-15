@@ -1271,12 +1271,22 @@ impl WeightsResolver {
             only = Some(dest[tree.len() + 1..].to_string());
             found = self.find_manifest(store.as_ref(), &tree)?;
         }
-        let Some((manifest, rev)) = found else {
+        let Some((mut manifest, mut rev)) = found else {
             return Err(JobError::stage(format!(
                 "{dest}: not on the volume and no manifest for it in the R2 weights store"
             ))
             .into());
         };
+        // `<tree>/<rev>/<path>`: a revision folder named in the entry, as the volume
+        // keeps some trees (`h3-rs/tables/<rev>/`), is that revision's manifest.
+        if let Some(o) = only.clone() {
+            let (head, rest) = o.split_once('/').unwrap_or((&o, ""));
+            if let Some(m) = self.manifest_at(store.as_ref(), &tree, head)? {
+                manifest = m;
+                rev = head.to_string();
+                only = (!rest.is_empty()).then(|| rest.to_string());
+            }
+        }
         let tree_dst: PathBuf = match &only {
             None => dst.to_path_buf(),
             Some(o) => {
@@ -1454,6 +1464,26 @@ impl WeightsResolver {
                 Err(JobError::stage(format!("fetch {tree}: {msg}")).into())
             }
         }
+    }
+
+    /// `manifests/<tree>/<rev>.json`, or None when that revision has none.
+    fn manifest_at(
+        &self,
+        store: &dyn ObjectStore,
+        tree: &str,
+        rev: &str,
+    ) -> anyhow::Result<Option<Value>> {
+        let key = format!("manifests/{tree}/{rev}.json");
+        let listed = store
+            .list_keys(&self.weights_bucket, &format!("manifests/{tree}/"))?
+            .into_iter()
+            .any(|(k, _)| k == key);
+        if !listed {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_slice(
+            &store.get_bytes(&self.weights_bucket, &key)?,
+        )?))
     }
 
     fn find_manifest(
@@ -2110,6 +2140,63 @@ mod tests {
         );
         let e = w.ensure_tree("weights/nothing-here").unwrap_err();
         assert!(e.message.contains("no manifest"), "{}", e.message);
+    }
+
+    /// `weights/<tree>/<rev>/<file>=<name>` (the volume keeps h3-rs's tables in
+    /// revision folders): the volume's file when mounted, else that revision's file
+    /// from R2, not the newest revision's.
+    #[test]
+    fn file_inside_a_named_revision_fetches_that_revision() {
+        let dir = tempdir("w-rev");
+        let r = roots(&dir);
+        std::fs::create_dir_all(&r.volume_weights).unwrap();
+        let store = LocalStore::new(dir.join("r2"));
+        publish(
+            &store,
+            "h3-rs/tables",
+            "f16",
+            &[("v2.adaln.safetensors", &[b'6'; 4])],
+            "2026-12-14T00:00:00Z",
+        );
+        publish(
+            &store,
+            "h3-rs/tables",
+            "f32",
+            &[
+                ("v2.adaln.safetensors", &[b'3'; 8]),
+                ("omni.adaln.safetensors", b"o"),
+            ],
+            "2026-12-13T00:00:00Z",
+        );
+        let w = resolver(r.clone(), Some(Arc::new(store)));
+        assert!(w
+            .ensure_tree("weights/h3-rs/tables/f32/v2.adaln.safetensors=h3-tables/v2.adaln.safetensors")
+            .unwrap());
+        assert_eq!(
+            std::fs::read(r.link_root.join("h3-tables/v2.adaln.safetensors")).unwrap(),
+            [b'3'; 8]
+        );
+        let tree = r.stage_dir.join("h3-tables");
+        assert!(!tree.join("omni.adaln.safetensors").exists());
+        assert_eq!(
+            std::fs::read_to_string(tree.join(".fv-revision")).unwrap().trim(),
+            "f32"
+        );
+        let e = w
+            .ensure_tree("weights/h3-rs/tables/f32/none.adaln.safetensors=h3-tables/none.adaln.safetensors")
+            .unwrap_err();
+        assert!(e.message.contains("not in"), "{}", e.message);
+        // On the volume: linked, nothing fetched.
+        let vol = r.volume_weights.join("h3-rs/tables/f16");
+        std::fs::create_dir_all(&vol).unwrap();
+        std::fs::write(vol.join("v2.adaln.safetensors"), b"v").unwrap();
+        assert!(!w
+            .ensure_tree("weights/h3-rs/tables/f16/v2.adaln.safetensors=h3-tables16/v2.adaln.safetensors")
+            .unwrap());
+        assert_eq!(
+            std::fs::read(r.link_root.join("h3-tables16/v2.adaln.safetensors")).unwrap(),
+            b"v"
+        );
     }
 
     #[test]

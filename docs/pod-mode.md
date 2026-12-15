@@ -380,6 +380,28 @@ And one that is off by default:
 
 Not run on a GPU: no number here is measured.
 
+### Fourth round (2026-12-15)
+
+- **h3-rs's F32 AdaLN tables.** Every h3 recipe that has a table names h3-rs's F32 set
+  (`weights/h3-rs/tables/20261214-h3-1e859f1-f32/`, h3-rs `docs/runs/2026-12-14-runpod-pro6000-adaln-f32`:
+  with h3-rs fb373db's batch-independent rows a run reading its table is byte-identical to one computing
+  its own) instead of the earlier `h3-rs/tables` / `h3-rs/plug4` files. One tree entry per file
+  (`weights/h3-rs/tables/<rev>/<file>=h3-tables-f32/<file>`): the volume's file when it is mounted, else
+  that file alone from R2. The resolver now reads a revision folder in a `weights/` entry as that
+  revision's manifest (`manifests/<tree>/<rev>.json`, not the newest one); the set's manifest was written
+  2026-12-15 with fastvideo-rs `r2-weights.py adopt-r2` (every table read back and checked against
+  `sha256.txt`). New tables: `h3-turbo4`, `-turbo8`, their Ref2VA `-ref` (`tables_ref`), `fasth3-trim`;
+  `h3-cfg` takes the base's 25-step table (h3-rs: its adapter leaves the modulation alone, the rows are
+  the base's), `h3-plug4` / `pika-flex` their Ref2VA tables. A step count without a file, or the knob
+  off, still uses `--tables-cache`.
+- **New models.** `fasth3-qad-v2` (h3-rs: FastH3 V2 after NVFP4 quantization-aware distillation, the
+  lightweight VAE from its tree); on fastvideo-rs, `fastwan-qad-1.3b`, `-1.3b-sa2`, `fastwan-qad-fp8-1.3b`
+  (each in an fv-serve process of its own: their linears and attention are not FastWan 2.1's) and
+  `fasth3-omni-8step`, `-taeh3` (Ref2V, process `h3`). Their numbers are the engines' runs; none has run
+  through this worker yet.
+- **Engine pins.** h3-rs main fb373db (was 06523ed, which predates `fasth3-qad-v2`); fastvideo-rs's serve
+  image of main 9564df5 by digest (was 31a13da, which predates the QAD and Omni variants).
+
 ## Host RAM
 
 RunPod gives a pod 94, 188 or 283 GB of host RAM depending on the host (`gpu.memory` in the pod

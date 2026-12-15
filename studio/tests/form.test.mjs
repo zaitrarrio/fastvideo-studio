@@ -127,7 +127,7 @@ describe("the command line", () => {
   test("fasth3-v2 at the recipe defaults", () => {
     const st = state(v2);
     const line = cliLine(catalog, v2, buildRequest(catalog, v2, st), st);
-    assert.equal(line, 'h3 generate --backend cuda --variant fasth3-v2 --model-dir /workspace/w/h3-8step --transformer /workspace/w/h3-8step-mxfp8/transformer.safetensors --tables /workspace/w/h3-rs/tables/v2.tables --weights mxfp8 --decoder-weights mxfp8 --vsa-qk8 --pv8 --width 1344 --height 768 --frames 124 --seed 7 --prompt "A red fox"');
+    assert.equal(line, 'h3 generate --backend cuda --variant fasth3-v2 --model-dir /workspace/w/h3-8step --transformer /workspace/w/h3-8step-mxfp8/transformer.safetensors --tables /workspace/w/h3-tables-f32/fasth3-v2.adaln.safetensors --weights mxfp8 --decoder-weights mxfp8 --vsa-qk8 --pv8 --width 1344 --height 768 --frames 124 --seed 7 --prompt "A red fox"');
   });
   test("knob changes show up: VSA with sparsity, no tables, bf16 weights, upscale", () => {
     const st = state(v2, { values: { ...knobDefaults(catalog, v2), "h3.attention": "vsa", "h3.vsa_sparsity": 0.9, "h3.dense_first_steps": 2, "h3.tables": false, "h3.weights": "native", "h3.upscale_factor": "2", "h3.stream_blocks": true } });
@@ -140,7 +140,7 @@ describe("the command line", () => {
   test("the base model: steps from the override, the recipe's dense attention through the knob", () => {
     const st = state(base, { task: "fl2v", inputs: { first_image: [{ b64: "x", mime: "image/png", name: "first frame.png" }] } });
     const line = cliLine(catalog, base, buildRequest(catalog, base, st), st);
-    assert.match(line, /^h3 generate --backend cuda --variant h3 --model-dir \/workspace\/w\/h3-base --tables \/workspace\/w\/h3-rs\/tables\/base25.tables --task fl2va /);
+    assert.match(line, /^h3 generate --backend cuda --variant h3 --model-dir \/workspace\/w\/h3-base --tables \/workspace\/w\/h3-tables-f32\/h3-25step.adaln.safetensors --task fl2va /);
     assert.match(line, / --attention dense /);
     assert.match(line, / --steps 25 /);
     assert.equal((line.match(/--attention/g) || []).length, 1, "the recipe flag is not duplicated");
@@ -150,7 +150,7 @@ describe("the command line", () => {
     const plug = modelById(catalog, "h3-plug4");
     const st = state(plug, { task: "ref2v", inputs: { references: [{ b64: "x", mime: "image/jpeg", name: "cat.jpg", kind: "image" }, { r2: "uploads/x", mime: "video/mp4", name: "walk.mp4", kind: "video" }] } });
     const line = cliLine(catalog, plug, buildRequest(catalog, plug, st), st);
-    assert.match(line, / --variant-dir \/workspace\/w\/h3-rs\/plug4 --tables \/workspace\/w\/h3-rs\/plug4\/plug4-ref.tables --task ref2va /);
+    assert.match(line, / --variant-dir \/workspace\/w\/h3-rs\/plug4 --tables \/workspace\/w\/h3-tables-f32\/h3-plug4-ref.adaln.safetensors --task ref2va /);
     assert.match(line, / --ref image:cat.jpg --ref video:walk.mp4 /);
   });
   test("regen-2k uses h3 regen2k with the draft", () => {

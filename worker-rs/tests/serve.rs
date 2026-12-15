@@ -559,6 +559,12 @@ fn fake_h3_volume(dir: &std::path::Path, env: &mut HashMap<String, String>) {
     }
     std::fs::create_dir_all(dir.join("vol/h3-rs/plug4")).unwrap();
     std::fs::write(dir.join("vol/h3-rs/plug4/plug4.tables"), b"tables").unwrap();
+    // h3-rs's F32 AdaLN tables, kept on the volume in their revision folder.
+    let t = w.join("h3-rs/tables/20261214-h3-1e859f1-f32");
+    std::fs::create_dir_all(&t).unwrap();
+    for f in ["h3-plug4", "h3-plug4-ref", "h3-turbo4", "h3-turbo4-ref"] {
+        std::fs::write(t.join(format!("{f}.adaln.safetensors")), b"tables").unwrap();
+    }
     for (k, v) in [
         ("STUDIO_VOLUME_WEIGHTS", "vol/weights"),
         ("STUDIO_VOLUME_EXTRAS", "vol/h3-rs"),
@@ -913,7 +919,7 @@ fn a_warm_up_starts_the_engine_so_the_first_job_finds_it_resident() {
     assert!(done["load_s"].as_f64().unwrap() > 0.0 && done["stage_s"].is_number(), "{done}");
     let s = starts();
     assert_eq!(s.len(), 1, "{s:?}");
-    assert!(s[0].contains("--variant h3-plug4") && s[0].contains("plug4.tables"), "{}", s[0]);
+    assert!(s[0].contains("--variant h3-plug4") && s[0].contains("h3-plug4.adaln.safetensors"), "{}", s[0]);
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["sidecars"]["h3"]["alive"], true, "{h}");
 

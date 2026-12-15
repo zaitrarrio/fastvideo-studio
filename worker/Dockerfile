@@ -24,12 +24,11 @@
 #   docker build -f worker/Dockerfile --build-arg H3_REF=<sha> --build-arg FASTWAN_REF=<sha> \
 #     --build-arg LONGLIVE_REF=<sha> --build-arg LTX_REF=<sha> -t fastvideo-studio-worker .
 
-# fastvideo-rs's CUDA serve image, pinned to the build of main that has the WHIP candidate-order fix
-# (fastvideo-rs#279, 31a13da): with the older base (fv-serve 0.1.87, 2026-10-29) a live stream to Cloudflare Stream
-# never leaves `connecting`. A tag, not a digest: the package is private and the digest could not be read when this
-# was pinned; replace it with `@sha256:...` of this tag's manifest when you have one (`docker buildx imagetools
-# inspect`). A tag only moves if somebody re-pushes it, and `cuda-sha-<sha>` is per commit.
-ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve:cuda-sha-31a13da
+# fastvideo-rs's CUDA serve image: the build of main 9564df5 (fastvideo-rs#292 / #293: the FastWan-QAD variants and
+# FastH3 Omni, plain and with TAEH3), which keeps #279's WHIP candidate-order fix (31a13da, the pin before; with the
+# older base, fv-serve 0.1.87 of 2026-10-29, a live stream to Cloudflare Stream never leaves `connecting`). Tag and
+# digest: the package can be read anonymously now, and the digest is what is pulled.
+ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve:cuda-sha-9564df5@sha256:1ab6b16aba1e0c771eb61b2d3dbe3fe3e3caba18a3966c5c279f594664a5435f
 ARG BUILDER_IMAGE=ubuntu:22.04
 ARG RUST_VERSION=1.97.0
 
@@ -50,8 +49,9 @@ FROM rust-builder AS engines
 ARG H3_REPO=https://github.com/zaitrarrio/h3-rs.git
 ARG FASTWAN_REPO=https://github.com/zaitrarrio/fastwan-rs.git
 # Images pin merged work only: commits of each engine's main.
-# h3-rs main after #23 (`h3 serve --tables-cache`, which the worker passes when present; #22 the tables once per engine).
-ARG H3_REF=06523ed6f92c262958382895fdda34400a6a2457
+# h3-rs main after #27 (fb373db): AdaLN table rows that do not depend on their batch, so a table the engine computes
+# is the F32 file's bytes; #24 / #26 the FastVideo quantized releases (fasth3-qad-v2); #23 `--tables-cache`.
+ARG H3_REF=fb373db3e14617a9bf05d7d8202a3e5be8f0f49c
 # fastwan-rs main after #21 (pinned upload ring, lazy step events).
 ARG FASTWAN_REF=124e58fda0d974c41632e5f7b1800fbd01122971
 ARG LONGLIVE_REPO=https://github.com/zaitrarrio/longlive-rs.git

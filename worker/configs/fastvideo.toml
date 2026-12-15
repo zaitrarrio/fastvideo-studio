@@ -59,7 +59,17 @@ resident = false
 variant = "h3-ref2v-max"
 resident = false
 
-# MiniMax-H3 Trim NVFP4 (fastvideo-rs) (fv-h3; trees: weights/h3-base, weights/fasth3-trim-8step, weights/fasth3-trim-8step-nvfp4)
+# FastH3 Omni · Ref2V 8 steps (fastvideo-rs) (fv-h3; trees: weights/h3-base, weights/fasth3-omni-8step-v1)
+[[models]]
+variant = "fasth3-omni-8step"
+resident = false
+
+# FastH3 Omni Draft · TAEH3 (fastvideo-rs) (fv-h3; trees: weights/h3-base, weights/fasth3-omni-8step-v1, weights/auxiliary/tae/taeh3.safetensors)
+[[models]]
+variant = "fasth3-omni-8step-taeh3"
+resident = false
+
+# MiniMax-H3 Trim NVFP4 (fastvideo-rs) (fv-h3; trees: weights/h3-base, weights/fasth3-trim-8step, weights/fasth3-trim-8step-nvfp4-comfy=fasth3-trim-8step-nvfp4)
 [[models]]
 variant = "fasth3-trim-nvfp4"
 resident = false
@@ -122,6 +132,21 @@ resident = false
 # FastWan 2.1 1.3B (fastvideo-rs) (wan; trees: weights/fastwan21-1.3b)
 [[models]]
 variant = "fastwan21-1.3b"
+resident = false
+
+# FastWan QAD 1.3B · NVFP4 (fastvideo-rs) (wan; trees: weights/fastwan-qad-1.3b, weights/fastwan21-1.3b, weights/auxiliary/tae/taew2_1.safetensors)
+[[models]]
+variant = "fastwan-qad-1.3b"
+resident = false
+
+# FastWan QAD 1.3B SA2 · NVFP4 (fastvideo-rs) (wan; trees: weights/fastwan-qad-1.3b-sa2, weights/fastwan21-1.3b, weights/auxiliary/tae/taew2_1.safetensors)
+[[models]]
+variant = "fastwan-qad-1.3b-sa2"
+resident = false
+
+# FastWan QAD 1.3B · FP8 (fastvideo-rs) (wan; trees: weights/fastwan-qad-fp8-1.3b, weights/fastwan21-1.3b, weights/auxiliary/tae/taew2_1.safetensors)
+[[models]]
+variant = "fastwan-qad-fp8-1.3b"
 resident = false
 
 # Self-Forcing 1.3B (fastvideo-rs) (wan; trees: weights/sfwan21-1.3b, weights/auxiliary/tae/taew2_1.safetensors)

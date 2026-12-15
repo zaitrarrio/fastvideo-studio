@@ -155,6 +155,31 @@ def test_file_inside_a_published_tree_fetches_only_that_file(tmp_path):
         w.ensure_tree("weights/nothing-here")
 
 
+def test_file_inside_a_named_revision_fetches_that_revision(tmp_path):
+    """`weights/<tree>/<rev>/<file>=<name>` (the volume keeps h3-rs's tables in
+    revision folders): the volume's file when mounted, else that revision's file
+    from R2, not the newest revision's."""
+    r = roots(tmp_path)
+    r.volume_weights.mkdir(parents=True)
+    store = LocalStore(tmp_path / "r2")
+    publish(store, "h3-rs/tables", "f16", {"v2.adaln.safetensors": b"6" * 4}, created="2026-12-14T00:00:00Z")
+    publish(store, "h3-rs/tables", "f32", {"v2.adaln.safetensors": b"3" * 8, "omni.adaln.safetensors": b"o"},
+            created="2026-12-13T00:00:00Z")
+    w = WeightsResolver(r, store, log=lambda s: None)
+    assert w.ensure_tree("weights/h3-rs/tables/f32/v2.adaln.safetensors=h3-tables/v2.adaln.safetensors") is True
+    assert (r.link_root / "h3-tables" / "v2.adaln.safetensors").read_bytes() == b"3" * 8
+    tree = r.stage_dir / "h3-tables"
+    assert not (tree / "omni.adaln.safetensors").exists() and (tree / ".fv-revision").read_text().strip() == "f32"
+    with pytest.raises(JobError, match="not in"):
+        w.ensure_tree("weights/h3-rs/tables/f32/none.adaln.safetensors=h3-tables/none.adaln.safetensors")
+    # On the volume: linked, nothing fetched.
+    vol = r.volume_weights / "h3-rs" / "tables" / "f16"
+    vol.mkdir(parents=True)
+    (vol / "v2.adaln.safetensors").write_bytes(b"v")
+    assert w.ensure_tree("weights/h3-rs/tables/f16/v2.adaln.safetensors=h3-tables16/v2.adaln.safetensors") is False
+    assert (r.link_root / "h3-tables16" / "v2.adaln.safetensors").read_bytes() == b"v"
+
+
 def test_r2_prefix_entry_resolves_the_revision(tmp_path):
     r = roots(tmp_path)
     store = LocalStore(tmp_path / "r2")

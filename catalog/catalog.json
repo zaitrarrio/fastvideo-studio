@@ -272,7 +272,7 @@
    "type": "bool",
    "default": true,
    "group": "speed",
-   "help": "Skip the ~46 s per-run modulation tables when a table for this variant exists on the volume."
+   "help": "Skip the ~46 s per-run modulation tables: h3-rs's F32 tables (byte-identical to the engine's own), from the volume or the R2 weights store."
   },
   "h3.preview": {
    "label": "TAEH3 preview decode",
@@ -673,7 +673,7 @@
     "variant": "fasth3-v2",
     "model_dir": "/workspace/w/h3-8step",
     "transformer": "/workspace/w/h3-8step-mxfp8/transformer.safetensors",
-    "tables": "/workspace/w/h3-rs/tables/v2.tables",
+    "tables": "/workspace/w/h3-tables-f32/fasth3-v2.adaln.safetensors",
     "flags": [
      "--weights",
      "mxfp8",
@@ -686,7 +686,7 @@
    "trees": [
     "weights/h3-8step",
     "weights/h3-8step-mxfp8",
-    "h3-rs/tables"
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/fasth3-v2.adaln.safetensors=h3-tables-f32/fasth3-v2.adaln.safetensors"
    ],
    "stage": [
     "h3-8step-mxfp8",
@@ -779,7 +779,7 @@
     "variant": "fasth3-v1",
     "model_dir": "/workspace/w/h3-base",
     "adapter": "/workspace/w/FastH3-4-step-Preview-v1-LoRA/vsa-datafree/adapter_model.safetensors",
-    "tables": "/workspace/w/h3-rs/tables/v1-vsa.tables",
+    "tables": "/workspace/w/h3-tables-f32/fasth3-v1.adaln.safetensors",
     "flags": [
      "--weights",
      "mxfp8",
@@ -792,7 +792,7 @@
    "trees": [
     "weights/h3-base",
     "weights/FastH3-4-step-Preview-v1-LoRA",
-    "h3-rs/tables"
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/fasth3-v1.adaln.safetensors=h3-tables-f32/fasth3-v1.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -882,8 +882,8 @@
     "variant": "h3-plug4",
     "model_dir": "/workspace/w/h3-base",
     "variant_dir": "/workspace/w/h3-rs/plug4",
-    "tables": "/workspace/w/h3-rs/plug4/plug4.tables",
-    "tables_ref": "/workspace/w/h3-rs/plug4/plug4-ref.tables",
+    "tables": "/workspace/w/h3-tables-f32/h3-plug4.adaln.safetensors",
+    "tables_ref": "/workspace/w/h3-tables-f32/h3-plug4-ref.adaln.safetensors",
     "flags": [
      "--weights",
      "mxfp8",
@@ -895,7 +895,9 @@
    "trees": [
     "weights/h3-base",
     "weights/h3-ref2va",
-    "h3-rs/plug4"
+    "h3-rs/plug4",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-plug4.adaln.safetensors=h3-tables-f32/h3-plug4.adaln.safetensors",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-plug4-ref.adaln.safetensors=h3-tables-f32/h3-plug4-ref.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -994,11 +996,13 @@
      "--decoder-weights",
      "mxfp8",
      "--pv8"
-    ]
+    ],
+    "tables": "/workspace/w/h3-tables-f32/h3-turbo4.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-turbo-fl2v"
+    "weights/h3-turbo-fl2v",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-turbo4.adaln.safetensors=h3-tables-f32/h3-turbo4.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1093,11 +1097,13 @@
      "--decoder-weights",
      "mxfp8",
      "--pv8"
-    ]
+    ],
+    "tables_ref": "/workspace/w/h3-tables-f32/h3-turbo4-ref.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "weights/h3-ref2va",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-turbo4-ref.adaln.safetensors=h3-tables-f32/h3-turbo4-ref.adaln.safetensors"
    ],
    "stage": [
     "h3-ref2va:transformer_ref",
@@ -1176,6 +1182,7 @@
     "h3.vsa_sparsity",
     "h3.dense_first_steps",
     "h3.stream_blocks",
+    "h3.tables",
     "h3.preview",
     "h3.fast_vae",
     "h3.upscale_factor",
@@ -1192,11 +1199,13 @@
      "--decoder-weights",
      "mxfp8",
      "--pv8"
-    ]
+    ],
+    "tables": "/workspace/w/h3-tables-f32/h3-turbo8.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-turbo-fl2v"
+    "weights/h3-turbo-fl2v",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-turbo8.adaln.safetensors=h3-tables-f32/h3-turbo8.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1274,6 +1283,7 @@
     "h3.vsa_sparsity",
     "h3.dense_first_steps",
     "h3.stream_blocks",
+    "h3.tables",
     "h3.preview",
     "h3.fast_vae",
     "h3.upscale_factor",
@@ -1290,11 +1300,13 @@
      "--decoder-weights",
      "mxfp8",
      "--pv8"
-    ]
+    ],
+    "tables_ref": "/workspace/w/h3-tables-f32/h3-turbo8-ref.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
-    "weights/h3-ref2va"
+    "weights/h3-ref2va",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-turbo8-ref.adaln.safetensors=h3-tables-f32/h3-turbo8-ref.adaln.safetensors"
    ],
    "stage": [
     "h3-ref2va:transformer_ref",
@@ -1384,7 +1396,7 @@
    "recipe": {
     "variant": "h3",
     "model_dir": "/workspace/w/h3-base",
-    "tables": "/workspace/w/h3-rs/tables/base25.tables",
+    "tables": "/workspace/w/h3-tables-f32/h3-25step.adaln.safetensors",
     "tables_steps": 25,
     "flags": [
      "--weights",
@@ -1399,7 +1411,7 @@
    "trees": [
     "weights/h3-base",
     "weights/h3-ref2va",
-    "h3-rs/tables"
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-25step.adaln.safetensors=h3-tables-f32/h3-25step.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1482,6 +1494,7 @@
     "h3.vsa_sparsity",
     "h3.dense_first_steps",
     "h3.stream_blocks",
+    "h3.tables",
     "h3.preview",
     "h3.fast_vae",
     "h3.upscale_factor",
@@ -1501,11 +1514,14 @@
      "--pv8",
      "--attention",
      "dense"
-    ]
+    ],
+    "tables": "/workspace/w/h3-tables-f32/h3-25step.adaln.safetensors",
+    "tables_steps": 25
    },
    "trees": [
     "weights/h3-base",
-    "weights/longlive-plug/minimax-h3-cfg"
+    "weights/longlive-plug/minimax-h3-cfg",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/h3-25step.adaln.safetensors=h3-tables-f32/h3-25step.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -1596,7 +1612,7 @@
     "variant": "fasth3-omni",
     "model_dir": "/workspace/w/h3-base",
     "variant_dir": "/workspace/w/fasth3-omni-8step-v1",
-    "tables": "/workspace/w/h3-rs/tables/omni.tables",
+    "tables": "/workspace/w/h3-tables-f32/fasth3-omni.adaln.safetensors",
     "flags": [
      "--weights",
      "mxfp8",
@@ -1609,7 +1625,7 @@
    "trees": [
     "weights/h3-base",
     "weights/fasth3-omni-8step-v1",
-    "h3-rs/tables"
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/fasth3-omni.adaln.safetensors=h3-tables-f32/fasth3-omni.adaln.safetensors"
    ],
    "stage": [
     "fasth3-omni-8step-v1",
@@ -1686,6 +1702,7 @@
     "h3.vsa_sparsity",
     "h3.dense_first_steps",
     "h3.stream_blocks",
+    "h3.tables",
     "h3.preview",
     "h3.fast_vae",
     "h3.upscale_factor",
@@ -1700,11 +1717,13 @@
      "mxfp8",
      "--vsa-qk8",
      "--pv8"
-    ]
+    ],
+    "tables": "/workspace/w/h3-tables-f32/fasth3-trim.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
-    "weights/fasth3-trim-8step-nvfp4-comfy"
+    "weights/fasth3-trim-8step-nvfp4-comfy",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/fasth3-trim.adaln.safetensors=h3-tables-f32/fasth3-trim.adaln.safetensors"
    ],
    "stage": [
     "fasth3-trim-8step-nvfp4-comfy",
@@ -1713,6 +1732,104 @@
    "vram_gib": 28,
    "min_sm": 80,
    "verify": "h3-rs loads the ComfyUI single-file NVFP4. The volume's fasth3-trim-8step-nvfp4 was replaced on 2026-12-03 by a diffusers-layout tree, so the ComfyUI file (R2 tree fasth3-trim-8step-nvfp4 @ f66c13dc, SHA-256 checked) lives in weights/fasth3-trim-8step-nvfp4-comfy"
+  },
+  {
+   "id": "fasth3-qad-v2",
+   "engine": "h3",
+   "family": "h3",
+   "label": "FastH3 QAD-v2 \u00b7 NVFP4 8 steps",
+   "blurb": "FastH3 V2 after NVFP4 quantization-aware distillation: 50 blocks W4A4, the lightweight VAE; 8 \u00d7 3.6\u20133.8 s, 27.8 GB peak on a 600 W PRO 6000 (h3-rs, 2026-12-14).",
+   "tasks": [
+    "t2v"
+   ],
+   "steps": 8,
+   "audio": true,
+   "fps": 24,
+   "sizes": [
+    [
+     1344,
+     768
+    ],
+    [
+     768,
+     1344
+    ],
+    [
+     768,
+     768
+    ],
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ],
+    [
+     480,
+     272
+    ],
+    [
+     272,
+     480
+    ]
+   ],
+   "default_size": [
+    1344,
+    768
+   ],
+   "frames": {
+    "grid": "17n+5",
+    "min": 124,
+    "max": 362,
+    "default": 124,
+    "choices": [
+     124,
+     158,
+     192,
+     243,
+     294,
+     362
+    ]
+   },
+   "knobs": [
+    "h3.decoder_weights",
+    "h3.vsa_qk8",
+    "h3.pv8",
+    "h3.attention",
+    "h3.vsa_sparsity",
+    "h3.dense_first_steps",
+    "h3.stream_blocks",
+    "h3.tables",
+    "h3.preview",
+    "h3.fast_vae",
+    "h3.upscale_factor",
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fasth3-qad-v2",
+    "model_dir": "/workspace/w/h3-base",
+    "variant_dir": "/workspace/w/fasth3-qad-v2",
+    "flags": [
+     "--decoder-weights",
+     "mxfp8",
+     "--vsa-qk8",
+     "--pv8"
+    ],
+    "tables": "/workspace/w/h3-tables-f32/fasth3-qad-v2.adaln.safetensors"
+   },
+   "trees": [
+    "weights/h3-base",
+    "weights/fasth3-qad-v2",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/fasth3-qad-v2.adaln.safetensors=h3-tables-f32/fasth3-qad-v2.adaln.safetensors"
+   ],
+   "stage": [
+    "fasth3-qad-v2",
+    "h3-base:text_encoder,tokenizer,vae,audio_vae"
+   ],
+   "vram_gib": 32,
+   "min_sm": 80
   },
   {
    "id": "pika-flex",
@@ -1783,20 +1900,22 @@
     "variant": "pika-flex",
     "model_dir": "/workspace/w/h3-base",
     "variant_dir": "/workspace/w/pika-h3-flex",
-    "tables": "/workspace/w/h3-rs/tables/pika.tables",
+    "tables": "/workspace/w/h3-tables-f32/pika-flex.adaln.safetensors",
     "flags": [
      "--weights",
      "mxfp8",
      "--decoder-weights",
      "mxfp8",
      "--pv8"
-    ]
+    ],
+    "tables_ref": "/workspace/w/h3-tables-f32/pika-flex-ref.adaln.safetensors"
    },
    "trees": [
     "weights/h3-base",
     "weights/h3-ref2va",
     "weights/pika-h3-flex",
-    "h3-rs/tables"
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/pika-flex.adaln.safetensors=h3-tables-f32/pika-flex.adaln.safetensors",
+    "weights/h3-rs/tables/20261214-h3-1e859f1-f32/pika-flex-ref.adaln.safetensors=h3-tables-f32/pika-flex-ref.adaln.safetensors"
    ],
    "stage": [
     "h3-base:transformer,text_encoder,tokenizer,vae,audio_vae"
@@ -2456,6 +2575,141 @@
    "vram_gib": 80,
    "min_sm": 89,
    "tier": "max"
+  },
+  {
+   "id": "fasth3-omni-8step",
+   "engine": "fastvideo",
+   "family": "fv-h3",
+   "label": "FastH3 Omni \u00b7 Ref2V 8 steps (fastvideo-rs)",
+   "blurb": "Reference-to-video with PDD, VSA 0.9: 8 \u00d7 12.6 s with one image at 768p, 75 GiB peak on a 600 W PRO 6000.",
+   "tasks": [
+    "ref2v"
+   ],
+   "audio": true,
+   "fps": 24,
+   "sizes": [
+    [
+     1344,
+     768
+    ],
+    [
+     768,
+     1344
+    ],
+    [
+     768,
+     768
+    ],
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ]
+   ],
+   "default_size": [
+    1344,
+    768
+   ],
+   "frames": {
+    "grid": "17n+5",
+    "min": 107,
+    "max": 362,
+    "default": 124,
+    "choices": [
+     107,
+     124,
+     158,
+     192,
+     243,
+     294,
+     362
+    ]
+   },
+   "knobs": [
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fasth3-omni-8step",
+    "process": "h3"
+   },
+   "trees": [
+    "weights/h3-base",
+    "weights/fasth3-omni-8step-v1"
+   ],
+   "stage": [],
+   "vram_gib": 80,
+   "min_sm": 80
+  },
+  {
+   "id": "fasth3-omni-8step-taeh3",
+   "engine": "fastvideo",
+   "family": "fv-h3",
+   "label": "FastH3 Omni Draft \u00b7 TAEH3 (fastvideo-rs)",
+   "blurb": "FastH3 Omni with the video decoded by TAEH3: 133.3 s end to end at 68.0 GiB against 137.2 s at 75.1 GiB, 32.8 dB from the released decoder.",
+   "tasks": [
+    "ref2v"
+   ],
+   "audio": true,
+   "fps": 24,
+   "sizes": [
+    [
+     1344,
+     768
+    ],
+    [
+     768,
+     1344
+    ],
+    [
+     768,
+     768
+    ],
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ]
+   ],
+   "default_size": [
+    1344,
+    768
+   ],
+   "frames": {
+    "grid": "17n+5",
+    "min": 107,
+    "max": 362,
+    "default": 124,
+    "choices": [
+     107,
+     124,
+     158,
+     192,
+     243,
+     294,
+     362
+    ]
+   },
+   "knobs": [
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fasth3-omni-8step-taeh3",
+    "process": "h3"
+   },
+   "trees": [
+    "weights/h3-base",
+    "weights/fasth3-omni-8step-v1",
+    "weights/auxiliary/tae/taeh3.safetensors"
+   ],
+   "stage": [],
+   "vram_gib": 80,
+   "min_sm": 80
   },
   {
    "id": "fasth3-trim-nvfp4",
@@ -3406,6 +3660,165 @@
    "stage": [],
    "vram_gib": 24,
    "min_sm": 80
+  },
+  {
+   "id": "fastwan-qad-1.3b",
+   "engine": "fastvideo",
+   "family": "wan",
+   "label": "FastWan QAD 1.3B \u00b7 NVFP4 (fastvideo-rs)",
+   "blurb": "UniPC 3 steps at shift 3 (FastVideo's own recipe), TAEHV decode; NVFP4 W4A4 linears and FP4 self-attention on sm_120: denoise 2.22 s for 81 frames at 832\u00d7480 on a 600 W PRO 6000.",
+   "tasks": [
+    "t2v"
+   ],
+   "audio": false,
+   "fps": 16,
+   "sizes": [
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ]
+   ],
+   "default_size": [
+    832,
+    480
+   ],
+   "frames": {
+    "grid": "4n+1",
+    "min": 9,
+    "max": 129,
+    "default": 81,
+    "choices": [
+     33,
+     49,
+     81,
+     129
+    ]
+   },
+   "knobs": [
+    "fv.steps",
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fastwan-qad-1.3b"
+   },
+   "trees": [
+    "weights/fastwan-qad-1.3b",
+    "weights/fastwan21-1.3b",
+    "weights/auxiliary/tae/taew2_1.safetensors"
+   ],
+   "stage": [],
+   "vram_gib": 24,
+   "min_sm": 100
+  },
+  {
+   "id": "fastwan-qad-1.3b-sa2",
+   "engine": "fastvideo",
+   "family": "wan",
+   "label": "FastWan QAD 1.3B SA2 \u00b7 NVFP4 (fastvideo-rs)",
+   "blurb": "UniPC 3 steps at shift 3 (FastVideo's own recipe), TAEHV decode; NVFP4 linears and SageAttention2: denoise 2.11 s for 81 frames at 832\u00d7480 on a 600 W PRO 6000.",
+   "tasks": [
+    "t2v"
+   ],
+   "audio": false,
+   "fps": 16,
+   "sizes": [
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ]
+   ],
+   "default_size": [
+    832,
+    480
+   ],
+   "frames": {
+    "grid": "4n+1",
+    "min": 9,
+    "max": 129,
+    "default": 81,
+    "choices": [
+     33,
+     49,
+     81,
+     129
+    ]
+   },
+   "knobs": [
+    "fv.steps",
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fastwan-qad-1.3b-sa2"
+   },
+   "trees": [
+    "weights/fastwan-qad-1.3b-sa2",
+    "weights/fastwan21-1.3b",
+    "weights/auxiliary/tae/taew2_1.safetensors"
+   ],
+   "stage": [],
+   "vram_gib": 24,
+   "min_sm": 100
+  },
+  {
+   "id": "fastwan-qad-fp8-1.3b",
+   "engine": "fastvideo",
+   "family": "wan",
+   "label": "FastWan QAD 1.3B \u00b7 FP8 (fastvideo-rs)",
+   "blurb": "UniPC 3 steps at shift 3 (FastVideo's own recipe), TAEHV decode; W8A8 FP8 linears and SageAttention2: denoise 2.36 s for 81 frames at 832\u00d7480 on a 600 W PRO 6000.",
+   "tasks": [
+    "t2v"
+   ],
+   "audio": false,
+   "fps": 16,
+   "sizes": [
+    [
+     832,
+     480
+    ],
+    [
+     480,
+     832
+    ]
+   ],
+   "default_size": [
+    832,
+    480
+   ],
+   "frames": {
+    "grid": "4n+1",
+    "min": 9,
+    "max": 129,
+    "default": 81,
+    "choices": [
+     33,
+     49,
+     81,
+     129
+    ]
+   },
+   "knobs": [
+    "fv.steps",
+    "expand.prompt"
+   ],
+   "recipe": {
+    "variant": "fastwan-qad-fp8-1.3b"
+   },
+   "trees": [
+    "weights/fastwan-qad-fp8-1.3b",
+    "weights/fastwan21-1.3b",
+    "weights/auxiliary/tae/taew2_1.safetensors"
+   ],
+   "stage": [],
+   "vram_gib": 24,
+   "min_sm": 89
   },
   {
    "id": "sfwan21-1.3b",

@@ -1510,6 +1510,21 @@ mod tests {
             .to_string()
     }
 
+    /// The logs ran with the earlier table files; the catalog now names h3-rs's F32 set
+    /// (h3-rs docs/runs/2026-12-14-runpod-pro6000-adaln-f32): the same variant and
+    /// transformer each, rows computed by the batch-independent h3. Trim's log ran
+    /// without a table; the catalog now gives it one.
+    fn f32_table(log: &str) -> &'static str {
+        match log {
+            "v2.tables" => "fasth3-v2.adaln.safetensors",
+            "plug4.tables" => "h3-plug4.adaln.safetensors",
+            "plug4-ref.tables" => "h3-plug4-ref.adaln.safetensors",
+            "omni.tables" => "fasth3-omni.adaln.safetensors",
+            "pika.tables" => "pika-flex.adaln.safetensors",
+            other => panic!("no F32 table for {other}"),
+        }
+    }
+
     fn flag_map(argv: &[String]) -> (String, Vec<(String, String)>) {
         let sub = argv[1].clone();
         let m = parse_flags(&argv[2..], H3_VALUE_FLAGS, H3_BOOL_FLAGS, H3_ALIAS).unwrap();
@@ -1647,7 +1662,16 @@ mod tests {
         ];
         for (name, inp, media, fn_) in cases {
             let line: Vec<String> = log_line(name).split(' ').map(str::to_string).collect();
-            let (want_sub, want) = flag_map(&line);
+            let (want_sub, mut want) = flag_map(&line);
+            for (k, v) in want.iter_mut() {
+                if k == "--tables" {
+                    *v = f32_table(v).to_string();
+                }
+            }
+            if name == "trim" {
+                want.push(("--tables".into(), "fasth3-trim.adaln.safetensors".into()));
+                want.sort();
+            }
             let (got_sub, mut got) = flag_map(&built(&c, inp, media, fn_));
             if name == "base49-fast" {
                 // 49 steps and dense attention are the base's own preset: the log left
@@ -1701,7 +1725,7 @@ mod tests {
             h3_serve_key(&j, &s, &c.knobs).unwrap(),
             h3_serve_key(&v1, &s, &c.knobs).unwrap()
         );
-        assert_eq!(command_line(&argv), "h3 serve --backend cuda --addr 127.0.0.1:7861 --variant fasth3-v2 --model-dir /workspace/w/h3-8step --transformer /workspace/w/h3-8step-mxfp8/transformer.safetensors --tables /workspace/w/h3-rs/tables/v2.tables --vsa-qk8 --pv8 --weights mxfp8 --decoder-weights mxfp8 --max-pixels 1032192 --max-frames 362 --upscale /w/realesr-animevideov3.safetensors");
+        assert_eq!(command_line(&argv), "h3 serve --backend cuda --addr 127.0.0.1:7861 --variant fasth3-v2 --model-dir /workspace/w/h3-8step --transformer /workspace/w/h3-8step-mxfp8/transformer.safetensors --tables /workspace/w/h3-tables-f32/fasth3-v2.adaln.safetensors --vsa-qk8 --pv8 --weights mxfp8 --decoder-weights mxfp8 --max-pixels 1032192 --max-frames 362 --upscale /w/realesr-animevideov3.safetensors");
     }
 
     #[test]
@@ -1771,7 +1795,9 @@ mod tests {
         let argv = h3_generate_argv(&j, &s, &c.knobs, &ref_media(), Path::new("o.y4m"), 1).unwrap();
         let i = argv.iter().position(|a| a == "--transformer").unwrap();
         assert_eq!(argv[i + 1], s.h3_ref_transformer);
-        assert!(!argv.contains(&"--tables".to_string()));
+        // Its table is the one h3-rs computed from transformer_ref (`tables_ref`).
+        let i = argv.iter().position(|a| a == "--tables").unwrap();
+        assert!(argv[i + 1].ends_with("/h3-turbo4-ref.adaln.safetensors"), "{}", argv[i + 1]);
         let i = argv.iter().position(|a| a == "--variant-dir").unwrap();
         assert!(argv[i + 1].ends_with("h3-ref2va/Minimax-h3-Turbo"));
     }
@@ -1963,19 +1989,21 @@ mod tests {
             h3_serve_argv(&c.validate(&j).unwrap(), &s, &c.knobs, 7860).unwrap()
         };
         let cache_of = |a: &[String]| a.iter().position(|x| x == "--tables-cache").map(|i| a[i + 1].clone());
-        // A recipe with a tables file needs no cache; one without gets a file of its own.
+        // A recipe with a tables file needs no cache; one without (the tables knob off, a
+        // step count with no file) gets a file of its own.
+        let off = json!({"options": {"tables": false}});
         let plug = argv("h3-plug4", json!({}));
         assert!(plug.iter().any(|x| x == "--tables") && cache_of(&plug).is_none(), "{plug:?}");
-        let turbo = cache_of(&argv("h3-turbo4", json!({}))).expect("a tables cache for h3-turbo4");
+        let turbo = cache_of(&argv("h3-turbo4", off.clone())).expect("a tables cache for h3-turbo4");
         assert!(turbo.starts_with("/c/tables/") && turbo.ends_with(".tables"), "{turbo}");
         // The same recipe names the same file; another prompt or seed is the same recipe.
-        assert_eq!(cache_of(&argv("h3-turbo4", json!({"prompt": "an owl", "seed": 4}))).unwrap(), turbo);
-        // Another variant, an adapter strength or the tables knob off: another file.
+        assert_eq!(cache_of(&argv("h3-turbo4", json!({"prompt": "an owl", "seed": 4, "options": {"tables": false}}))).unwrap(), turbo);
+        // Another variant, an adapter strength or a step count: another file.
         let others = [
-            cache_of(&argv("h3-turbo8", json!({}))).unwrap(),
-            cache_of(&argv("h3-cfg", json!({}))).unwrap(),
-            cache_of(&argv("h3-turbo4", json!({"options": {"adapter_strength": 0.5}}))).unwrap(),
-            cache_of(&argv("h3-plug4", json!({"options": {"tables": false}}))).unwrap(),
+            cache_of(&argv("h3-turbo8", off.clone())).unwrap(),
+            cache_of(&argv("h3-cfg", json!({"options": {"steps": 49}}))).unwrap(),
+            cache_of(&argv("h3-turbo4", json!({"options": {"adapter_strength": 0.5, "tables": false}}))).unwrap(),
+            cache_of(&argv("h3-plug4", off.clone())).unwrap(),
         ];
         for (i, o) in others.iter().enumerate() {
             assert_ne!(*o, turbo, "{i}");

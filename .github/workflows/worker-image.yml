@@ -27,7 +27,7 @@ on:
         required: false
         default: ""
       fv_serve_image:
-        description: "base image (default: the Dockerfile's pin, fastvideo-rs-serve:cuda-sha-31a13da)"
+        description: "base image (default: the Dockerfile's pin, fastvideo-rs-serve:cuda-sha-9564df5)"
         required: false
         default: ""
       push:

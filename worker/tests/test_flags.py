@@ -36,6 +36,16 @@ LOG_LINES = {
 }
 
 
+# The logs ran with the earlier table files; the catalog now names h3-rs's F32 set
+# (h3-rs docs/runs/2026-12-14-runpod-pro6000-adaln-f32): the same variant and
+# transformer each, rows computed by the batch-independent h3. Trim's log ran
+# without a table; the catalog now gives it one.
+F32_TABLES = {"v2.tables": "fasth3-v2.adaln.safetensors", "plug4.tables": "h3-plug4.adaln.safetensors",
+              "plug4-ref.tables": "h3-plug4-ref.adaln.safetensors", "omni.tables": "fasth3-omni.adaln.safetensors",
+              "pika.tables": "pika-flex.adaln.safetensors"}
+F32_ADDED = {"trim": {"--tables": "fasth3-trim.adaln.safetensors"}}
+
+
 def flag_map(argv: list[str]) -> dict:
     sub = argv[1]
     m = flags.parse_flags(argv[2:], flags.H3_VALUE_FLAGS, flags.H3_BOOL_FLAGS, flags.H3_ALIAS)
@@ -87,6 +97,9 @@ CASES = [
 @pytest.mark.parametrize("name,inp,media,fn", CASES, ids=[c[0] for c in CASES])
 def test_h3_lines_match_the_run_logs(catalog, name, inp, media, fn):
     want_sub, want = flag_map(shlex.split(LOG_LINES[name]))
+    if "--tables" in want:
+        want["--tables"] = F32_TABLES[want["--tables"]]
+    want.update(F32_ADDED.get(name, {}))
     got_sub, got = flag_map(built(catalog, inp, media, fn))
     if name == "base49-fast":
         # 49 steps and dense attention are the base's own preset: the log left
@@ -129,7 +142,8 @@ def test_h3_turbo_ref_uses_transformer_ref(catalog):
     j = catalog.validate({"engine": "h3", "model": "h3-turbo4-ref", "task": "ref2v", "prompt": "P", "inputs": {"references": [{"url": "https://e/a.png"}]}})
     argv = flags.h3_generate_argv(j, S, catalog.knobs, REF, Path("o.y4m"), 1)
     assert argv[argv.index("--transformer") + 1] == S.h3_ref_transformer
-    assert "--tables" not in argv
+    # Its table is the one h3-rs computed from transformer_ref (`tables_ref`).
+    assert argv[argv.index("--tables") + 1].endswith("/h3-turbo4-ref.adaln.safetensors")
     assert argv[argv.index("--variant-dir") + 1].endswith("h3-ref2va/Minimax-h3-Turbo")
 
 

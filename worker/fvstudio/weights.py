@@ -548,6 +548,13 @@ class WeightsResolver:
             manifest, rev = self._find_manifest(tree)
         if manifest is None:
             raise JobError("stage", f"{dest}: not on the volume and no manifest for it in the R2 weights store")
+        # `<tree>/<rev>/<path>`: a revision folder named in the entry, as the volume
+        # keeps some trees (`h3-rs/tables/<rev>/`), is that revision's manifest.
+        if only:
+            head, _, rest = only.partition("/")
+            pinned = self._manifest_at(tree, head)
+            if pinned is not None:
+                manifest, rev, only = pinned, head, rest or None
         tree_dst = dst if only is None else Path(str(dst)[: -len(only) - 1])
         files = manifest.get("files", [])
         if only:
@@ -580,6 +587,14 @@ class WeightsResolver:
         else:
             (tree_dst / COMPLETE_MARKER).write_text(json.dumps({"source": "r2", "dest": tree, "rev": rev}) + "\n")
         return fetched > 0
+
+    def _manifest_at(self, tree: str, rev: str) -> dict | None:
+        """`manifests/<tree>/<rev>.json`, or None when that revision has none."""
+        assert self.store is not None
+        key = f"manifests/{tree}/{rev}.json"
+        if not any(k == key for k, _ in self.store.list_keys(self.weights_bucket, f"manifests/{tree}/")):
+            return None
+        return json.loads(self.store.get_bytes(self.weights_bucket, key).decode("utf-8"))
 
     def _find_manifest(self, dest: str) -> tuple[dict | None, str]:
         assert self.store is not None

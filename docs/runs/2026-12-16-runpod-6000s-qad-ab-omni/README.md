@@ -67,7 +67,7 @@ inconsistency on this prompt, seen in the baseline too, not a QAD defect.
 
 ## 3. FastH3 Omni through the worker
 
-`measure.py --ref` (the fox frame from h3-rs's F32 AdaLN run as the
+`measure.py --ref ref.png` (the fox frame from h3-rs's F32 AdaLN run as the
 reference), 107 frames at 1344×768:
 
 | model | load s | cold wall s | first job s | second job s | denoise s |

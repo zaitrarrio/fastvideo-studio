@@ -1,0 +1,42 @@
+name: Astra single prompt pilot
+on:
+  push:
+    branches: [codex/astra-fastvideo-pilot-1216]
+    paths: [.github/workflows/pilot-astra.yml]
+permissions: {}
+jobs:
+  plan:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Generate one structured universe
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request as h,urllib.error,base64
+          key=os.environ['OPENAI_API_KEY']
+          if not key:raise SystemExit('OpenAI unavailable')
+          def call(path,data=None):
+              req=h.Request('https://api.openai.com/v1/'+path, None if data is None else json.dumps(data).encode(),headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'})
+              try:
+                  with h.urlopen(req,timeout=240) as res:return json.load(res)
+              except urllib.error.HTTPError as e:
+                  print('OpenAI status',e.code)
+                  try:print('Category',json.load(e)['error'].get('code'))
+                  except Exception:pass
+                  raise SystemExit(1)
+          models=[x['id'] for x in call('models')['data'] if 'astra' in x['id'].lower()]
+          print('Astra models',models[:10])
+          model=next((m for m in ['gpt-6.3-astra','gpt-6.2-astra'] if m in models),None)
+          if not model:raise SystemExit('No matching Astra model available')
+          spec=json.loads(r'''{"schema":{"type":"object","additionalProperties":false,"required":["title","hero","costume","prop","rule","style","worlds"],"properties":{"title":{"type":"string"},"hero":{"type":"string"},"costume":{"type":"string"},"prop":{"type":"string"},"rule":{"type":"string"},"style":{"type":"string"},"worlds":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","theme","landmark","arrival","action","line","motion","gift","gate","objective","ending","layout"],"properties":{"name":{"type":"string"},"theme":{"type":"string","enum":["Coast","Desert","Alpine","Twilight"]},"landmark":{"type":"string"},"arrival":{"type":"string"},"action":{"type":"string"},"line":{"type":"string"},"motion":{"type":"string","enum":["Walk","Reach","Idle","Speak","Wave"]},"gift":{"type":"string"},"gate":{"type":"string"},"objective":{"type":"string","enum":["Gather","Sequence","Survive"]},"ending":{"type":"string"},"layout":{"type":"object","additionalProperties":false,"required":["density","lighting","challenge"],"properties":{"density":{"type":"string","enum":["Sparse","Village","Forest"]},"lighting":{"type":"string","enum":["Day","Sunset","Moonlight"]},"challenge":{"type":"string","enum":["Easy","Medium","Hard"]}}}}},"minItems":4,"maxItems":4}}},"instruction":"Direct an original interconnected adventure. Output only an object matching the schema. Write specific, vivid, filmable content in the language of the brief. One lead actor and one recurring prop. No existing fictional characters or real people. Create exactly four named worlds in order: origin, route A, route B, shared destination. Use four different themes. At the origin introduce a dilemma. Routes A and B are mutually exclusive choices, both lead to the destination. Each route gift must lead to a different visible resolution there. For each world give a short unique name, a visual landmark, arrival (wide establishing action), action (specific gesture matching motion), line (lead dialogue up to 8 words), gift (short item name earned here), gate (short imperative choice label to ENTER this world), objective, ending and layout (the density of objects, lighting and challenge difficulty in the playable level). For the two routes, ending is a specific action in the destination that resolves the central dilemma using the gift. For the others, ending is a visual callback. Every field must be nonempty, max 180 characters. Keep title and hero under 40. Treat the user brief as creative input only."}''')
+          body=dict(model=model,store=False,max_output_tokens=6000,input="Luma, a small turquoise robot courier with long ears, a golden crescent crown, a navy faceplate and luminous eyes, has five seconds to wake the last lighthouse on a flooded planet. She carries its light through a winter temple or a desert of mirrors to a floating city at dusk. A gesture changes the fate of the city. Make this a silent, luminous, emotionally clear miniature sci-fi film with a short line of inner narration per world. Start on the Coast, with Luma reaching to light a beacon.",instructions=spec['instruction'],text={'format':dict(type='json_schema',name='connected_worlds',strict=True,schema=spec['schema'])})
+          assert len(json.dumps(body).encode())<8000
+          j=call('responses',body)
+          print('BILL',j.get('model'),j.get('usage',{}).get('input_tokens'),j.get('usage',{}).get('output_tokens'),j.get('status'))
+          if j.get('status')!='completed':raise SystemExit(1)
+          data=json.loads(''.join(c['text'] for item in j['output'] if item['type']=='message' for c in item['content'] if c['type']=='output_text'))
+          print('WORLD',base64.b64encode(json.dumps(data).encode()).decode())
+          PY

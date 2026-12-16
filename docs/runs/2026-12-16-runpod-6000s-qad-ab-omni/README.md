@@ -150,3 +150,8 @@ fastvideo-rs's `overlay.py` (MiniMaxAI/MiniMax-H3 @ bfc8ed0), ran FastVideo
 The Ref2VA run (`--recipe ref2va`, `ref.png`) was refused on that pod:
 upstream H3 accepts 124–362 frames, and it was asked for 107 to match the
 Omni clips (`upstream/logs/h3-base-ref2va-107-refused.*`).
+A rerun at 124 frames found no RTX PRO 6000 free in EU-RO-1 for 20 minutes,
+so the upstream Ref2VA comparison is still to do.
+
+The upstream pod (`3y9cdkmdils7sw`, $2.69/h) ran from 13:03 to about
+13:47 UTC (≈ $2.00) and was deleted.

@@ -32,11 +32,12 @@ def test_a_long_only_model_gets_its_own_task():
 
 
 def test_a_ref2v_model_carries_the_reference_on_every_job_and_refuses_without_one():
-    steps = measure.plan(models("fasth3-omni-8step"), slots=False, ref="cGljdHVyZQ==")
+    ref = {"b64": "cGljdHVyZQ==", "mime": "image/png"}
+    steps = measure.plan(models("fasth3-omni-8step"), slots=False, ref=ref)
     jobs = [s["request"][2]["input"] for s in steps if s["step"] in ("first", "second")]
     assert len(jobs) == 2
-    assert all(j["task"] == "ref2v" and j["inputs"] == {"references": [{"b64": "cGljdHVyZQ=="}]} for j in jobs)
-    assert "inputs" not in measure.smallest_job(models("h3-plug4")[0], "cGljdHVyZQ==")
+    assert all(j["task"] == "ref2v" and j["inputs"] == {"references": [ref]} for j in jobs)
+    assert "inputs" not in measure.smallest_job(models("h3-plug4")[0], ref)
     try:
         measure.plan(models("fasth3-omni-8step"), slots=False)
     except ValueError as e:
@@ -55,3 +56,13 @@ def test_the_record_is_a_table_with_failures_listed_and_no_secrets():
     assert "| ltx25-rs | – | – | – | 1800.0 | – | – | – |" in text
     assert "- `ltx25-rs` cold: not ready after 1800 s" in text
     assert "engine slots 2" in text and "Bearer" not in text and "http" not in text
+
+
+def test_every_planned_job_passes_the_workers_own_validation():
+    from fvstudio.catalog import Catalog
+
+    cat = Catalog.load(ROOT / "catalog" / "catalog.json")
+    ref = {"b64": "iVBORw0KGgo=", "mime": "image/png"}
+    for step in measure.plan(models("fasth3-omni-8step", "fasth3-omni-8step-taeh3", "fastwan-qad-1.3b", "h3-plug4"), slots=False, ref=ref):
+        if step["step"] in ("first", "second"):
+            cat.validate(step["request"][2]["input"])

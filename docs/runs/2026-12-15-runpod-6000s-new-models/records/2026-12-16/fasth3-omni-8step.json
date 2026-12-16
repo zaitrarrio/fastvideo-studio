@@ -1,0 +1,25 @@
+{
+ "model": "fasth3-omni-8step",
+ "cold": {
+  "state": "ready",
+  "stage_s": 0.0,
+  "load_s": 47.5,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 51.1
+ },
+ "first": {
+  "status": "FAILED",
+  "wall_s": 1.5,
+  "timings": null,
+  "execution_ms": 0,
+  "error": "references[0].mime is required with b64 (validate)"
+ },
+ "second": {
+  "status": "FAILED",
+  "wall_s": 1.6,
+  "timings": null,
+  "execution_ms": 0,
+  "error": "references[0].mime is required with b64 (validate)"
+ }
+}

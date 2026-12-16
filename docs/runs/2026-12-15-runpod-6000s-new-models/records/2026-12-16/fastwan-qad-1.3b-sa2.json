@@ -1,0 +1,53 @@
+{
+ "model": "fastwan-qad-1.3b-sa2",
+ "cold": {
+  "state": "ready",
+  "stage_s": 0.0,
+  "load_s": 24.0,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 48.1
+ },
+ "first": {
+  "status": "COMPLETED",
+  "wall_s": 3.7,
+  "timings": {
+   "stage_s": 0.164,
+   "load_s": 0.0,
+   "encode_s": 0.097,
+   "denoise_s": 0.325,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 1.225,
+   "steps_s": []
+  },
+  "execution_ms": 1961,
+  "width": 832,
+  "height": 480,
+  "frames": 9,
+  "fps": 16,
+  "audio": false
+ },
+ "second": {
+  "status": "COMPLETED",
+  "wall_s": 3.2,
+  "timings": {
+   "stage_s": 0.143,
+   "load_s": 0.0,
+   "encode_s": 0.098,
+   "denoise_s": 0.198,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 1.206,
+   "steps_s": []
+  },
+  "execution_ms": 2175,
+  "width": 832,
+  "height": 480,
+  "frames": 9,
+  "fps": 16,
+  "audio": false
+ }
+}

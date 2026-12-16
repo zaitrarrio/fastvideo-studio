@@ -1,0 +1,53 @@
+{
+ "model": "fastwan-qad-fp8-1.3b",
+ "cold": {
+  "state": "ready",
+  "stage_s": 0.0,
+  "load_s": 26.5,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 46.7
+ },
+ "first": {
+  "status": "COMPLETED",
+  "wall_s": 3.0,
+  "timings": {
+   "stage_s": 0.134,
+   "load_s": 0.0,
+   "encode_s": 0.097,
+   "denoise_s": 0.347,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 1.201,
+   "steps_s": []
+  },
+  "execution_ms": 1896,
+  "width": 832,
+  "height": 480,
+  "frames": 9,
+  "fps": 16,
+  "audio": false
+ },
+ "second": {
+  "status": "COMPLETED",
+  "wall_s": 3.3,
+  "timings": {
+   "stage_s": 0.134,
+   "load_s": 0.0,
+   "encode_s": 0.097,
+   "denoise_s": 0.219,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 1.201,
+   "steps_s": []
+  },
+  "execution_ms": 1944,
+  "width": 832,
+  "height": 480,
+  "frames": 9,
+  "fps": 16,
+  "audio": false
+ }
+}

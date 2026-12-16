@@ -1,0 +1,53 @@
+{
+ "model": "fasth3-omni-8step",
+ "cold": {
+  "state": "ready",
+  "stage_s": 0.0,
+  "load_s": 88.6,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 92.3
+ },
+ "first": {
+  "status": "COMPLETED",
+  "wall_s": 122.4,
+  "timings": {
+   "stage_s": 0.375,
+   "load_s": 0.0,
+   "encode_s": 0.108,
+   "denoise_s": 83.196,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 118.559,
+   "steps_s": []
+  },
+  "execution_ms": 119460,
+  "width": 1344,
+  "height": 768,
+  "frames": 107,
+  "fps": 24,
+  "audio": true
+ },
+ "second": {
+  "status": "COMPLETED",
+  "wall_s": 122.5,
+  "timings": {
+   "stage_s": 0.371,
+   "load_s": 0.0,
+   "encode_s": 0.109,
+   "denoise_s": 83.226,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 118.576,
+   "steps_s": []
+  },
+  "execution_ms": 119474,
+  "width": 1344,
+  "height": 768,
+  "frames": 107,
+  "fps": 24,
+  "audio": true
+ }
+}

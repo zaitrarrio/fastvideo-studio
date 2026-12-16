@@ -1,0 +1,53 @@
+{
+ "model": "fasth3-omni-8step-taeh3",
+ "cold": {
+  "state": "ready",
+  "stage_s": 0.0,
+  "load_s": 93.6,
+  "warm_clip_s": null,
+  "weights_only": false,
+  "wall_s": 341.9
+ },
+ "first": {
+  "status": "COMPLETED",
+  "wall_s": 118.1,
+  "timings": {
+   "stage_s": 0.413,
+   "load_s": 0.0,
+   "encode_s": 0.106,
+   "denoise_s": 83.168,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 115.636,
+   "steps_s": []
+  },
+  "execution_ms": 116609,
+  "width": 1344,
+  "height": 768,
+  "frames": 107,
+  "fps": 24,
+  "audio": true
+ },
+ "second": {
+  "status": "COMPLETED",
+  "wall_s": 119.9,
+  "timings": {
+   "stage_s": 0.403,
+   "load_s": 0.0,
+   "encode_s": 0.108,
+   "denoise_s": 83.404,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 115.61,
+   "steps_s": []
+  },
+  "execution_ms": 116567,
+  "width": 1344,
+  "height": 768,
+  "frames": 107,
+  "fps": 24,
+  "audio": true
+ }
+}

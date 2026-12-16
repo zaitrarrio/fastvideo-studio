@@ -1,0 +1,70 @@
+[
+ {
+  "job": "fastwan-qad-1.3b-fox-13",
+  "status": "COMPLETED",
+  "wall_s": 30.5,
+  "timings": {
+   "stage_s": 0.101,
+   "load_s": 24.56,
+   "encode_s": 0.101,
+   "denoise_s": 0.382,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 27.43,
+   "steps_s": []
+  },
+  "error": null
+ },
+ {
+  "job": "fastwan-qad-1.3b-fox-17",
+  "status": "COMPLETED",
+  "wall_s": 3.6,
+  "timings": {
+   "stage_s": 0.106,
+   "load_s": 0.0,
+   "encode_s": 0.094,
+   "denoise_s": 0.384,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 1.185,
+   "steps_s": []
+  },
+  "error": null
+ },
+ {
+  "job": "fastwan-qad-1.3b-fox-33",
+  "status": "COMPLETED",
+  "wall_s": 5.8,
+  "timings": {
+   "stage_s": 0.099,
+   "load_s": 0.0,
+   "encode_s": 0.099,
+   "denoise_s": 0.737,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 2.182,
+   "steps_s": []
+  },
+  "error": null
+ },
+ {
+  "job": "fastwan-qad-1.3b-fox-49",
+  "status": "COMPLETED",
+  "wall_s": 5.3,
+  "timings": {
+   "stage_s": 0.085,
+   "load_s": 0.0,
+   "encode_s": 0.095,
+   "denoise_s": 1.152,
+   "decode_s": 0.0,
+   "upscale_s": 0.0,
+   "mux_s": 0.0,
+   "total_s": 2.168,
+   "steps_s": []
+  },
+  "error": null
+ }
+]

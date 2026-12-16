@@ -14,7 +14,7 @@
 #   secrets   CLOUDFLARE_API_TOKEN   an API token that can edit Workers scripts on the account
 #             CLOUDFLARE_ACCOUNT_ID  0cd06fd37ee4e07de370821cb3852a8a
 #             RUNPOD_API_KEY         optional: rolls the serverless endpoint to the image too
-#   variables RUNPOD_ENDPOINT_ID     optional: that endpoint (wusgagr2t5am6d)
+#   variable or secret RUNPOD_ENDPOINT_ID     optional: that endpoint (wusgagr2t5am6d)
 #             STUDIO_URL             optional: the Worker's URL for the smoke test
 # The `production` environment (Settings > Environments) can hold the same secrets and a required
 # reviewer, so a merge waits for an approval before it deploys.
@@ -159,7 +159,7 @@ jobs:
       - name: Roll the RunPod endpoint
         if: env.DO_ENDPOINT == 'true' && env.RUNPOD_API_KEY != ''
         env:
-          STUDIO_ENDPOINT_ID: ${{ vars.RUNPOD_ENDPOINT_ID }}
+          STUDIO_ENDPOINT_ID: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
         run: |
           if [ -z "$STUDIO_ENDPOINT_ID" ]; then
             echo "::warning::RUNPOD_ENDPOINT_ID is not set: the endpoint was not rolled"

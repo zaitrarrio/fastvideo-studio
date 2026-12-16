@@ -1,0 +1,51 @@
+name: Provider readiness
+on:
+  push:
+    branches: [codex/provider-readiness]
+    paths: [.github/workflows/provider-readiness.yml]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Provider group to check
+        type: choice
+        options: [fastvideo, gia, render]
+        default: fastvideo
+permissions: {}
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/codex/provider-readiness'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check configuration without loading credentials into the shell
+        shell: bash
+        env:
+          PROFILE: ${{ inputs.profile || 'fastvideo' }}
+          HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY != '' }}
+          HAS_RUNPOD_ENDPOINT_ID: ${{ vars.RUNPOD_ENDPOINT_ID != '' }}
+          HAS_RENDER_SECRET: ${{ secrets.RENDER_SECRET != '' }}
+          HAS_RENDER_URL: ${{ secrets.RENDER_URL != '' }}
+          HAS_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY != '' }}
+          HAS_MESHY_API_KEY: ${{ secrets.MESHY_API_KEY != '' }}
+        run: |
+          set -eu
+          case "$PROFILE" in
+            fastvideo) names=(CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID RUNPOD_API_KEY RUNPOD_ENDPOINT_ID) ;;
+            gia) names=(OPENAI_API_KEY MESHY_API_KEY RENDER_URL RENDER_SECRET) ;;
+            render) names=(RENDER_SECRET RUNPOD_API_KEY RUNPOD_ENDPOINT_ID) ;;
+            *) exit 2 ;;
+          esac
+          failed=0
+          for name in "${names[@]}"; do
+            flag="HAS_$name"
+            if [[ "${!flag}" == true ]]; then
+              echo "$name configured"
+            else
+              echo "::warning::$name missing for full $PROFILE support"
+              failed=1
+            fi
+          done
+          exit "$failed"

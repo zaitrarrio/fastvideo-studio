@@ -36,7 +36,7 @@ Both sides are JPEG strips from different encodes, so about 40 dB is the
 same picture. The frames are in `ab/gold-81.jpg`. Neither the served
 pipeline nor the tools-v0.1.107 binaries changed the output.
 
-## 2. Short clips break fastwan-qad-1.3b's FP4 attention
+## 2. Short clips break the fastwan-qad-1.3b checkpoint
 
 The fox prompt (`ab/fox-9-81.jpg`, `ab/qad-1.3b-13-17-33-49.jpg`; clips in
 `clips/fastwan-qad-1.3b-fox-*.mp4`):
@@ -53,13 +53,51 @@ The fox prompt (`ab/fox-9-81.jpg`, `ab/qad-1.3b-13-17-33-49.jpg`; clips in
 - The breakage is gradual. 13 frames already fills whole 4-frame tiles in
   time and is still bad, so it is not the partial-tile edge of the 4×4×4
   VSA cubes.
-- It is specific to this variant's dense FP4 self-attention (SageAttention3
-  recipe, single-level P). The SageAttention2 variants and FastWan 2.1 show
-  nothing like it at short lengths.
-- The cause inside the kernel or the recipe was not traced. The checkpoint
-  was trained and measured at 81 frames.
+- Upstream FastVideo does the same, without our kernels or even FP4 (§2a):
+  the checkpoint itself does not hold below about 33 frames. It was trained
+  at 81 frames.
+- The other two QAD checkpoints ran only at 81 frames here, so their
+  short-clip behaviour is untested.
 - Changed here: the catalog's minimum for `fastwan-qad-1.3b` is 49 frames
-  (choices 49 / 81 / 129). The engine-side fix belongs in fastvideo-rs.
+  (choices 49 / 81 / 129).
+
+### 2a. Upstream FastVideo on the same prompt
+
+A second pod (the same card and driver, EU-RO-1) ran FastVideo's own harness
+for this checkpoint, `examples/inference/optimizations/qad_fp4_ab.py` at
+FastVideo main 4c41c99 (2026-12-08). It used torch 2.12 cu130 and
+fastvideo-kernel built for sm_120a with `ATTN_QAT_INFER` (the
+SageAttention3 FP4 attention), from the image
+`ghcr.io/zaitrarrio/fastvideo-rs-upstream-fastvideo-qad:sha-65f8a94`
+(fastvideo-rs branch `claude/upstream-qad-1797424859`).
+
+Each run used the full `FastVideo/FastWan-QAD-1.3B` repository as the model, the fox
+prompt, seed 7, 832×480, 3 steps, guidance 1 and the full Wan VAE (not
+TAEHV). There was no torch.compile, and each run was one cold process.
+The harness's arms separate the two quantised parts:
+
+| arm | linears | attention | frames run |
+|---|---|---|---|
+| D | NVFP4 (FlashInfer) | ATTN_QAT_INFER (FP4) | 9, 13, 17, 33, 49, 81 |
+| B | bf16 | ATTN_QAT_INFER (FP4) | 9, 17 |
+| C | NVFP4 | SDPA (bf16) | 9 |
+| A | bf16 | SDPA (bf16) | 9 |
+
+Each log names the backend it selected (`upstream/logs/`).
+
+- `upstream/qad-upstream-vs-ours.jpg`: arm D against our worker's clips,
+  middle frame, 9 to 81 frames. Both break up below 33 frames in the same
+  way, noise at 9 and speckle at 13–17, and are clean at 49 and 81. The
+  scenes differ because torch's noise is not ours.
+- `upstream/qad-upstream-arms.jpg`: the four arms at 9 frames, and B and D
+  at 17. **Arm A, with no FP4 anywhere, is as broken as D at 9 frames.**
+  The FP4 attention adds some speckle at 17 frames (B against D), on top of
+  what the checkpoint already does.
+
+So it is the checkpoint's behaviour, not a fault in our port. No engine fix
+is needed in fastvideo-rs, only the catalog floor. Clips are in
+`upstream/clips/qad-*.mp4`. Upstream timings are not compared: eager, full
+VAE, one cold run each.
 
 The sa2 and FastWan 2.1 clips at 81 frames show some duplicated fox parts
 (an extra head, a second tail). That is the 3-step 1.3B models' own
@@ -80,3 +118,35 @@ reference), 107 frames at 1344×768:
 - The full-VAE clip is sharper than the TAEH3 one.
 - The job total on the pod is 115.6 s with TAEH3 and 118.6 s without.
 - `records/` holds measure.py's records.
+
+## 4. FastH3 against upstream MiniMax-H3 base
+
+The same upstream pod (§2a), with the EU volume's `h3-base` mounted through
+fastvideo-rs's `overlay.py` (MiniMaxAI/MiniMax-H3 @ bfc8ed0), ran FastVideo
+@ e90be59 (the `fastvideo` stack of fastvideo-rs's upstream images). It used
+`bench_fastvideo.py --recipe base`:
+
+- the base example's engine config, dense attention (FlashAttention 2 is not
+  installed, so Torch SDPA), no torch.compile;
+- 50 steps with CFG, the fox prompt, seed 7, 1344×768, 124 frames, one cold run.
+
+`upstream/h3-t2v-base-vs-qad-v2.jpg` shows frames 0, 61 and 123 of it
+(`upstream/clips/h3-base-t2v-124.mp4`) against our `fasth3-qad-v2` clip,
+8 steps, from `2026-12-15-runpod-6000s-new-models`:
+
+- Both are clean, coherent clips of a fox in snow among birches at dawn.
+  Neither shows artefacts, and the fox's fur and the light are of the same
+  quality.
+- They are different samples of the prompt (the noise differs): upstream's
+  is a wide shot with the fox crossing, ours a closer one with the fox
+  walking toward the camera.
+- Upstream base: 541.9 s wall, 521.5 s of it denoising, 79.2 GB peak
+  (`upstream/logs/h3-base-t2v.json`).
+- fasth3-qad-v2 on the worker: 8 steps of about 3.04 s each.
+- These are different recipes on different stacks, so this is the
+  distilled model's cost against the base model's, not a speed comparison
+  between stacks.
+
+The Ref2VA run (`--recipe ref2va`, `ref.png`) was refused on that pod:
+upstream H3 accepts 124–362 frames, and it was asked for 107 to match the
+Omni clips (`upstream/logs/h3-base-ref2va-107-refused.*`).

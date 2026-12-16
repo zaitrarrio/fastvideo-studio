@@ -1,0 +1,1 @@
+Check the Studio queue during the first shot. Read only.

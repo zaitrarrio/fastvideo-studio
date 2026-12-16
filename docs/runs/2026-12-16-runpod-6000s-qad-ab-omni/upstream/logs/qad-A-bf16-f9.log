@@ -1,0 +1,136 @@
+[qad] GPU NVIDIA RTX PRO 6000 Blackwell Server Edition (cc 12.0)
+[qad] ARM lin-bf16_attn-default: linear=bf16, attention=default, 3 steps, guidance 1.0, 480x832x9, seed 7
+[qad] prompt: a red fox trots through fresh snow in a birch forest at dawn
+  c_layout: utils.LayoutEnum,
+  c_layout: utils.LayoutEnum,
+  a_layout: utils.LayoutEnum,
+  b_layout: utils.LayoutEnum,
+  c_layout: utils.LayoutEnum,
+  a_layout: utils.LayoutEnum,
+  b_layout: utils.LayoutEnum,
+  epi_layout: utils.LayoutEnum,
+  c_layout: utils.LayoutEnum,
+  _SMEM_CAPACITY_BYTES = cutlass.utils.get_smem_capacity_in_bytes("sm_100")
+  c_layout: utils.LayoutEnum,
+INFO 12-16 13:12:47.583 [__init__.py:47] CUDA is available
+INFO 12-16 13:12:48.860 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 307 Temporary Redirect"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+WARNING 12-16 13:12:48.860 [_http.py:993] Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+INFO 12-16 13:12:48.871 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 200 OK"
+INFO 12-16 13:12:48.872 [utils.py:748] Downloaded model_index.json for FastVideo/FastWan-QAD-1.3B, pipeline: WanPipeline
+/opt/upstream/src/FastVideo-qad/examples/inference/optimizations/qad_fp4_ab.py:112: DeprecationWarning: VideoGenerator.from_pretrained(...) received legacy-only kwargs (pipeline_config); prefer VideoGenerator.from_config(...) for advanced configuration.
+  return VideoGenerator.from_pretrained(
+INFO 12-16 13:12:49.019 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 307 Temporary Redirect"
+INFO 12-16 13:12:49.030 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 200 OK"
+INFO 12-16 13:12:49.031 [utils.py:748] Downloaded model_index.json for FastVideo/FastWan-QAD-1.3B, pipeline: WanPipeline
+INFO 12-16 13:12:49.031 [uniproc_executor.py:61] Initializing UniprocExecutor with master port: 58949
+INFO 12-16 13:12:49.157 [parallel_state.py:955] Initializing distributed environment with world_size=1, device=cuda:0
+INFO 12-16 13:12:49.157 [parallel_state.py:755] Using nccl backend for CUDA platform
+[W1216 13:12:49.898111447 ProcessGroupNCCL.cpp:1001] Warning: TORCH_NCCL_AVOID_RECORD_STREAMS is the default now, this environment variable is thus deprecated. (function operator())
+INFO 12-16 13:12:49.178 [__init__.py:41] Building pipeline of type: basic
+INFO 12-16 13:12:49.326 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 307 Temporary Redirect"
+INFO 12-16 13:12:49.338 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 200 OK"
+INFO 12-16 13:12:49.338 [utils.py:748] Downloaded model_index.json for FastVideo/FastWan-QAD-1.3B, pipeline: WanPipeline
+INFO 12-16 13:12:49.481 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 307 Temporary Redirect"
+INFO 12-16 13:12:49.493 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 200 OK"
+INFO 12-16 13:12:49.494 [utils.py:748] Downloaded model_index.json for FastVideo/FastWan-QAD-1.3B, pipeline: WanPipeline
+INFO 12-16 13:12:49.494 [pipeline_registry.py:153] Loading pipelines for types: ['basic']
+INFO 12-16 13:12:49.563 [pipeline_registry.py:195] Loaded 56 pipeline classes across 1 types
+INFO 12-16 13:12:49.563 [utils.py:580] Downloading model snapshot from HF Hub for FastVideo/FastWan-QAD-1.3B...
+INFO 12-16 13:12:49.721 [_client.py:1025] HTTP Request: GET <url> "HTTP/1.1 200 OK"
+Fetching 19 files:   0%|          | 0/19 [00:00<?, ?it/s]Fetching 19 files: 100%|██████████| 19/19 [00:00<00:00, 2548.10it/s]
+INFO 12-16 13:12:49.731 [utils.py:587] Downloaded model to /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a
+INFO 12-16 13:12:49.731 [__init__.py:58] Model path: /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a
+INFO 12-16 13:12:49.731 [profiler.py:198] Torch profiler disabled; returning no-op controller
+INFO 12-16 13:12:49.731 [composed_pipeline_base.py:172] Loading pipeline modules...
+INFO 12-16 13:12:49.731 [utils.py:544] Model already exists locally at /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a
+INFO 12-16 13:12:49.731 [composed_pipeline_base.py:485] Model path: /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a
+INFO 12-16 13:12:49.731 [utils.py:696] Diffusers version: 0.33.0.dev0
+INFO 12-16 13:12:49.731 [composed_pipeline_base.py:556] Loading pipeline modules from config: {'_class_name': 'WanPipeline', '_diffusers_version': '0.33.0.dev0', 'scheduler': ['diffusers', 'UniPCMultistepScheduler'], 'text_encoder': ['transformers', 'UMT5EncoderModel'], 'tokenizer': ['transformers', 'T5TokenizerFast'], 'transformer': ['diffusers', 'WanTransformer3DModel'], 'vae': ['diffusers', 'AutoencoderKLWan']}
+INFO 12-16 13:12:49.732 [composed_pipeline_base.py:595] Loading required modules: ['text_encoder', 'tokenizer', 'vae', 'transformer', 'scheduler']
+INFO 12-16 13:12:49.732 [component_loader.py:1716] Loading scheduler using diffusers from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/scheduler
+INFO 12-16 13:12:49.733 [composed_pipeline_base.py:655] Loaded module scheduler from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/scheduler
+INFO 12-16 13:12:49.733 [component_loader.py:1716] Loading text_encoder using transformers from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/text_encoder
+INFO 12-16 13:12:49.733 [component_loader.py:333] HF Model config: {'architectures': ['UMT5EncoderModel'], 'classifier_dropout': 0.0, 'd_ff': 10240, 'd_kv': 64, 'd_model': 4096, 'decoder_start_token_id': 0, 'dense_act_fn': 'gelu_new', 'dropout_rate': 0.1, 'eos_token_id': 1, 'feed_forward_proj': 'gated-gelu', 'initializer_factor': 1.0, 'is_encoder_decoder': True, 'is_gated_act': True, 'layer_norm_epsilon': 1e-06, 'num_decoder_layers': 24, 'num_heads': 64, 'num_layers': 24, 'output_past': True, 'pad_token_id': 0, 'relative_attention_max_distance': 128, 'relative_attention_num_buckets': 32, 'scalable_attention': True, 'tie_word_embeddings': False, 'use_cache': True, 'vocab_size': 256384}
+Loading safetensors checkpoint shards:   0% Completed | 0/5 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:  20% Completed | 1/5 [00:00<00:03,  1.23it/s]
+Loading safetensors checkpoint shards:  40% Completed | 2/5 [00:02<00:03,  1.07s/it]
+Loading safetensors checkpoint shards:  60% Completed | 3/5 [00:03<00:02,  1.14s/it]
+Loading safetensors checkpoint shards:  80% Completed | 4/5 [00:04<00:01,  1.16s/it]
+Loading safetensors checkpoint shards: 100% Completed | 5/5 [00:06<00:00,  1.45s/it]
+Loading safetensors checkpoint shards: 100% Completed | 5/5 [00:06<00:00,  1.29s/it]
+
+INFO 12-16 13:12:56.208 [component_loader.py:482] Loading weights took 6.44 seconds
+INFO 12-16 13:12:56.210 [composed_pipeline_base.py:655] Loaded module text_encoder from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/text_encoder
+INFO 12-16 13:12:56.211 [component_loader.py:1716] Loading tokenizer using transformers from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/tokenizer
+INFO 12-16 13:12:56.211 [component_loader.py:700] Loading tokenizer from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/tokenizer
+INFO 12-16 13:12:57.408 [component_loader.py:798] Loaded tokenizer: T5Tokenizer
+INFO 12-16 13:12:57.408 [composed_pipeline_base.py:655] Loaded module tokenizer from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/tokenizer
+INFO 12-16 13:12:57.408 [component_loader.py:1716] Loading transformer using diffusers from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/transformer
+INFO 12-16 13:12:57.408 [component_loader.py:1278] transformer cls_name: WanTransformer3DModel
+INFO 12-16 13:12:57.409 [component_loader.py:1345] Loading model from 1 safetensors files: ['/root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/transformer/diffusion_pytorch_model.safetensors']
+INFO 12-16 13:12:57.409 [component_loader.py:1354] Loading model from WanTransformer3DModel, default_dtype: torch.bfloat16
+INFO 12-16 13:12:57.409 [component_loader.py:1378] Worker 0 transformer attention backend: automatic selection
+INFO 12-16 13:12:57.409 [fsdp_load.py:415] Loading model with default_dtype: torch.bfloat16
+INFO 12-16 13:12:57.410 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=None
+INFO 12-16 13:12:57.410 [cuda.py:175] Selected backend: None
+INFO 12-16 13:12:57.423 [cuda.py:366] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:12:57.423 [cuda.py:373] Using Torch SDPA backend.
+INFO 12-16 13:12:57.424 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=None
+INFO 12-16 13:12:57.424 [cuda.py:175] Selected backend: None
+INFO 12-16 13:12:57.424 [cuda.py:366] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:12:57.424 [cuda.py:373] Using Torch SDPA backend.
+INFO 12-16 13:12:57.442 [fsdp_load.py:499] Loading transformer weights with to_cpu=False
+Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:01<00:00,  1.41s/it]
+Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:01<00:00,  1.41s/it]
+
+INFO 12-16 13:12:58.874 [component_loader.py:1438] Loaded model with 1.42B parameters
+INFO 12-16 13:12:58.875 [composed_pipeline_base.py:655] Loaded module transformer from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/transformer
+INFO 12-16 13:12:58.875 [component_loader.py:1716] Loading vae using diffusers from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/vae
+INFO 12-16 13:12:59.306 [composed_pipeline_base.py:655] Loaded module vae from /root/hf/hub/models--FastVideo--FastWan-QAD-1.3B/snapshots/621c6aeb900f9f9a2ebb9ea9ed74c0daf31d5e6a/vae
+INFO 12-16 13:12:59.306 [lora_pipeline.py:236] trainable_transformer_modules: dict_keys(['transformer'])
+INFO 12-16 13:12:59.306 [__init__.py:64] Pipelines instantiated
+WARNING 12-16 13:12:59.307 [registry.py:1375] No match found for pipeline FastVideo/FastWan-QAD-1.3B, using default sampling param.
+INFO 12-16 13:12:59.466 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 307 Temporary Redirect"
+INFO 12-16 13:12:59.476 [_client.py:1025] HTTP Request: HEAD <url> "HTTP/1.1 200 OK"
+INFO 12-16 13:12:59.476 [utils.py:748] Downloaded model_index.json for FastVideo/FastWan-QAD-1.3B, pipeline: WanPipeline
+INFO 12-16 13:12:59.477 [video_generator.py:928] 
+INFO 12-16 13:12:59.477 [video_generator.py:928]                       height: 480
+INFO 12-16 13:12:59.477 [video_generator.py:928]                        width: 832
+INFO 12-16 13:12:59.477 [video_generator.py:928]                 video_length: 9
+INFO 12-16 13:12:59.477 [video_generator.py:928]                       prompt: a red fox trots through fresh snow in a birch forest at dawn
+INFO 12-16 13:12:59.477 [video_generator.py:928]                       image_path: None
+INFO 12-16 13:12:59.477 [video_generator.py:928]                   neg_prompt: Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards
+INFO 12-16 13:12:59.477 [video_generator.py:928]                         seed: 7
+INFO 12-16 13:12:59.477 [video_generator.py:928]                  infer_steps: 3
+INFO 12-16 13:12:59.477 [video_generator.py:928]        num_videos_per_prompt: 1
+INFO 12-16 13:12:59.477 [video_generator.py:928]               guidance_scale: 1.0
+INFO 12-16 13:12:59.477 [video_generator.py:928]                     n_tokens: 18720
+INFO 12-16 13:12:59.477 [video_generator.py:928]                   flow_shift: 3.0
+INFO 12-16 13:12:59.477 [video_generator.py:928]      embedded_guidance_scale: 6.0
+INFO 12-16 13:12:59.477 [video_generator.py:928]                   save_video: True
+INFO 12-16 13:12:59.477 [video_generator.py:928]                   output_path: /root/out/qad/A-bf16-f9/lin-bf16_attn-default/a red fox trots through fresh snow in a birch forest at dawn.mp4
+INFO 12-16 13:12:59.477 [video_generator.py:928]         
+INFO 12-16 13:12:59.478 [composed_pipeline_base.py:402] Creating pipeline stages...
+INFO 12-16 13:12:59.478 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=None
+INFO 12-16 13:12:59.478 [cuda.py:175] Selected backend: None
+INFO 12-16 13:12:59.478 [cuda.py:366] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:12:59.478 [cuda.py:373] Using Torch SDPA backend.
+INFO 12-16 13:12:59.478 [composed_pipeline_base.py:803] Running pipeline stages: dict_keys(['input_validation_stage', 'prompt_encoding_stage', 'conditioning_stage', 'timestep_preparation_stage', 'latent_preparation_stage', 'first_frame_encoding_stage', 'denoising_stage', 'decoding_stage'])
+  0%|          | 0/3 [00:00<?, ?it/s] 33%|███▎      | 1/3 [00:00<00:00,  4.61it/s] 67%|██████▋   | 2/3 [00:00<00:00,  6.58it/s]100%|██████████| 3/3 [00:00<00:00,  7.23it/s]100%|██████████| 3/3 [00:00<00:00,  6.73it/s]
+INFO 12-16 13:13:00.696 [video_generator.py:1059] Generated successfully in 1.22 seconds
+INFO 12-16 13:13:00.700 [video_generator.py:1103] PostDecodeFrameProcessStage completed in 0.004 s
+INFO 12-16 13:13:00.948 [video_generator.py:1177] Saved video to /root/out/qad/A-bf16-f9/lin-bf16_attn-default/a red fox trots through fresh snow in a birch forest at dawn.mp4
+INFO 12-16 13:13:00.948 [video_generator.py:1179] VideoSaveStage completed in 0.248 s
+INFO 12-16 13:13:00.948 [video_generator.py:1182] AudioMuxStage completed in 0.000 s
+INFO 12-16 13:13:00.948 [video_generator.py:1187] End-to-end latency: 1.47 seconds
+[qad] lin-bf16_attn-default run 1/1: 1.64s wall (gen 1.64s)
+[qad] video: /root/out/qad/A-bf16-f9/lin-bf16_attn-default/a red fox trots through fresh snow in a birch forest at dawn.mp4
+[qad] still: /root/out/qad/A-bf16-f9/lin-bf16_attn-default/raccoon_lin-bf16_attn-default_f4.png
+
+[qad][lin-bf16_attn-default] generation mean 1.64s over 1 runs (0 warmup, 3 steps)
+INFO 12-16 13:13:01.066 [uniproc_executor.py:249] Shutting down UniprocExecutor...
+INFO 12-16 13:13:01.066 [gpu_worker.py:196] Worker 0 shutting down...
+INFO 12-16 13:13:01.494 [gpu_worker.py:205] Worker 0 shutdown complete
+INFO 12-16 13:13:01.494 [uniproc_executor.py:258] UniprocExecutor shutdown complete

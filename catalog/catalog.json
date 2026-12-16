@@ -3666,7 +3666,7 @@
    "engine": "fastvideo",
    "family": "wan",
    "label": "FastWan QAD 1.3B \u00b7 NVFP4 (fastvideo-rs)",
-   "blurb": "UniPC 3 steps at shift 3 (FastVideo's own recipe), TAEHV decode; NVFP4 W4A4 linears and FP4 self-attention on sm_120: denoise 2.22 s for 81 frames at 832\u00d7480 on a 600 W PRO 6000.",
+   "blurb": "UniPC 3 steps at shift 3 (FastVideo's own recipe), TAEHV decode; NVFP4 W4A4 linears and FP4 self-attention on sm_120: denoise 2.22 s for 81 frames at 832\u00d7480 on a 600 W PRO 6000. At least 49 frames: the checkpoint breaks up shorter clips (speckle at 13\u201317, noise at 9), in upstream FastVideo too and even with bf16 linears and attention (docs/runs/2026-12-16-runpod-6000s-qad-ab-omni).",
    "tasks": [
     "t2v"
    ],
@@ -3688,11 +3688,10 @@
    ],
    "frames": {
     "grid": "4n+1",
-    "min": 9,
+    "min": 49,
     "max": 129,
     "default": 81,
     "choices": [
-     33,
      49,
      81,
      129

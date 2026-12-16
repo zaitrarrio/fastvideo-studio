@@ -1,0 +1,176 @@
+INFO 12-16 13:13:19.640 [__init__.py:47] CUDA is available
+INFO 12-16 13:13:22.216 [multiproc_executor.py:107] Use master port: 55171
+INFO 12-16 13:13:26.944 [__init__.py:47] CUDA is available
+INFO 12-16 13:13:28.016 [parallel_state.py:909] Initializing distributed environment with world_size=1, device=cuda:0
+INFO 12-16 13:13:28.016 [parallel_state.py:737] Using nccl backend for CUDA platform
+[W1216 13:13:28.778572752 ProcessGroupNCCL.cpp:1001] Warning: TORCH_NCCL_AVOID_RECORD_STREAMS is the default now, this environment variable is thus deprecated. (function operator())
+INFO 12-16 13:13:28.047 [__init__.py:39] Building pipeline of type: basic
+INFO 12-16 13:13:28.058 [utils.py:691] Diffusers version: 0.36.0.dev0
+INFO 12-16 13:13:28.058 [registry.py:1097] Pinning pipeline class name from MiniMaxH3ModularPipeline to MiniMaxH3ModularPipeline
+INFO 12-16 13:13:28.058 [pipeline_registry.py:134] Loading pipelines for types: ['basic']
+INFO 12-16 13:13:28.210 [pipeline_registry.py:176] Loaded 54 pipeline classes across 1 types
+INFO 12-16 13:13:28.210 [utils.py:544] Model already exists locally at /root/upstream-weights/MiniMax-H3
+INFO 12-16 13:13:28.210 [__init__.py:56] Model path: /root/upstream-weights/MiniMax-H3
+INFO 12-16 13:13:28.210 [profiler.py:198] Torch profiler disabled; returning no-op controller
+INFO 12-16 13:13:28.210 [composed_pipeline_base.py:171] Loading pipeline modules...
+INFO 12-16 13:13:28.211 [minimax_h3_pipeline.py:224] MiniMax-H3 sequential module load auto=False (unified_memory=False)
+INFO 12-16 13:13:28.211 [utils.py:544] Model already exists locally at /root/upstream-weights/MiniMax-H3
+INFO 12-16 13:13:28.211 [composed_pipeline_base.py:471] Model path: /root/upstream-weights/MiniMax-H3
+INFO 12-16 13:13:28.228 [utils.py:691] Diffusers version: 0.36.0.dev0
+INFO 12-16 13:13:28.228 [composed_pipeline_base.py:532] Loading pipeline modules from config: {'_class_name': 'MiniMaxH3ModularPipeline', '_diffusers_version': '0.36.0.dev0', '_blocks_class_name': 'MiniMaxH3Blocks', 'text_encoder': ['transformers', 'Qwen3VLForConditionalGeneration', {'type_hint': ['transformers', 'Qwen3VLForConditionalGeneration'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'text_encoder', 'variant': None, 'revision': None}], 'tokenizer': ['transformers', 'Qwen2TokenizerFast', {'type_hint': ['transformers', 'Qwen2TokenizerFast'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'tokenizer', 'variant': None, 'revision': None}], 'processor': ['transformers', 'Qwen3VLProcessor', {'type_hint': ['transformers', 'Qwen3VLProcessor'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'processor', 'variant': None, 'revision': None}], 'vae': ['diffusers', 'AutoencoderKLMiniMaxH3', {'type_hint': ['diffusers', 'AutoencoderKLMiniMaxH3'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'vae', 'variant': None, 'revision': None}], 'audio_vae': ['diffusers', 'AutoencoderKLMiniMaxH3Audio', {'type_hint': ['diffusers', 'AutoencoderKLMiniMaxH3Audio'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'audio_vae', 'variant': None, 'revision': None}], 'transformer': ['diffusers', 'MiniMaxH3Transformer3DModel', {'type_hint': ['diffusers', 'MiniMaxH3Transformer3DModel'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'transformer', 'variant': None, 'revision': None}], 'transformer_ref': ['diffusers', 'MiniMaxH3Transformer3DModel', {'type_hint': ['diffusers', 'MiniMaxH3Transformer3DModel'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'transformer_ref', 'variant': None, 'revision': None}], 'scheduler': ['diffusers', 'MiniMaxH3Scheduler', {'type_hint': ['diffusers', 'MiniMaxH3Scheduler'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'scheduler', 'variant': None, 'revision': None}], 'audio_scheduler': ['diffusers', 'MiniMaxH3Scheduler', {'type_hint': ['diffusers', 'MiniMaxH3Scheduler'], 'pretrained_model_name_or_path': 'MiniMaxAI/MiniMax-H3', 'subfolder': 'audio_scheduler', 'variant': None, 'revision': None}]}
+INFO 12-16 13:13:28.228 [composed_pipeline_base.py:571] Loading required modules: ['text_encoder', 'tokenizer', 'processor', 'vae', 'audio_vae', 'transformer', 'scheduler', 'audio_scheduler']
+INFO 12-16 13:13:28.228 [composed_pipeline_base.py:576] Skipping non-module config entry _blocks_class_name=MiniMaxH3Blocks
+INFO 12-16 13:13:28.229 [component_loader.py:1380] Loading text_encoder using transformers from /root/upstream-weights/MiniMax-H3/text_encoder
+INFO 12-16 13:13:28.254 [component_loader.py:299] HF Model config: {'architectures': ['Qwen3VLForConditionalGeneration'], 'image_token_id': 151655, 'text_config': {'attention_bias': False, 'attention_dropout': 0.0, 'bos_token_id': 151643, 'dtype': 'bfloat16', 'eos_token_id': 151645, 'head_dim': 128, 'hidden_act': 'silu', 'hidden_size': 5120, 'initializer_range': 0.02, 'intermediate_size': 25600, 'max_position_embeddings': 262144, 'model_type': 'qwen3_vl_text', 'num_attention_heads': 64, 'num_hidden_layers': 64, 'num_key_value_heads': 8, 'rms_norm_eps': 1e-06, 'rope_scaling': {'mrope_interleaved': True, 'mrope_section': [24, 20, 20], 'rope_type': 'default'}, 'rope_theta': 5000000, 'use_cache': True, 'vocab_size': 151936}, 'tie_word_embeddings': False, 'video_token_id': 151656, 'vision_config': {'deepstack_visual_indexes': [8, 16, 24], 'depth': 27, 'hidden_act': 'gelu_pytorch_tanh', 'hidden_size': 1152, 'in_channels': 3, 'initializer_range': 0.02, 'intermediate_size': 4304, 'model_type': 'qwen3_vl', 'num_heads': 16, 'num_position_embeddings': 2304, 'out_hidden_size': 5120, 'patch_size': 16, 'spatial_merge_size': 2, 'temporal_patch_size': 2}, 'vision_end_token_id': 151653, 'vision_start_token_id': 151652}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+INFO 12-16 13:16:07.221 [component_loader.py:448] Loading weights took 156.99 seconds
+INFO 12-16 13:16:31.954 [composed_pipeline_base.py:626] Loaded module text_encoder from /root/upstream-weights/MiniMax-H3/text_encoder
+INFO 12-16 13:16:31.955 [component_loader.py:1380] Loading tokenizer using transformers from /root/upstream-weights/MiniMax-H3/tokenizer
+INFO 12-16 13:16:31.955 [component_loader.py:626] Loading tokenizer from /root/upstream-weights/MiniMax-H3/tokenizer
+INFO 12-16 13:16:32.179 [component_loader.py:724] Loaded tokenizer: Qwen2Tokenizer
+INFO 12-16 13:16:32.179 [composed_pipeline_base.py:626] Loaded module tokenizer from /root/upstream-weights/MiniMax-H3/tokenizer
+INFO 12-16 13:16:32.179 [component_loader.py:1380] Loading processor using transformers from /root/upstream-weights/MiniMax-H3/processor
+INFO 12-16 13:16:32.179 [component_loader.py:600] Loading processor from /root/upstream-weights/MiniMax-H3/processor
+[ERROR] `min_frames` is part of Qwen3VLVideoProcessorInitKwargs, but not documented. Make sure to add it to the docstring of the function in /opt/upstream/fastvideo/lib/python3.12/site-packages/transformers/models/qwen3_vl/video_processing_qwen3_vl.py.
+[ERROR] `max_frames` is part of Qwen3VLVideoProcessorInitKwargs, but not documented. Make sure to add it to the docstring of the function in /opt/upstream/fastvideo/lib/python3.12/site-packages/transformers/models/qwen3_vl/video_processing_qwen3_vl.py.
+INFO 12-16 13:16:32.350 [component_loader.py:605] Loaded processor: Qwen3VLProcessor
+INFO 12-16 13:16:32.350 [composed_pipeline_base.py:626] Loaded module processor from /root/upstream-weights/MiniMax-H3/processor
+INFO 12-16 13:16:32.350 [component_loader.py:1380] Loading vae using diffusers from /root/upstream-weights/MiniMax-H3/vae
+INFO 12-16 13:16:32.876 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=FLASH_ATTN
+INFO 12-16 13:16:32.876 [cuda.py:175] Selected backend: AttentionBackendEnum.FLASH_ATTN
+INFO 12-16 13:16:32.881 [cuda.py:332] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:16:32.881 [cuda.py:339] Using Torch SDPA backend.
+INFO 12-16 13:17:33.233 [composed_pipeline_base.py:626] Loaded module vae from /root/upstream-weights/MiniMax-H3/vae
+INFO 12-16 13:17:33.234 [component_loader.py:1380] Loading audio_vae using diffusers from /root/upstream-weights/MiniMax-H3/audio_vae
+/opt/upstream/fastvideo/lib/python3.12/site-packages/torch/nn/utils/weight_norm.py:144: FutureWarning: `torch.nn.utils.weight_norm` is deprecated in favor of `torch.nn.utils.parametrizations.weight_norm`.
+  WeightNorm.apply(module, name, dim)
+INFO 12-16 13:17:40.398 [composed_pipeline_base.py:626] Loaded module audio_vae from /root/upstream-weights/MiniMax-H3/audio_vae
+INFO 12-16 13:17:40.398 [component_loader.py:1380] Loading transformer using diffusers from /root/upstream-weights/MiniMax-H3/transformer
+INFO 12-16 13:17:40.423 [component_loader.py:1042] transformer cls_name: MiniMaxH3Transformer3DModel
+INFO 12-16 13:17:40.488 [component_loader.py:1094] Loading model from 14 safetensors files: ['/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00001-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00002-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00003-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00004-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00005-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00006-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00007-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00008-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00009-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00010-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00011-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00012-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00013-of-00014.safetensors', '/root/upstream-weights/MiniMax-H3/transformer/diffusion_pytorch_model-00014-of-00014.safetensors']
+INFO 12-16 13:17:40.488 [component_loader.py:1103] Loading model from MiniMaxH3Transformer3DModel, default_dtype: torch.bfloat16
+INFO 12-16 13:17:40.488 [component_loader.py:1119] Worker 0 transformer attention backend: FLASH_ATTN
+INFO 12-16 13:17:40.488 [fsdp_load.py:228] Loading model with default_dtype: torch.bfloat16
+INFO 12-16 13:17:40.490 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=FLASH_ATTN
+INFO 12-16 13:17:40.490 [cuda.py:175] Selected backend: AttentionBackendEnum.FLASH_ATTN
+INFO 12-16 13:17:40.491 [cuda.py:332] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:17:40.491 [cuda.py:339] Using Torch SDPA backend.
+INFO 12-16 13:17:40.492 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=FLASH_ATTN
+INFO 12-16 13:17:40.492 [cuda.py:175] Selected backend: AttentionBackendEnum.FLASH_ATTN
+INFO 12-16 13:17:40.492 [cuda.py:332] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+INFO 12-16 13:17:40.492 [cuda.py:339] Using Torch SDPA backend.
+INFO 12-16 13:17:40.505 [fsdp_load.py:282] Loading transformer weights with to_cpu=False
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+INFO 12-16 13:19:24.148 [component_loader.py:1155] Loaded model with 33.12B parameters
+INFO 12-16 13:19:24.149 [composed_pipeline_base.py:626] Loaded module transformer from /root/upstream-weights/MiniMax-H3/transformer
+INFO 12-16 13:19:24.150 [composed_pipeline_base.py:596] Skipping module transformer_ref
+INFO 12-16 13:19:24.150 [component_loader.py:1380] Loading scheduler using diffusers from /root/upstream-weights/MiniMax-H3/scheduler
+INFO 12-16 13:19:24.152 [composed_pipeline_base.py:626] Loaded module scheduler from /root/upstream-weights/MiniMax-H3/scheduler
+INFO 12-16 13:19:24.152 [component_loader.py:1380] Loading audio_scheduler using diffusers from /root/upstream-weights/MiniMax-H3/audio_scheduler
+INFO 12-16 13:19:24.152 [composed_pipeline_base.py:626] Loaded module audio_scheduler from /root/upstream-weights/MiniMax-H3/audio_scheduler
+INFO 12-16 13:19:24.152 [lora_pipeline.py:202] trainable_transformer_modules: dict_keys(['transformer'])
+INFO 12-16 13:19:24.152 [__init__.py:61] Pipelines instantiated
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.152 [multiproc_executor.py:716] Worker 0 starting event loop...
+INFO 12-16 13:19:24.153 [multiproc_executor.py:707] 1 workers ready
+INFO 12-16 13:19:24.154 [video_generator.py:766] 
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                       height: 768
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                        width: 1344
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                 video_length: 124
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                       prompt: a red fox trots through fresh snow in a birch forest at dawn
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                       image_path: None
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                   neg_prompt: 
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                         seed: 7
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                  infer_steps: 50
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]        num_videos_per_prompt: 1
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]               guidance_scale: 1.0
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                     n_tokens: 499968
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                   flow_shift: None
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]      embedded_guidance_scale: None
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                   save_video: True
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]                   output_path: /root/out/h3-base-t2v/run_01.mp4
+
+INFO 12-16 13:19:24.154 [video_generator.py:766]         
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [minimax_h3_pipeline.py:82] MiniMax-H3 geometry from config: patch_size=(1, 2, 2) spatial_compression_ratio=16 latent_channels=24
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [composed_pipeline_base.py:388] Creating pipeline stages...
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [minimax_h3_pipeline.py:224] MiniMax-H3 sequential module load auto=False (unified_memory=False)
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [composed_pipeline_base.py:758] Running pipeline stages: dict_keys(['input_preparation_stage', 'conditioning_stage', 'latent_preparation_stage', 'denoising_stage', 'video_decoding_stage', 'audio_decoding_stage'])
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [base.py:182] [input_preparation_stage|MiniMaxH3InputPreparationStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.184 [base.py:190] [input_preparation_stage|MiniMaxH3InputPreparationStage] Execution completed in 0.07584923878312111 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:24.185 [base.py:182] [conditioning_stage|MiniMaxH3ConditioningStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.692 [base.py:190] [conditioning_stage|MiniMaxH3ConditioningStage] Execution completed in 9506.947427988052 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.706 [base.py:182] [latent_preparation_stage|MiniMaxH3LatentPreparationStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.720 [base.py:190] [latent_preparation_stage|MiniMaxH3LatentPreparationStage] Execution completed in 13.347328640520573 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.720 [base.py:182] [denoising_stage|MiniMaxH3DenoisingStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.794 [cuda.py:174] Trying FASTVIDEO_ATTENTION_BACKEND=FLASH_ATTN
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.794 [cuda.py:175] Selected backend: AttentionBackendEnum.FLASH_ATTN
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.795 [cuda.py:332] Cannot use FlashAttention-2 backend because the flash_attn package is not found. Make sure that flash_attn was built and installed (on by default).
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:19:33.795 [cuda.py:339] Using Torch SDPA backend.
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:15.207 [base.py:190] [denoising_stage|MiniMaxH3DenoisingStage] Execution completed in 521486.4255711436 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:15.208 [base.py:182] [video_decoding_stage|MiniMaxH3VideoDecodingStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:15.213 [pinned_offload.py:55] frozen offload: holding 10.42 GB of AutoencoderKLMiniMaxH3 on the host (pageable)
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:25.019 [base.py:190] [video_decoding_stage|MiniMaxH3VideoDecodingStage] Execution completed in 9811.308810021728 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:25.055 [base.py:182] [audio_decoding_stage|MiniMaxH3AudioDecodingStage] Starting execution
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:25.062 [pinned_offload.py:55] frozen offload: holding 0.61 GB of MiniMaxH3AudioVAE on the host (pageable)
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:25.223 [base.py:190] [audio_decoding_stage|MiniMaxH3AudioDecodingStage] Execution completed in 167.00043017044663 ms
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:25.296 [multiproc_executor.py:716] Worker 0 starting event loop...
+INFO 12-16 13:28:25.298 [video_generator.py:863] Generated successfully in 541.14 seconds
+INFO 12-16 13:28:25.782 [video_generator.py:919] PostDecodeFrameProcessStage completed in 0.484 s
+INFO 12-16 13:28:26.003 [video_generator.py:1284] Wrote frames to ffmpeg stdin in 0.217 s
+INFO 12-16 13:28:26.028 [video_generator.py:990] Saved video to /root/out/h3-base-t2v/run_01.mp4
+INFO 12-16 13:28:26.028 [video_generator.py:992] VideoSaveStage completed in 0.246 s
+INFO 12-16 13:28:26.028 [video_generator.py:995] AudioMuxStage completed in 0.000 s
+INFO 12-16 13:28:26.028 [video_generator.py:1000] End-to-end latency: 541.87 seconds
+INFO 12-16 13:28:26.046 [multiproc_executor.py:347] Shutting down MultiprocExecutor...
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:26.046 [gpu_worker.py:108] Worker 0 shutting down...
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:26.498 [gpu_worker.py:117] Worker 0 shutdown complete
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:26.522 [gpu_worker.py:108] Worker 0 shutting down...
+[1;36m(Worker pid=6793)[0;0m INFO 12-16 13:28:26.843 [gpu_worker.py:117] Worker 0 shutdown complete
+INFO 12-16 13:28:30.151 [multiproc_executor.py:402] MultiprocExecutor shutdown complete
+{"ok": true, "load_s": 361.93702857289463, "warm_total_s": 541.8928826600313, "denoise_s": 521.4864255711436, "error": null}

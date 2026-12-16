@@ -150,8 +150,30 @@ fastvideo-rs's `overlay.py` (MiniMaxAI/MiniMax-H3 @ bfc8ed0), ran FastVideo
 The Ref2VA run (`--recipe ref2va`, `ref.png`) was refused on that pod:
 upstream H3 accepts 124–362 frames, and it was asked for 107 to match the
 Omni clips (`upstream/logs/h3-base-ref2va-107-refused.*`).
-A rerun at 124 frames found no RTX PRO 6000 free in EU-RO-1 for 20 minutes,
-so the upstream Ref2VA comparison is still to do.
+A third pod reran Ref2VA at 124 frames, upstream's minimum: the same image, card and driver, EU-RO-1, with the
+same `ref.png` (SHA-256 443913b3…). The command was the T2V one with `--recipe ref2va --reference ref.png`.
+`upstream/h3-ref2va-base-vs-omni.jpg` shows the reference, then frames
+from upstream base Ref2VA (`upstream/clips/h3-base-ref2va-124.mp4`) and our
+two Omni clips from §3 (107 frames, the Omni minimum):
 
-The upstream pod (`3y9cdkmdils7sw`, $2.69/h) ran from 13:03 to about
-13:47 UTC (≈ $2.00) and was deleted.
+- All three are clean, a fox trotting through snow at dawn, with no
+  artefacts.
+- Upstream base is a close tracking shot of the fox, and its fur is greyer, like the
+  reference's fox. Ours is a wider side-on shot of a redder fox among
+  birches.
+- None of the three copies the reference's spruce composition: the
+  reference steers the subject and the light, not the framing.
+- Upstream base Ref2VA: 876.6 s wall, 849.3 s of it denoising, 79.3 GB peak;
+  339 s to load (`upstream/logs/h3-base-ref2va-124.json`).
+- fasth3-omni-8step: 83.2 s of denoising at 107 frames.
+- As with T2V, these are different recipes and frame counts, so this is no
+  speed comparison between the stacks.
+
+## Cost
+
+| pod | time (UTC) | cost |
+|---|---|---|
+| upstream `3y9cdkmdils7sw` (QAD sweep, H3 T2V, Ref2VA refused) | 13:03 to about 13:47 | ≈ $2.00 |
+| upstream `iqkipndt7hm55h` (Ref2VA at 124 frames) | 23:28 to about 23:58 | ≈ $1.35 |
+
+Both were deleted. A launch in between found no capacity and created no pod.

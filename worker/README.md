@@ -171,8 +171,8 @@ print(h({"id": "x", "input": {"engine": "h3", "model": "fasth3-v2", "prompt": "a
   `python3 -I /opt/studio/handler.py` (not fv-boot: the handler links the
   volume and stages weights itself).
 
-`FV_SERVE_IMAGE` is a build arg, pinned in the Dockerfile to `fastvideo-rs-serve:cuda-sha-9564df5` by digest
-(fastvideo-rs main with the FastWan-QAD and FastH3 Omni variants, after the Cloudflare WHIP fix of 31a13da;
+`FV_SERVE_IMAGE` is a build arg, pinned in the Dockerfile to `fastvideo-rs-serve:cuda-sha-ff9ed8e` by digest
+(fastvideo-rs main with tools-v0.1.107, the first release with the FastWan-QAD and FastH3 Omni variants, after the Cloudflare WHIP fix of 31a13da;
 docs/runs/2026-12-06-runpod-6000s-story). Until fastvideo-rs promotes a release `:cuda-stable` may not exist
 (`docs/serve/images.md`). `REPO_READ_TOKEN` (workflow secret, Docker secret `repo_token`)
 clones private repositories; it never lands in a layer.

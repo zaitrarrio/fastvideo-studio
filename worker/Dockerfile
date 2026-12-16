@@ -24,11 +24,14 @@
 #   docker build -f worker/Dockerfile --build-arg H3_REF=<sha> --build-arg FASTWAN_REF=<sha> \
 #     --build-arg LONGLIVE_REF=<sha> --build-arg LTX_REF=<sha> -t fastvideo-studio-worker .
 
-# fastvideo-rs's CUDA serve image: the build of main 9564df5 (fastvideo-rs#292 / #293: the FastWan-QAD variants and
-# FastH3 Omni, plain and with TAEH3), which keeps #279's WHIP candidate-order fix (31a13da, the pin before; with the
+# fastvideo-rs's CUDA serve image: the build of main ff9ed8e with tools-v0.1.107 (label dev.fastvideo.tools), the
+# first tools release carrying fastvideo-rs#292 / #293 (the FastWan-QAD variants and FastH3 Omni, plain and with
+# TAEH3). The image of 9564df5 carried tools-v0.1.106, whose families have neither: #292 / #293's tools releases failed
+# lint (fixed in #298 / #300) and main falls back to the newest release (docs/runs/2026-12-15-runpod-6000s-new-models).
+# It keeps #279's WHIP candidate-order fix (31a13da, the pin before; with the
 # older base, fv-serve 0.1.87 of 2026-10-29, a live stream to Cloudflare Stream never leaves `connecting`). Tag and
 # digest: the package can be read anonymously now, and the digest is what is pulled.
-ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve:cuda-sha-9564df5@sha256:1ab6b16aba1e0c771eb61b2d3dbe3fe3e3caba18a3966c5c279f594664a5435f
+ARG FV_SERVE_IMAGE=ghcr.io/zaitrarrio/fastvideo-rs-serve:cuda-sha-ff9ed8e@sha256:a0585722939357f6d2c2d450811dd8cb4fb97fddcfc5af32d1fb60df4ca842d4
 ARG BUILDER_IMAGE=ubuntu:22.04
 ARG RUST_VERSION=1.97.0
 

@@ -15,12 +15,17 @@ same ledger, the pod's own bearer token), one model at a time:
     python3 scripts/runpod/pod.py up && python3 scripts/runpod/pod.py wait
     python3 scripts/runpod/measure.py --name runpod-6000s-load-times h3-plug4 h3-turbo4 ltx25-rs longlive2-rs
     python3 scripts/runpod/measure.py --plan h3-plug4        # the requests, nothing sent
+    python3 scripts/runpod/measure.py --ref fox.png fasth3-omni-8step   # a ref2v model's reference
+
+A model whose first task takes references (`ref2v`) needs `--ref IMAGE`: every job of it
+carries that picture inline (b64, at most 6 MiB); the record keeps no copy of it.
 
 The record is `docs/runs/<date>-<name>/` (README.md with the table, records/<model>.json). It
 holds no prompt beyond the fixed test prompt, no token and no URL.
 """
 
 import argparse
+import base64
 import json
 import sys
 import time
@@ -38,23 +43,32 @@ def catalog() -> dict:
     return json.loads((ROOT / "catalog" / "catalog.json").read_text())
 
 
-def smallest_job(model: dict) -> dict:
-    """The model's first task at its default canvas and fewest frames."""
+REF_TASKS = ("ref2v",)
+
+
+def smallest_job(model: dict, ref: str | None = None) -> dict:
+    """The model's first task at its default canvas and fewest frames; `ref` (base64) is the
+    reference picture of a task that takes one."""
     w, h = model.get("default_size") or (model.get("sizes") or [[832, 480]])[0]
     fr = model.get("frames") or {}
     frames = fr.get("min") or fr.get("default") or 81
     size = {"width": w, "height": h}
     task = "t2v" if "t2v" in model.get("tasks", ["t2v"]) else model["tasks"][0]
-    return {"op": "generate", "engine": model["engine"], "model": model["id"], "task": task, "prompt": PROMPT,
-            "width": size["width"], "height": size["height"], "frames": frames, "seed": SEED}
+    job = {"op": "generate", "engine": model["engine"], "model": model["id"], "task": task, "prompt": PROMPT,
+           "width": size["width"], "height": size["height"], "frames": frames, "seed": SEED}
+    if task in REF_TASKS:
+        if not ref:
+            raise ValueError(f"{model['id']}'s task {task} needs a reference picture: pass --ref IMAGE")
+        job["inputs"] = {"references": [{"b64": ref}]}
+    return job
 
 
-def plan(models: list[dict], slots: bool) -> list[dict]:
+def plan(models: list[dict], slots: bool, ref: str | None = None) -> list[dict]:
     steps = []
     for i, m in enumerate(models):
         steps.append({"step": "cold", "model": m["id"], "request": ["POST", "/warm", {"model": m["id"]}]})
-        steps.append({"step": "first", "model": m["id"], "request": ["POST", "/jobs", {"input": smallest_job(m)}]})
-        steps.append({"step": "second", "model": m["id"], "request": ["POST", "/jobs", {"input": smallest_job(m)}]})
+        steps.append({"step": "first", "model": m["id"], "request": ["POST", "/jobs", {"input": smallest_job(m, ref)}]})
+        steps.append({"step": "second", "model": m["id"], "request": ["POST", "/jobs", {"input": smallest_job(m, ref)}]})
         if slots and i > 0:
             prev = models[i - 1]["id"]
             steps.append({"step": "again", "model": prev, "request": ["POST", "/warm", {"model": prev}]})
@@ -115,14 +129,25 @@ def main() -> None:
     ap.add_argument("--plan", action="store_true", help="print the requests and send nothing")
     ap.add_argument("--box", default="", help="card, driver and power limit as nvidia-smi on the pod prints them (the pod's API does not report them)")
     ap.add_argument("--warm-timeout", type=float, default=1800)
+    ap.add_argument("--ref", type=Path, help="reference picture (PNG / JPEG, at most 6 MiB) for ref2v models")
     a = ap.parse_args()
     by_id = {m["id"]: m for m in catalog()["models"]}
     unknown = [m for m in a.models if m not in by_id]
     if unknown:
         sys.exit(f"not in the catalog: {', '.join(unknown)}")
     models = [by_id[m] for m in a.models]
+    ref = None
+    if a.ref:
+        raw = a.ref.read_bytes()
+        if len(raw) > 6 << 20:
+            sys.exit(f"{a.ref}: {len(raw)} bytes, over the 6 MiB inline limit")
+        ref = base64.b64encode(raw).decode()
+    try:
+        steps = plan(models, a.slots, ref)
+    except ValueError as e:
+        sys.exit(str(e))
     if a.plan:
-        print(json.dumps(plan(models, a.slots), indent=1))
+        print(json.dumps(steps, indent=1))
         return
     import pod
     health = pod.pod_call("GET", "/health") or {}
@@ -130,7 +155,7 @@ def main() -> None:
     out = ROOT / "docs" / "runs" / f"{datetime.now(timezone.utc):%Y-%m-%d}-{a.name}"
     (out / "records").mkdir(parents=True, exist_ok=True)
     records: dict[str, dict] = {}
-    for step in plan(models, a.slots):
+    for step in steps:
         m, kind = step["model"], step["step"]
         print(f"{kind} {m}", file=sys.stderr)
         rec = records.setdefault(m, {"model": m})

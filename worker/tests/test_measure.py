@@ -31,6 +31,20 @@ def test_a_long_only_model_gets_its_own_task():
     assert measure.smallest_job(models("longlive2-rs")[0])["task"] == "long"
 
 
+def test_a_ref2v_model_carries_the_reference_on_every_job_and_refuses_without_one():
+    steps = measure.plan(models("fasth3-omni-8step"), slots=False, ref="cGljdHVyZQ==")
+    jobs = [s["request"][2]["input"] for s in steps if s["step"] in ("first", "second")]
+    assert len(jobs) == 2
+    assert all(j["task"] == "ref2v" and j["inputs"] == {"references": [{"b64": "cGljdHVyZQ=="}]} for j in jobs)
+    assert "inputs" not in measure.smallest_job(models("h3-plug4")[0], "cGljdHVyZQ==")
+    try:
+        measure.plan(models("fasth3-omni-8step"), slots=False)
+    except ValueError as e:
+        assert "--ref" in str(e)
+    else:
+        raise AssertionError("a ref2v model without --ref must be refused")
+
+
 def test_the_record_is_a_table_with_failures_listed_and_no_secrets():
     records = [
         {"model": "h3-plug4", "cold": {"stage_s": 48.0, "load_s": 74.9, "warm_clip_s": 9.1, "wall_s": 133.2}, "first": {"wall_s": 12.0}, "second": {"wall_s": 11.5}, "again": {"wall_s": 0.4}},

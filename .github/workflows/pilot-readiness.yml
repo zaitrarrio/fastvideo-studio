@@ -1,0 +1,39 @@
+name: Pilot provider readiness
+on:
+  push:
+    branches: [codex/astra-fastvideo-pilot-1216]
+    paths: [.github/workflows/pilot-readiness.yml, pilot/recheck.txt]
+permissions: {}
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read-only inventory and model access
+        env:
+          O: ${{ secrets.OPENAI_API_KEY }}
+          R: ${{ secrets.RUNPOD_API_KEY }}
+          E: ${{ vars.RUNPOD_ENDPOINT_ID }}
+        run: |
+          python - <<'PY'
+          import os,urllib.request as h,json,re
+          def get(url,key):
+              try:
+                  with h.urlopen(h.Request(url,headers={'Authorization':'Bearer '+os.environ[key],'User-Agent':'GiaStudio/1'}),timeout=20) as r: return json.load(r)
+              except Exception as e:
+                  print('Read failed',getattr(e,'code','network'))
+                  return {}
+          for k,n in zip('ORE',['OpenAI','RunPod','Endpoint']):print(n,'present' if os.environ[k] else 'absent')
+          if os.environ['O']:
+              for m in ['gpt-6.3-astra','gpt-6.2-astra']:
+                  print(m,get('https://api.openai.com/v1/models/'+m,'O').get('id')==m)
+          if os.environ['R']:
+              d=get('https://api.runpod.io/v2/serverless','R')
+              if isinstance(d,dict):
+                  print('Response fields',[k for k in d if k in ['data','endpoints','items','results','serverless']])
+                  d=next((v for v in d.values() if isinstance(v,list)),[])
+              print('Endpoint count',len(d))
+              for i in d:
+                  if not isinstance(i,dict):continue
+                  print('Configured',i.get('id')==os.environ['E'],'studio image','fastvideo-studio-worker' in str(i.get('image','')),'studio name','studio' in str(i.get('name','')).lower(),'min/max',*[n if isinstance(n,int) else None for n in [(i.get('workers') or {}).get(k) for k in ['min','max']]])
+          PY

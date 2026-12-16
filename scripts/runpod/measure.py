@@ -46,8 +46,8 @@ def catalog() -> dict:
 REF_TASKS = ("ref2v",)
 
 
-def smallest_job(model: dict, ref: str | None = None) -> dict:
-    """The model's first task at its default canvas and fewest frames; `ref` (base64) is the
+def smallest_job(model: dict, ref: dict | None = None) -> dict:
+    """The model's first task at its default canvas and fewest frames; `ref` (`{b64, mime}`) is the
     reference picture of a task that takes one."""
     w, h = model.get("default_size") or (model.get("sizes") or [[832, 480]])[0]
     fr = model.get("frames") or {}
@@ -59,11 +59,11 @@ def smallest_job(model: dict, ref: str | None = None) -> dict:
     if task in REF_TASKS:
         if not ref:
             raise ValueError(f"{model['id']}'s task {task} needs a reference picture: pass --ref IMAGE")
-        job["inputs"] = {"references": [{"b64": ref}]}
+        job["inputs"] = {"references": [ref]}
     return job
 
 
-def plan(models: list[dict], slots: bool, ref: str | None = None) -> list[dict]:
+def plan(models: list[dict], slots: bool, ref: dict | None = None) -> list[dict]:
     steps = []
     for i, m in enumerate(models):
         steps.append({"step": "cold", "model": m["id"], "request": ["POST", "/warm", {"model": m["id"]}]})
@@ -141,7 +141,10 @@ def main() -> None:
         raw = a.ref.read_bytes()
         if len(raw) > 6 << 20:
             sys.exit(f"{a.ref}: {len(raw)} bytes, over the 6 MiB inline limit")
-        ref = base64.b64encode(raw).decode()
+        mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}.get(a.ref.suffix.lower())
+        if not mime:
+            sys.exit(f"{a.ref}: not a PNG, JPEG or WebP")
+        ref = {"b64": base64.b64encode(raw).decode(), "mime": mime}
     try:
         steps = plan(models, a.slots, ref)
     except ValueError as e:

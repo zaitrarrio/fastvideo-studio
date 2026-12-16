@@ -58,6 +58,7 @@ jobs:
       - name: Verify provider access without creating jobs
         if: github.repository == 'zaitrarrio/fastvideo-studio' && (inputs.profile || 'fastvideo') == 'fastvideo'
         env:
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           RP: ${{ secrets.RUNPOD_API_KEY }}
           ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
@@ -76,8 +77,10 @@ jobs:
               except Exception:
                   print(f"::error::{host} request failed")
               return False
-          ok = check("api.cloudflare.com", "/client/v4/user/tokens/verify", "CF",
-                     lambda d: d["success"] and d["result"]["status"] == "active")
+          account = os.environ["ACCOUNT"]
+          if not re.fullmatch("[a-fA-F0-9]{32}", account): raise SystemExit("Invalid account ID")
+          ok = check("api.cloudflare.com", "/client/v4/accounts/"+account+"/workers/scripts", "CF",
+                     lambda d: d["success"] and isinstance(d["result"], list))
           # Existing studio-deploy.yml documents this endpoint. Health only.
           endpoint = os.environ["ENDPOINT"] or "wusgagr2t5am6d"
           if not re.fullmatch("[a-zA-Z0-9_-]{4,80}", endpoint): raise SystemExit("Invalid endpoint ID")

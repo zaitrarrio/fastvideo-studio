@@ -1,0 +1,26 @@
+{
+ "model": "fastwan-qad-1.3b-sa2",
+ "cold": {
+  "state": "failed",
+  "stage_s": null,
+  "load_s": null,
+  "warm_clip_s": null,
+  "weights_only": null,
+  "wall_s": 49.2,
+  "error": "fastvideo sidecar exited with code 1 while loading"
+ },
+ "first": {
+  "status": "FAILED",
+  "wall_s": 3.8,
+  "timings": null,
+  "execution_ms": 1133,
+  "error": "fastvideo sidecar exited with code 1 while loading (engine)"
+ },
+ "second": {
+  "status": "FAILED",
+  "wall_s": 3.1,
+  "timings": null,
+  "execution_ms": 1145,
+  "error": "fastvideo sidecar exited with code 1 while loading (engine)"
+ }
+}

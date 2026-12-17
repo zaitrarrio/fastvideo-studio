@@ -400,7 +400,8 @@ Not run on a GPU: no number here is measured.
   `fasth3-omni-8step`, `-taeh3` (Ref2V, process `h3`). Their numbers are the engines' runs; none has run
   through this worker yet.
 - **Engine pins.** h3-rs main fb373db (was 06523ed, which predates `fasth3-qad-v2`); fastvideo-rs's serve
-  image of main ff9ed8e by digest, tools-v0.1.107 (was 31a13da, which predates the QAD and Omni variants;
+  image of main d110d88 by digest, tools-v0.1.110, which names why Cloudflare refuses a Stream token (was ff9ed8e,
+  tools-v0.1.107; before that 31a13da, which predates the QAD and Omni variants;
   9564df5's image, the pin in between, carried tools-v0.1.106 without them).
 
 ## Host RAM

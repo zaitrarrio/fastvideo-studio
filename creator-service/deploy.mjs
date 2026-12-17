@@ -7,9 +7,9 @@ const cf=async(path,opts={})=>{
  if(!d.success)throw Error('Cloudflare '+r.status+' '+d.errors.map(e=>e.code).join(','))
  return d.result
 }
-if((await cf('/workers/subdomain')).subdomain!=='maximalize')throw Error('Wrong Cloudflare account')
-console.log('CF> Maximal verified')
 if(!key||!endpoint||!/^[-a-zA-Z0-9_]+$/.test(endpoint))throw Error('RunPod configuration missing')
 const health=await fetch('https://api.runpod.ai/v2/'+endpoint+'/health',{headers:{Authorization:'Bearer '+key},redirect:'error'})
 console.log('CF> RunPod health',health.status)
 if(!health.ok)throw Error('Endpoint not ready')
+if((await cf('/workers/subdomain')).subdomain!=='maximalize')throw Error('Wrong Cloudflare account')
+console.log('CF> Maximal verified')

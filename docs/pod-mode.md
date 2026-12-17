@@ -37,7 +37,7 @@ per page (the choice persists in the browser).
     `STUDIO_POD_HOURS` (the wall-clock cap), `STUDIO_PROVIDER=runpod`,
     `RUNPOD_API_KEY` + `RUNPOD_POD_ID` (so the pod can terminate itself at
     the cap), and for streams `FV_CF_ACCOUNT_ID` / `FV_CF_STREAM_API_TOKEN`
-    (Cloudflare Stream, Worker secrets `CF_ACCOUNT_ID` / `CF_STREAM_API_TOKEN`).
+    (Cloudflare Stream, from the Worker secrets `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`).
     Offers (`GET /api/offers?provider=runpod`) are the GPU list priced by
     RunPod's `gpuTypes` GraphQL query, with the stock overall and at the
     volume's data centre.
@@ -169,7 +169,7 @@ live stream").
    (`docs/runs/2026-11-19-runpod-6000w-pod-mode`).
 2. Live streams (clip queue / causal) with WHEP playback and steering.
    Done on the synthetic tests; the pod validation needs the Cloudflare
-   Stream secrets (`CF_ACCOUNT_ID`, `CF_STREAM_API_TOKEN`) on the Worker,
+   Stream secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`) on the Worker,
    which the agent sandbox cannot pass into a pod.
 3. Segments. Done on the synthetic tests (the pod side mirrors each
    finished MP4 into the bucket under `segments/<stream>/<index>-<id>.mp4`

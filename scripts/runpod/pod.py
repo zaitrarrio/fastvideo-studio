@@ -17,7 +17,7 @@ The pod runs the worker image as `studio-worker serve` with the endpoint's
 env (the account's `{{ RUNPOD_SECRET_* }}` R2 references, STUDIO_IMAGE), a
 random per-pod bearer token (STUDIO_SERVE_TOKEN), the wall-clock cap
 (STUDIO_POD_HOURS: the pod terminates itself through REST v2 at it) and, when
-CF_ACCOUNT_ID + CF_STREAM_API_TOKEN are set, Cloudflare Stream for live
+CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN (Stream > Edit) are set, Cloudflare Stream for live
 streams. The ledger is ./.runpod-pod.json (STUDIO_POD_STATE): id, url, token.
 Env defaults: POD_GPU (the RTX PRO 6000 Blackwell Server Edition), POD_DC
 (EU-RO-1), POD_VOLUME (bz0ofkfx45, at /runpod-volume), POD_DISK_GB (300),
@@ -133,9 +133,9 @@ def pod_env(s: dict, token: str) -> dict:
     }
     if e.get("STUDIO_R2_ENDPOINT"):
         env["STUDIO_R2_ENDPOINT"] = e["STUDIO_R2_ENDPOINT"]
-    if e.get("CF_ACCOUNT_ID") and e.get("CF_STREAM_API_TOKEN"):
-        env["FV_CF_ACCOUNT_ID"] = e["CF_ACCOUNT_ID"]
-        env["FV_CF_STREAM_API_TOKEN"] = e["CF_STREAM_API_TOKEN"]
+    if e.get("CLOUDFLARE_ACCOUNT_ID") and e.get("CLOUDFLARE_API_TOKEN"):
+        env["FV_CF_ACCOUNT_ID"] = e["CLOUDFLARE_ACCOUNT_ID"]
+        env["FV_CF_STREAM_API_TOKEN"] = e["CLOUDFLARE_API_TOKEN"]
     for k in ("STUDIO_ESRGAN", "STUDIO_TAEH3", "STUDIO_LOAD_TIMEOUT_S"):
         if e.get(k):
             env[k] = e[k]

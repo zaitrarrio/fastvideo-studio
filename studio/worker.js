@@ -32,7 +32,8 @@
 // queue endpoint; its id is `pod_<id>` and status / cancel follow it.
 //
 // Secrets: RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID, STUDIO_TOKEN; for the pod
-// CF_ACCOUNT_ID + CF_STREAM_API_TOKEN (live streams); VAST_API_KEY for Vast.ai
+// CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN (live streams: a token with Account > Stream > Edit, handed
+// to every pod as fv-serve's FV_CF_ACCOUNT_ID / FV_CF_STREAM_API_TOKEN); VAST_API_KEY for Vast.ai
 // pods, which also need the R2 keys the RunPod secrets hold (FV_R2_* and
 // STUDIO_R2_ACCESS_KEY_ID / _SECRET_ACCESS_KEY: a Vast box gets no RunPod
 // secret references). Vars: ENDPOINT_LABEL, POD_IMAGE, POD_GPU, POD_DC,
@@ -586,7 +587,7 @@ export function podEnv(env, settings, token, { provider = "runpod", api, prewarm
   // The models the pod warms at boot, before anything is asked of it (worker-rs `prewarm`).
   if (prewarm?.length) e.STUDIO_PREWARM = prewarm.join(",");
   if (env.STUDIO_R2_ENDPOINT) e.STUDIO_R2_ENDPOINT = env.STUDIO_R2_ENDPOINT;
-  if (env.CF_ACCOUNT_ID && env.CF_STREAM_API_TOKEN) { e.FV_CF_ACCOUNT_ID = env.CF_ACCOUNT_ID; e.FV_CF_STREAM_API_TOKEN = env.CF_STREAM_API_TOKEN; }
+  if (env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_API_TOKEN) { e.FV_CF_ACCOUNT_ID = env.CLOUDFLARE_ACCOUNT_ID; e.FV_CF_STREAM_API_TOKEN = env.CLOUDFLARE_API_TOKEN; }
   return e;
 }
 

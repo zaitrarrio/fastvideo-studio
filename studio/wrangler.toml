@@ -6,7 +6,7 @@ compatibility_date = "2025-10-01"
 
 # Variables and secrets added in the dashboard survive a `wrangler deploy`.
 # Without this, every deploy replaces the dashboard's plain-text variables
-# with the [vars] table (2026-11-20: CF_ACCOUNT_ID and CF_STREAM_API_TOKEN,
+# with the [vars] table (2026-11-20: the Cloudflare Stream account id and token,
 # added in the dashboard as variables, were wiped by the next deploy).
 # Secrets (`wrangler secret put`, or the dashboard's Secret type) always
 # survive; the Stream token belongs in one.
@@ -53,8 +53,10 @@ LOG_LEVEL = "info"
 #   RUNPOD_API_KEY       the RunPod API key (the queue endpoint and, for the pod, REST v2)
 #   RUNPOD_ENDPOINT_ID   the serverless endpoint id (api.runpod.ai/v2/<id>)
 #   STUDIO_TOKEN         the shared secret the page sends as a bearer token
-#   CF_ACCOUNT_ID        Cloudflare account id and a Stream token (Account > Stream > Edit):
-#   CF_STREAM_API_TOKEN  the pod's live streams publish to Cloudflare Stream with them.
+#   CLOUDFLARE_ACCOUNT_ID  Cloudflare account id and a Stream token (Account > Stream > Edit):
+#   CLOUDFLARE_API_TOKEN   the pod's live streams publish to Cloudflare Stream with them. Every
+#                          pod gets this token, so give it Stream > Edit only: it is not the
+#                          GitHub deploy secret of the same name (Workers Scripts + R2).
 #   VAST_API_KEY         a Vast.ai account key: enables the Vast.ai provider tab of the pod
 #                        chooser (offers, create, status, destroy). Boxes never get it.
 #   FV_R2_ENDPOINT, FV_R2_ACCESS_KEY_ID, FV_R2_SECRET_ACCESS_KEY, FV_R2_BUCKET,

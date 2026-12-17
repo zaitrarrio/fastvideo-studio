@@ -425,7 +425,7 @@ describe("the queue", () => {
 });
 
 describe("pod backend", () => {
-  const podEnvVars = { POD_IMAGE: "ghcr.io/x/studio:sha-1", STUDIO_R2_ENDPOINT: "https://acct.r2.cloudflarestorage.com", CF_ACCOUNT_ID: "cf1", CF_STREAM_API_TOKEN: "cf-tok" };
+  const podEnvVars = { POD_IMAGE: "ghcr.io/x/studio:sha-1", STUDIO_R2_ENDPOINT: "https://acct.r2.cloudflarestorage.com", CLOUDFLARE_ACCOUNT_ID: "cf1", CLOUDFLARE_API_TOKEN: "cf-tok" };
 
   test("the create body is RunPod REST v2's shape with the serve command and the endpoint's env", () => {
     const e = env(podEnvVars);

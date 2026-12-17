@@ -2260,7 +2260,7 @@ pub fn netcheck() -> Value {
 }
 
 /// The WHIP exchange a stream makes, without the media: create a Cloudflare Stream live input
-/// (the Studio's `FV_CF_*` credentials), POST a minimal send-only H264 offer to its WHIP URL,
+/// (the Studio's `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`, handed to the pod as `FV_CF_*`), POST a minimal send-only H264 offer to its WHIP URL,
 /// report the answer's status and its ICE candidates, then delete both. Diagnoses why a pod's
 /// WebRTC peer never sends an ICE check (peer_bytes_tx 0 for the whole 30 s negotiation).
 pub fn whip_probe() -> Value {

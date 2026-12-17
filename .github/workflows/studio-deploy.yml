@@ -89,7 +89,7 @@ jobs:
 
   deploy:
     needs: check
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !contains(github.event.head_commit.message, '[studio-check-only]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: production
@@ -118,6 +118,14 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: studio/package-lock.json
+
+      - name: Verify Maximal deployment account
+        if: env.DO_WORKER == 'true'
+        run: |
+          node --input-type=module - <<'JS'
+          const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+process.env.CLOUDFLARE_ACCOUNT_ID+'/workers/subdomain',{headers:{Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN},redirect:'error'})
+          if(!r.ok||(await r.json()).result?.subdomain!=='maximalize')throw Error('Verify the Maximal deployment credentials')
+          JS
       - name: Worker dependencies
         working-directory: studio
         run: npm ci
@@ -176,3 +184,4 @@ jobs:
             echo "- Cloudflare Worker deployed: ${DO_WORKER}"
             echo "- RunPod endpoint rolled: ${DO_ENDPOINT} (needs RUNPOD_API_KEY and RUNPOD_ENDPOINT_ID)"
           } >> "$GITHUB_STEP_SUMMARY"
+

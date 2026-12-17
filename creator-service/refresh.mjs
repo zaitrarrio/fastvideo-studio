@@ -18,10 +18,15 @@ console.log('CF> Writer authenticated')
 if((await cf('/workers/subdomain')).subdomain!=='maximalize'){
  const resp=await fetch('https://api.cloudflare.com/client/v4/accounts',{headers:{Authorization:'Bearer '+token},redirect:'error'})
  if(!resp.ok)throw Error('Vault account mismatch. Cannot list authorized accounts.')
- const accounts=(await resp.json()).result.filter(a=>a.name.toLowerCase()==='maximal')
- if(accounts.length!==1)throw Error('No unique Maximal account available to the vault token')
- root='https://api.cloudflare.com/client/v4/accounts/'+accounts[0].id
- if((await cf('/workers/subdomain')).subdomain!=='maximalize')throw Error('Unexpected Maximal subdomain')
+ const accounts=(await resp.json()).result
+ let found=false
+ for(const account of accounts){
+  if(account.id===id)continue
+  root='https://api.cloudflare.com/client/v4/accounts/'+account.id
+  const result=await cf('/workers/subdomain').catch(()=>null)
+  if(result?.subdomain==='maximalize'){found=true;break}
+ }
+ if(!found)throw Error('Vault token lacks access to maximalize.workers.dev')
 }
 console.log('CF> Maximal verified')
 const path='/workers/scripts/fastvideo-studio'

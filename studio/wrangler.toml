@@ -1,7 +1,7 @@
 # FastVideo Studio: the Cloudflare Worker that serves the page and holds the
 # RunPod key. Deploy from this directory: `npx wrangler@4 deploy`.
 name = "fastvideo-studio"
-main = "worker.js"
+main = "creator-service.js"
 compatibility_date = "2025-10-01"
 
 # Variables and secrets added in the dashboard survive a `wrangler deploy`.
@@ -73,3 +73,4 @@ LOG_LEVEL = "info"
 
 [observability]
 enabled = true
+

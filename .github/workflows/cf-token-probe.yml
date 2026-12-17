@@ -1,0 +1,58 @@
+# Probes the Cloudflare credentials studio-deploy uses (CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID),
+# once with the repository's secrets and once with the `production` environment's (which win in the
+# deploy job). Prints HTTP statuses, Cloudflare error codes, the token's status and the R2 bucket names
+# the token can list: never a token, and the account id only as "matches the expected one" or not.
+# Run it when a deploy fails with "R2 bucket 'fastvideo-studio' not found [code: 10085]" (2026-12-17).
+name: cf-token-probe
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/cf-token-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [repository, production]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ matrix.scope == 'production' && 'production' || '' }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      EXPECTED_ACCOUNT: 0cd06fd37ee4e07de370821cb3852a8a
+      SCOPE: ${{ matrix.scope }}
+    steps:
+      - name: Probe
+        run: |
+          set -u
+          api=https://api.cloudflare.com/client/v4
+          out="$RUNNER_TEMP/r.json"
+          call() { # call PATH -> prints "HTTP <code> success=<bool> errors=<codes: messages>"
+            code=$(curl -sS -o "$out" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api$1" || echo 000)
+            echo "HTTP $code $(jq -c '{success, errors: [.errors[]? | "\(.code): \(.message)"]}' "$out" 2>/dev/null)"
+          }
+          {
+            echo "### Cloudflare credentials: $SCOPE secrets"
+            [ -n "$CLOUDFLARE_API_TOKEN" ] && echo "- token: set (${#CLOUDFLARE_API_TOKEN} chars)" || echo "- token: NOT SET"
+            if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "- account id: NOT SET"
+            elif [ "$CLOUDFLARE_ACCOUNT_ID" = "$EXPECTED_ACCOUNT" ]; then echo "- account id: matches the expected account"
+            else echo "- account id: set but DIFFERENT from the expected account (${#CLOUDFLARE_ACCOUNT_ID} chars)"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { cat "$GITHUB_STEP_SUMMARY"; exit 0; }
+          acct=${CLOUDFLARE_ACCOUNT_ID:-$EXPECTED_ACCOUNT}
+          {
+            echo "- user tokens/verify: $(call /user/tokens/verify) status=$(jq -r '.result.status // "-"' "$out" 2>/dev/null)"
+            echo "- account tokens/verify: $(call /accounts/$acct/tokens/verify) status=$(jq -r '.result.status // "-"' "$out" 2>/dev/null)"
+            echo "- R2 bucket list: $(call /accounts/$acct/r2/buckets)"
+            echo "  - buckets visible: $(jq -r '[.result.buckets[]?.name] | join(", ")' "$out" 2>/dev/null)"
+            echo "- R2 bucket fastvideo-studio: $(call /accounts/$acct/r2/buckets/fastvideo-studio)"
+            echo "- Worker script fastvideo-studio settings: $(call /accounts/$acct/workers/scripts/fastvideo-studio/settings)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"

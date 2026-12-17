@@ -1,1 +1,1 @@
-Read-only Studio queue status check after the desert and harbor stages.\n
+Verify the worker scaled down after three completed shots. No generation requested.\n

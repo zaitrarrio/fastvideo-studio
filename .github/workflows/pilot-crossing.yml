@@ -1,0 +1,93 @@
+name: FastVideo single-prompt pilot crossing
+on:
+  push:
+    branches: [codex/astra-fastvideo-pilot-1216]
+    paths: [.github/workflows/pilot-crossing.yml]
+permissions:
+  contents: read
+concurrency: afterform-pilot-1216
+jobs:
+  generate:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Bounded single-worker render
+        env:
+          R: ${{ secrets.RUNPOD_API_KEY }}
+          ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID }}
+        run: |
+          python -u - <<'PY'
+          import json,os,time,urllib.request as h,urllib.error,hashlib,re,sys,pathlib,subprocess
+          def call(url,obj=None):
+              req=h.Request(url,None if obj is None else json.dumps(obj).encode(),headers={'Authorization':'Bearer '+os.environ['R'],'Content-Type':'application/json','User-Agent':'GiaStudio/1'})
+              try:
+                  with h.urlopen(req,timeout=35) as r:return json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError('RunPod HTTP '+str(e.code)) from None
+          api='https://api.runpod.io/v2/'
+          candidates=[e for e in call(api+'serverless')['endpoints'] if 'fastvideo-studio-worker' in str(e.get('image',''))]
+          assert len(candidates)==1
+          ep=candidates[0]
+          assert ep['workers']['min']==0 and ep['workers']['max']==1 and ep['workers']['idleTimeout']<=5 and ep['gpu']['count']==1 and ep['disk']<=300 and ep['timeout']<=1800000
+          assert ep['gpu']['pools']==['BLACKWELL_96'] and ep['flashboot']=='OFF'
+          rates=[float(g['price']['serverless']) for g in call(api+'catalog/gpus')['gpus'] if g['pool']=='BLACKWELL_96']
+          assert 0<max(rates)<=3.70
+          endpoint=ep['id']
+          assert re.fullmatch('[a-zA-Z0-9_-]+',endpoint)
+          base='https://api.runpod.ai/v2/'+endpoint+'/'
+          health=call(base+'health')
+          assert not health['jobs']['inQueue'] and not health['jobs']['inProgress']
+          print('Verified one Studio worker. Hourly ceiling',max(rates),'configured ID match',os.getenv('ENDPOINT')==endpoint)
+          pathlib.Path('output').mkdir()
+          def safe(err):
+              s=str(err)
+              return re.sub(r'https?://\S+|[A-Za-z0-9_=-]{28,}','[private]',s)[:240]
+          for idx in [1,2]:
+              b=json.loads(pathlib.Path('pilot/shot%d.json'%idx).read_text())
+              x=b['input']
+              assert (x['engine'],x['model'],x['frames'],x['width'],x['height'])==('fastvideo','h3-ref2v-turbo',124,832,480)
+              assert len(x['inputs']['references'])==3
+              t=time.monotonic()
+              print('Starting shot',idx)
+              job=call(base+'run',dict(input=x,policy=dict(executionTimeout=900000,ttl=1020000)))['id']
+              assert re.fullmatch('[a-zA-Z0-9_-]+',job)
+              print('Queued',idx,job)
+              last=None
+              while True:
+                  if time.monotonic()-t>1000:
+                      call(base+'cancel/'+job,{})
+                      sys.exit('Job deadline reached')
+                  time.sleep(5)
+                  try:r=call(base+'status/'+job)
+                  except Exception:continue
+                  if r['status']!=last:
+                      print('Status',idx,r['status'],round(time.monotonic()-t));last=r['status']
+                  if last not in ('IN_QUEUE','IN_PROGRESS'):break
+              o=r.get('output') or {}
+              if last!='COMPLETED' or not isinstance(o,dict) or not o.get('video_url'):
+                  print('Failure',safe(r.get('error') or str(o)[:250]))
+                  sys.exit(1)
+              report={k:r.get(k) for k in ['id','status','delayTime','executionTime']}
+              report.update({k:o.get(k) for k in ['engine','model','width','height','frames','fps','timings']})
+              print('Receipt',idx,report)
+              assert o['video_url'].startswith('https://')
+              try:
+                  with h.urlopen(o['video_url'],timeout=120) as f:data=f.read(60000000)
+              except Exception:sys.exit('Retrieval failed. Recover by job ID only.')
+              assert data[4:8]==b'ftyp'
+              report.update(sha256=hashlib.sha256(data).hexdigest(),wallSeconds=round(time.monotonic()-t,2),hourly=max(rates))
+              stem='output/shot%d'%idx
+              pathlib.Path(stem+'.mp4').write_bytes(data)
+              pathlib.Path(stem+'.json').write_text(json.dumps(report,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pilot-crossing
+          path: output/
+          retention-days: 3
+          if-no-files-found: warn

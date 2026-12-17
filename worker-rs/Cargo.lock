@@ -803,9 +803,11 @@ dependencies = [
 [[package]]
 name = "weights"
 version = "0.1.0"
-source = "git+https://github.com/zaitrarrio/weights-rs?rev=8084e3a8a9f64661eee791c5c486ec74780539a6#8084e3a8a9f64661eee791c5c486ec74780539a6"
+source = "git+https://github.com/zaitrarrio/weights-rs?rev=48ff7a8065977d5bb0168747468211b188f8bfce#48ff7a8065977d5bb0168747468211b188f8bfce"
 dependencies = [
  "anyhow",
+ "libc",
+ "serde_json",
  "sha2",
  "ureq",
 ]

@@ -2248,12 +2248,12 @@ mod tests {
         std::fs::write(&mp, m.to_string()).unwrap();
         let w = resolver(r.clone(), Some(Arc::new(store)));
         let e = w.ensure_tree("weights/t").unwrap_err();
-        // weights-rs reads the manifest's size and stops short of it.
-        assert!(e.message.contains("3 of 99 bytes") && e.message.starts_with("fetch t:"), "{}", e.message);
+        // weights-rs reads the manifest's size and stops short of it (the 3 bytes there are).
+        assert!(e.message.contains("short read at 3") && e.message.starts_with("fetch t:"), "{}", e.message);
         assert!(!r.stage_dir.join("t/a.bin").exists(), "a short file must not be renamed into place");
         let d = w.download_snapshot().unwrap();
         assert_eq!((d["tree"].as_str(), d["files"].as_u64(), d["bytes"].as_u64(), d["done"].as_bool()), (Some("t"), Some(1), Some(99), Some(true)));
-        assert!(d["error"].as_str().unwrap_or("").contains("3 of 99 bytes"));
+        assert!(d["error"].as_str().unwrap_or("").contains("short read at 3"));
     }
 
     #[test]

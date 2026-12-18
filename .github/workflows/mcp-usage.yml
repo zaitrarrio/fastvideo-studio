@@ -27,6 +27,6 @@ jobs:
           const h=await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
           console.log('FV> serverless',JSON.stringify(h))
           const start=new Date(Date.now()-3600000).toISOString()
-          const b=await read('https://api.runpod.io/v2/billing/serverless?bucketSize=hour&startTime='+encodeURIComponent(start))
+          const b=await read('https://api.runpod.io/v2/billing/serverless?bucketSize=day&startTime='+encodeURIComponent(start))
           console.log('FV> billing buckets (shared endpoint, may lag)',b.http||JSON.stringify(b.records?.filter(r=>r.serverlessId===ENDPOINT).map(r=>[r.startTime,r.totalAmount])))
           JS

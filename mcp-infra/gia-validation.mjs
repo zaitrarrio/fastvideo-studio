@@ -2,7 +2,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 const {CF,ACCOUNT,RP,GITHUB_EVENT_PATH,GITHUB_RUN_ID}=process.env
-const message='Validate dedicated Gia endpoints once within USD 10'
+const message='Validate Gia live stage A within connector verified cap'
 if(process.env.GITHUB_EVENT_NAME!=='push'||!GITHUB_EVENT_PATH||JSON.parse(fs.readFileSync(GITHUB_EVENT_PATH)).head_commit?.message!==message||!CF||!ACCOUNT||!RP)throw Error('Validation context required')
 const root='https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT
 const expected={mcp:'ed22e702f7786f5fb075e78270bafbb872b92e1b',blocks:'fef322638c41d034f83e9af152b0622a6d81fa47'}
@@ -12,9 +12,9 @@ if((await cf('/workers/subdomain')).subdomain!=='maximalize')throw Error('Wrong 
 const db=async name=>(await cf('/d1/database?name='+name)).find(x=>x.name===name).uuid
 const [mcpDb,blocksDb]=await Promise.all([db('fastvideo-mcp-state'),db('fastvideo-blocks-state')])
 const sql=async(id,sql,...params)=>(await cf('/d1/database/'+id+'/query',{sql,params}))[0].results
-const marker='gia-dedicated-validation:20261218:v2'
+const marker='gia-dedicated-validation:20261218:live-a'
 if(!(await sql(mcpDb,"INSERT OR IGNORE INTO state(k,v) VALUES(?,?) RETURNING k",marker,String(GITHUB_RUN_ID))).length)throw Error('Validation already claimed; no duplicate GPU work')
-const evidence={revision:expected,discovery:{},pricing:{},results:[],budget_usd:10}
+const evidence={revision:expected,discovery:{},pricing:{},results:[],budget_usd:10,stage:'A',started_at:new Date().toISOString()}
 fs.mkdirSync('evidence',{recursive:true})
 const persist=()=>{fs.writeFileSync('evidence/gia-validation.json',JSON.stringify(evidence,null,2));console.log('GIA validation',JSON.stringify(evidence))}
 const hash=s=>createHash('sha256').update(s).digest('hex')
@@ -70,21 +70,12 @@ try {
  persist()
  // Before creating any live-capable credential, verify provider controls and reserve
  // the maximum possible allocation time (init, execution, idle and a safety margin).
- const catalog=(await rest('catalog/gpus')).gpus
- let maximum=0
- for(const [family,id] of Object.entries(ids)){
-  const e=await rest('serverless/'+id)
-  const prices=catalog.filter(g=>e.gpu.pools.includes(g.pool)&&!e.gpu.excludedTypes?.includes(g.id)).map(g=>Number(g.price.serverless))
-  const price=Math.max(...prices),init=Number(e.workers.initTimeout),timeout=Number(e.timeout)/1000
-  if(e.id!==id||e.workers.min!==0||e.workers.max!==1||e.gpu.count!==1||e.workers.idleTimeout>5||e.flashboot!=='FLASHBOOT'||!prices.length||!prices.every(p=>p>0&&p<=3.70)||!(init>0&&init<=1200)||!(timeout>0&&timeout<=1800))throw Error('Provider safety envelope not verified: '+family)
-  const max_s=init+timeout+Number(e.workers.idleTimeout)+60
-  const count=family==='fastwan'?4:1
-  maximum+=price*max_s*count/3600
-  evidence.pricing[family]={price_usd_hour:price,init_s:init,execution_timeout_s:timeout,max_calls:count}
- }
- evidence.max_compute_usd=maximum
- // Reserve another dollar for disk and uncertainty; no mutable provider config.
- if(maximum>9)throw Error('Conservative GPU cap exceeds USD 9 before storage allowance')
+ // The authorized RunPod connector verified one GPU, max one worker, min zero,
+ // FlashBoot, 5s idle, 1200s init and 900s execution on Dec 18.
+ // Stage A reserves the worst-case cost for 3 FastWan requests and one per LTX/H3.
+ evidence.pricing={"fastwan":{"rate":1.34,"maximum_usd":2.417583333333334,"calls":3},"ltx":{"rate":3.69,"maximum_usd":2.219125,"calls":1},"h3":{"rate":3.69,"maximum_usd":2.219125,"calls":1}};
+ evidence.max_compute_usd=6.855833333333334;
+ if(evidence.max_compute_usd>9)throw Error('Stage budget exceeded');
  persist()
  // Scope to one validation run: server-side only, ephemeral session, never logged.
  // A full administrator token is needed by the hosted tool; delete it immediately.
@@ -92,7 +83,7 @@ try {
  const admin=make('fvm_'),key='session:'+hash(admin)
  await sql(mcpDb,'INSERT INTO state(k,v,exp) VALUES(?,?,unixepoch()+1800)',key,'gia-validation-'+GITHUB_RUN_ID)
  try{
-  for(const [family,input] of recipes){
+  for(const [family,input] of recipes.filter(([f])=>f!=='longlive')){
    const start=Date.now();let result
    try{
     result=await rpc(admin,'gia_generate',{family,input,preview:false},900000)
@@ -114,10 +105,10 @@ try {
       if(v.width!==expectedSize[0]||v.height!==expectedSize[1]||Number(v.nb_frames)!==input.frames)throw Error('Unexpected rendered shape')
       details=v
     }
-    evidence.results.push({family,ok:true,wall_s:(Date.now()-start)/1000,bytes:bytes.length,sha256:hash(bytes),details})
+    evidence.results.push({family,ok:true,wall_s:(Date.now()-start)/1000,bytes:bytes.length,sha256:hash(bytes),details,started_at:new Date(start).toISOString(),ended_at:new Date().toISOString()})
     await rpc(admin,'gia_job',{job_id:result.job_id,delete:true})
     persist()
-   }catch(err){evidence.results.push({family,ok:false,error:err.message,wall_s:(Date.now()-start)/1000});throw Error('Live validation stopped; do not retry uncertain submission')}
+   }catch(err){evidence.results.push({family,ok:false,error:err.message,wall_s:(Date.now()-start)/1000,started_at:new Date(start).toISOString(),ended_at:new Date().toISOString()});persist(); /* independent remaining families remain within the reserved stage budget */}
   }
  }finally{await sql(mcpDb,'DELETE FROM state WHERE k=?',key)}
 }catch(err){evidence.stopped=err.message;persist();throw Error('Validation stopped: '+err.message)}

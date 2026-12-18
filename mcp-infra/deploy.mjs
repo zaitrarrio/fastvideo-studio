@@ -1,6 +1,6 @@
 import {readFileSync,existsSync} from 'node:fs'
 // Explicit one-off integration run; no GPU work on scheduled reconciles.
-if(process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Validate dedicated Gia endpoints once within USD 10'){
+if(process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Validate Gia live stage A within connector verified cap'){
  await import('./gia-validation.mjs');process.exit(0)
 }
 const {CF,ACCOUNT,RP,ENDPOINT}=process.env

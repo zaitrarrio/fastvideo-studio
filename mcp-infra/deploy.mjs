@@ -31,7 +31,14 @@ if(!client){
 console.log('FV> verified zone, D1 and Gia registration')
 const script='fastvideo-mcp'
 const path='/workers/scripts/'+script
-const candidate=JSON.parse(await get('candidate')||'null')
+let candidate=JSON.parse(await get('candidate')||'null')
+if(process.env.BENCHMARK==='yes'){
+ for(let i=0;i<16&&candidate?.sha!=='c0585bbc25e48e99fe7c7a009e9d99c0ab5f03a9';i++){
+  await new Promise(r=>setTimeout(r,4000))
+  candidate=JSON.parse(await get('candidate')||'null')
+ }
+ if(candidate?.sha!=='c0585bbc25e48e99fe7c7a009e9d99c0ab5f03a9')throw Error('Expected signed version absent')
+}
 const revision=candidate?.sha||'bootstrap'
 const active=await get('active')
 if(active!==revision||process.env.RECONCILE==='true'){

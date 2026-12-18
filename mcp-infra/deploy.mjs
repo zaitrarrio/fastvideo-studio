@@ -29,3 +29,34 @@ if(!client){
  await put('gia',client)
 }
 console.log('FV> verified zone, D1 and Gia registration')
+const script='fastvideo-mcp'
+const path='/workers/scripts/'+script
+const candidate=JSON.parse(await get('candidate')||'null')
+const revision=candidate?.sha||'bootstrap'
+const active=await get('active')
+if(active!==revision||process.env.RECONCILE==='true'){
+ const bindings=[
+  {type:'d1',name:'DB',id:db.uuid},
+  {type:'plain_text',name:'REV',text:revision},
+  {type:'plain_text',name:'GIA',text:client},
+  {type:'plain_text',name:'OWNER',text:'0bf634410cab38dc62db95a05fb9d3b9702f05fb39a74a764d15210c34a75107'},
+  {type:'secret_text',name:'RP',text:RP},
+  {type:'secret_text',name:'ENDPOINT',text:ENDPOINT},
+  {type:'service',name:'CONTROL',service:'fv-control-staging'}
+ ]
+ const form=new FormData()
+ form.set('metadata',JSON.stringify({main_module:'worker.mjs',compatibility_date:'2026-01-01',bindings,keep_bindings:['secret_text']}))
+ form.set('worker.mjs',new Blob([candidate?.source||readFileSync('mcp-infra/bootstrap.mjs','utf8')],{type:'application/javascript+module'}),'worker.mjs')
+ const domains=await cf('/workers/domains')
+ for(const hostname of hosts)if(domains.some(d=>d.hostname===hostname&&d.service!==script))throw Error('Conflicting domain')
+ await cf(path,'PUT',form)
+ for(const hostname of hosts)if(!domains.some(d=>d.hostname===hostname)){
+   await cf('/workers/domains','PUT',{hostname,service:script,environment:'production',zone_id:zones[0].id})
+ }
+ await put('active',revision)
+ console.log('FV> published',revision)
+}
+for(const h of hosts){
+ const r=await fetch('https://'+h+'/health').catch(()=>null)
+ console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
+}

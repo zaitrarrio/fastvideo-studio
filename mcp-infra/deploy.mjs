@@ -137,3 +137,54 @@ const checkPolicy=async()=>{
  if(ep.flashboot!=='FLASHBOOT'||ep.workers.min!==0||ep.workers.max!==1||ep.workers.idleTimeout!==5)throw Error('Policy mismatch')
 }
 await checkPolicy()
+
+// A single authorized paired trial. No background or scheduled generation.
+export async function paired({sql,cf,ENDPOINT,restURL,runpod}){
+ const base='https://api.runpod.ai/v2/'+ENDPOINT+'/'
+ const ep=await runpod(restURL)
+ const prices=(await runpod('https://api.runpod.io/v2/catalog/gpus')).gpus.filter(x=>ep.gpu.pools.includes(x.pool)&&!ep.gpu.excludedTypes?.includes(x.id)).map(x=>Number(x.price.serverless))
+ if(ep.gpu.count!==1||ep.workers.min!==0||ep.workers.max!==1||ep.workers.idleTimeout!==5||ep.flashboot!=='FLASHBOOT'||!prices.length||!prices.every(x=>x>0&&x<=3.70))throw Error('Limits changed')
+ const db=(await cf('/d1/database?name=fastvideo-blocks-state')).find(x=>x.name==='fastvideo-blocks-state')
+ const pause=ms=>new Promise(r=>setTimeout(r,ms)), start=Date.now()
+ for(const [model,frames] of [['ltx25-distill-sol-nvfp4-taehv',49],['sfwan21-1.3b',81],['ltx25-distill-dense',49],['ltx25-distill-sol',49]]){
+  if(Date.now()-start>1300000)break
+  const booked=(await cf('/d1/database/'+db.uuid+'/query','POST',{sql:"SELECT count(*) n FROM blocks WHERE status IN ('ready','dispatching','submitted') OR (status='reserved' AND warmup_at<unixepoch()+780)"}))[0].results[0].n
+  const h=await runpod(base+'health')
+  if(booked||h.jobs.inProgress||h.jobs.inQueue)break
+  const input={op:'generate',engine:'fastvideo',model,task:'t2v',width:832,height:480,frames,seed:7,prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'}
+  if(!(await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,'1') RETURNING k",'warm-pair-01:'+model)).length)continue
+  let previous=null
+  const clips=[]
+  for(let i=0;i<2;i++){
+   const t=Date.now()
+   let j=await runpod(base+'run',{input,policy:{executionTimeout:i?220000:360000,ttl:i?260000:410000}})
+   const id=j.id
+   while(['IN_QUEUE','IN_PROGRESS'].includes(j.status)){
+    if(Date.now()-t>(i?265000:415000))throw Error('Deadline')
+    await pause(800)
+    j=await runpod(base+'status/'+id)
+   }
+   const wall_s=(Date.now()-t)/1000,o=j.output||{},timings=o.timings||{}
+   const same_worker=!!j.workerId&&previous===j.workerId
+   const result={model,frames,repeat:!!i,same_worker,wall_s,execution_ms:j.executionTime,delay_ms:j.delayTime,status:j.status,estimated_execution_usd:j.executionTime*Math.max(...prices)/3600000,load_s:timings.load_s,stage_s:timings.stage_s,denoise_s:timings.denoise_s,decode_s:timings.decode_s,total_s:timings.total_s}
+   previous=j.workerId
+   if(j.status!=='COMPLETED'||j.error||o.error||o.model!==model||!o.video_url){console.log('FV> incomplete',JSON.stringify(result));break}
+   clips.push({result,url:o.video_url})
+  }
+  for(const {result,url} of clips){
+   try{
+    const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)})
+    const b=Buffer.from(await r.arrayBuffer())
+    result.mp4=r.ok&&b.length>4096&&b.subarray(4,8).toString()==='ftyp'
+   }catch{result.mp4=false}
+   console.log('FV> paired',JSON.stringify(result))
+  }
+ }
+ for(let i=0;i<15;i++){
+  await pause(5000)
+  const h=await runpod(base+'health')
+  if(!h.workers.running||i===14){console.log('FV> final health',JSON.stringify(h));break}
+ }
+}
+
+if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Measure bounded same-worker repeats for LTX and SFWAN')await paired({sql,cf,ENDPOINT,restURL,runpod})

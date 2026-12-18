@@ -33,11 +33,11 @@ const script='fastvideo-mcp'
 const path='/workers/scripts/'+script
 let candidate=JSON.parse(await get('candidate')||'null')
 if(process.env.BENCHMARK==='yes'){
- for(let i=0;i<16&&candidate?.sha!=='c0585bbc25e48e99fe7c7a009e9d99c0ab5f03a9';i++){
+ for(let i=0;i<16&&candidate?.sha!=='6c531545c981a0464c9e851462cf0b36fad85a26';i++){
   await new Promise(r=>setTimeout(r,4000))
   candidate=JSON.parse(await get('candidate')||'null')
  }
- if(candidate?.sha!=='c0585bbc25e48e99fe7c7a009e9d99c0ab5f03a9')throw Error('Expected signed version absent')
+ if(candidate?.sha!=='6c531545c981a0464c9e851462cf0b36fad85a26')throw Error('Expected signed version absent')
 }
 const revision=candidate?.sha||'bootstrap'
 const active=await get('active')

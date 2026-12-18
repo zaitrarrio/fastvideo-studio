@@ -86,11 +86,21 @@ const audit=await sql("SELECT k AS stage,v AS credits FROM state WHERE k='remain
 const jobCount=await sql("SELECT COUNT(*) n FROM state WHERE k LIKE 'job:%'")
 console.log('FV> ledger',audit[0]?.credits,jobCount[0].n)
 console.log('FV> provider health',JSON.stringify(await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())))
-for(const {k,v} of await sql("SELECT k,v FROM state WHERE k LIKE 'job:%'")){
- const meta=JSON.parse(v)
- if(meta.owner!=='benchmark'||!['ltx25-rs','longlive-rs-1.0'].includes(meta.model))continue
- const r=await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/status/'+encodeURIComponent(k.slice(4)),{headers:{Authorization:'Bearer '+RP}})
- const j=await r.json().catch(()=>({}))
- const reason=String(j.error||j.output?.error||'').replace(/https?:\S+|[\w-]{24,}/g,'[omitted]').slice(0,210)
- console.log('FV> diagnostic',meta.model,r.status,j.status,reason)
+if(candidate && active!==revision){
+ const {randomBytes,createHash}=await import('node:crypto')
+ const token='fvk_smoke.'+randomBytes(32).toString('hex')
+ await sql('INSERT OR REPLACE INTO state(k,v,exp) VALUES(?,?,unixepoch()+120)','key:smoke',createHash('sha256').update(token).digest('hex'))
+ try{
+  const host='https://'+hosts[0]
+  for(let n=0;n<20;n++){
+   if((await fetch(host+'/health').then(r=>r.json())).revision===revision)break
+   await new Promise(r=>setTimeout(r,2000))
+  }
+  for(const [model,frames,ok] of [['fastwan-1.3b',33,true],['h3-plug4',124,true],['ltx25-rs',49,false],['fastwan21-1.3b',33,false]]){
+   const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_video',arguments:{model,frames,width:832,height:480,prompt:'A sailboat',preview:true}}})
+   const {result}=await fetch(host+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'content-type':'application/json'},redirect:'error',body}).then(r=>r.json())
+   if(!result||(ok? !JSON.parse(result.content[0].text).preview:!result.isError))throw Error('Preview check failed '+model)
+  }
+  console.log('FV> shared preview and guard checks passed',revision)
+ }finally{await sql('DELETE FROM state WHERE k=?','key:smoke')}
 }

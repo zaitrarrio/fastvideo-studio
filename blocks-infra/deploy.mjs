@@ -33,6 +33,7 @@ const script='fastvideo-blocks'
 const path='/workers/scripts/'+script
 let candidate=JSON.parse(await get('candidate')||'null')
 const revision=candidate?.sha||'bootstrap'
+let checkKey
 const active=await get('active')
 if(active!==revision||process.env.RECONCILE==='true'){
  for(const statement of candidate?.schema||[])await sql(statement)
@@ -47,6 +48,7 @@ if(active!==revision||process.env.RECONCILE==='true'){
   const {randomBytes,createHash}=await import('node:crypto')
   const media=(await cf('/d1/database?name=fastvideo-mcp-state')).find(x=>x.name==='fastvideo-mcp-state')
   const secret='fvk_blocks.'+randomBytes(40).toString('hex')
+  checkKey=secret
   const digest=createHash('sha256').update(secret).digest('hex')
   bindings.push({type:'secret_text',name:'MEDIA_KEY',text:secret})
   await cf('/d1/database/'+media.uuid+'/query','POST',{sql:'INSERT OR REPLACE INTO state(k,v,exp) VALUES(?,?,unixepoch()+7776000)',params:['key:blocks',digest]})
@@ -100,7 +102,13 @@ if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
   const tools=(await rpc('tools/list')).tools
   const models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
   ensure(models.every(m=>m.offers.map(o=>o.minutes).join(',')==='25,35,65'&&m.offers.every(o=>o.warmup_credits===0&&o.warmup_seconds===300)),'Offer parity')
-  ensure(!tools.some(t=>t.name==='readiness'),'Admin only readiness')
+  ensure(!tools.some(t=>t.name==='readiness'),'Automatic readiness only')
+  ensure(models.some(m=>m.automatic_preload&&m.id==='fastwan-1.3b'),'Preload eligibility')
+  ensure(models.some(m=>m.lineage==='sfwan')&&models.some(m=>m.lineage==='longlive'&&m.commercial_blocked),'Family coverage')
+  for(const family of ['h3','ltx']){
+   const variants=JSON.parse((await rpc('tools/call',{name:'models',arguments:{family}})).content[0].text)
+   ensure(new Set(variants.map(v=>v.cost)).size===3,'Missing relative cost levels')
+  }
   console.log('FV> verified free warm-up on all three durations for',models.length,'models')
   ensure(models.find(m=>m.id==='fastwan-1.3b')?.queue_status==='sampled'&&models.find(m=>m.id==='h3-plug4')?.queue_status==='sampled'&&models.find(m=>m.id==='ltx25-rs')?.queue_status==='unsupported','Shared queue capabilities')
   ensure(models.some(m=>m.engine==='fastwan')&&models.some(m=>m.engine==='fastvideo'),'Catalog')
@@ -111,4 +119,32 @@ if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
  }
  ensure((await post('/v1/account',{})).status===401,'Revocation')
  await sql('DELETE FROM state WHERE exp>0 AND exp<unixepoch()')
+}
+if(checkKey&&process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Verify one bounded automatic preload and scale-down'){
+ const prime=async data=>{
+  const r=await fetch('https://fastvideo.gialabs.sh/internal/prime',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',authorization:'Bearer '+checkKey},body:JSON.stringify(data),signal:AbortSignal.timeout(20000)})
+  if(!r.ok)throw Error('Preload service HTTP '+r.status)
+  return r.json()
+ }
+ const pause=ms=>new Promise(r=>setTimeout(r,ms))
+ const h=await prime({health:true})
+ if(h.jobs.inQueue||h.jobs.inProgress)throw Error('Busy endpoint')
+ if((await sql("INSERT OR IGNORE INTO state(k,v) VALUES('bounded-preload-smoke','1') RETURNING k")).length){
+  const model='fastwan-1.3b'
+  let r=await prime({model})
+  for(let i=0;i<180&&r.pending;i++){
+   await pause(1800)
+   r=await prime({model,job:r.job})
+  }
+  if(r.pending)await prime({model,job:r.job,cancel:true})
+  if(!r.resident||!r.worker||r.model!==model)throw Error('Missing model readiness')
+  console.log('FV> automatic preload verified',model,r.execution_ms,r.load_s)
+  let after
+  for(let i=0;i<12;i++){
+   await pause(5000)
+   after=await prime({health:true})
+   if(!after.jobs.inProgress&&!after.jobs.inQueue&&!after.workers.running&&!after.workers.initializing)break
+  }
+  console.log('FV> scale down observation',JSON.stringify(after))
+ }
 }

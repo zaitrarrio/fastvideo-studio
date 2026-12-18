@@ -2,7 +2,7 @@ import {randomBytes,createHash} from 'node:crypto'
 import fs from 'node:fs'
 import {execFileSync} from 'node:child_process'
 const {CF,ACCOUNT,RP,GITHUB_EVENT_PATH,GITHUB_RUN_ID}=process.env
-const message='Validate Gia live stage A within connector verified cap'
+const message='Validate Gia live stage A with portable media inspection'
 if(process.env.GITHUB_EVENT_NAME!=='push'||!GITHUB_EVENT_PATH||JSON.parse(fs.readFileSync(GITHUB_EVENT_PATH)).head_commit?.message!==message||!CF||!ACCOUNT||!RP)throw Error('Validation context required')
 const root='https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT
 const expected={mcp:'ed22e702f7786f5fb075e78270bafbb872b92e1b',blocks:'fef322638c41d034f83e9af152b0622a6d81fa47'}
@@ -12,7 +12,7 @@ if((await cf('/workers/subdomain')).subdomain!=='maximalize')throw Error('Wrong 
 const db=async name=>(await cf('/d1/database?name='+name)).find(x=>x.name===name).uuid
 const [mcpDb,blocksDb]=await Promise.all([db('fastvideo-mcp-state'),db('fastvideo-blocks-state')])
 const sql=async(id,sql,...params)=>(await cf('/d1/database/'+id+'/query',{sql,params}))[0].results
-const marker='gia-dedicated-validation:20261218:live-a'
+const marker='gia-dedicated-validation:20261218:live-a-v2'
 if(!(await sql(mcpDb,"INSERT OR IGNORE INTO state(k,v) VALUES(?,?) RETURNING k",marker,String(GITHUB_RUN_ID))).length)throw Error('Validation already claimed; no duplicate GPU work')
 const evidence={revision:expected,discovery:{},pricing:{},results:[],budget_usd:10,stage:'A',started_at:new Date().toISOString()}
 fs.mkdirSync('evidence',{recursive:true})
@@ -34,6 +34,18 @@ async function rpc(token,name,args,timeout=20000){
  const result=(await res.json()).result
  if(!result||result.isError)throw Error('MCP tool rejected: '+name)
  return JSON.parse(result.content[0].text)
+}
+function inspectMp4(buf){
+ const boxes=(start,end)=>{const arr=[];for(let i=start;i+8<=end;){let sz=buf.readUInt32BE(i),header=8;const type=buf.toString('ascii',i+4,i+8);if(sz===1){if(i+16>end)throw Error('MP4 box');sz=Number(buf.readBigUInt64BE(i+8));header=16}if(sz===0)sz=end-i;if(sz<header||i+sz>end)throw Error('MP4 invalid box size');arr.push({type,start:i+header,end:i+sz});i+=sz}return arr};
+ const child=(box,name)=>boxes(box.start,box.end).find(b=>b.type===name);
+ const moov=boxes(0,buf.length).find(b=>b.type==='moov');if(!moov)throw Error('MP4 no moov');
+ for(const trak of boxes(moov.start,moov.end).filter(b=>b.type==='trak')){
+ const mdia=child(trak,'mdia'),hdlr=mdia&&child(mdia,'hdlr');if(!hdlr||buf.toString('ascii',hdlr.start+8,hdlr.start+12)!=='vide')continue;
+ const tk=child(trak,'tkhd'),md=child(mdia,'mdhd'),minf=child(mdia,'minf'),table=minf&&child(minf,'stbl'),stsz=table&&child(table,'stsz');
+ if(!tk||!md||!stsz)throw Error('MP4 lacks track metadata');
+ const v=buf[md.start];const time=buf.readUInt32BE(md.start+(v===1?20:12));const duration=v===1?Number(buf.readBigUInt64BE(md.start+24)):buf.readUInt32BE(md.start+16);const frames=buf.readUInt32BE(stsz.start+8);
+ return {width:buf.readUInt32BE(tk.end-8)/65536,height:buf.readUInt32BE(tk.end-4)/65536,nb_frames:frames,duration:duration/time,r_frame_rate:frames*time/duration,validation:'ISO-BMFF track metadata'};
+ }throw Error('MP4 missing video track')
 }
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const ids={fastwan:'fc93bc4l68gpn4',ltx:'ig73fevadbqiec',h3:'2o8a0wyvskiq8i',longlive:'79btdhjukyblis'}
@@ -79,7 +91,7 @@ try {
  persist()
  // Scope to one validation run: server-side only, ephemeral session, never logged.
  // A full administrator token is needed by the hosted tool; delete it immediately.
- execFileSync('ffprobe',['-version'],{stdio:'ignore'});
+ // Artifact validation falls back to an ISO-BMFF container parser when ffprobe is absent.
  const admin=make('fvm_'),key='session:'+hash(admin)
  await sql(mcpDb,'INSERT INTO state(k,v,exp) VALUES(?,?,unixepoch()+1800)',key,'gia-validation-'+GITHUB_RUN_ID)
  try{
@@ -100,7 +112,7 @@ try {
     }else{
       if(bytes.subarray(4,8).toString()!=='ftyp')throw Error('Not MP4')
       const f='evidence/'+family+'.mp4';fs.writeFileSync(f,bytes)
-      const v=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,nb_frames,r_frame_rate,duration','-of','json',f])).streams[0]
+      let v;try{v=JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,nb_frames,r_frame_rate,duration','-of','json',f])).streams[0]}catch{v=inspectMp4(bytes)}
       const expectedSize={fastwan:[480,272],ltx:[832,480],h3:[832,480],longlive:[1280,704]}[family]
       if(v.width!==expectedSize[0]||v.height!==expectedSize[1]||Number(v.nb_frames)!==input.frames)throw Error('Unexpected rendered shape')
       details=v

@@ -75,3 +75,7 @@ if(process.env.BENCHMARK==='yes' && candidate){
  const after=await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())
  console.log('FV> after',JSON.stringify(after))
 }
+const audit=await sql("SELECT k AS stage,v AS credits FROM state WHERE k='remaining'")
+const jobCount=await sql("SELECT COUNT(*) n FROM state WHERE k LIKE 'job:%'")
+console.log('FV> ledger',audit[0]?.credits,jobCount[0].n)
+console.log('FV> provider health',JSON.stringify(await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())))

@@ -71,3 +71,7 @@ if(candidate&&process.env.BENCHMARK==='yes'){
  const {benchmark}=await import('./benchmark.mjs')
  await benchmark({sql,put,hosts,revision})
 }
+if(process.env.BENCHMARK==='yes' && candidate){
+ const after=await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())
+ console.log('FV> after',JSON.stringify(after))
+}

@@ -66,3 +66,8 @@ if(!candidate){
  const d=await cf('/workers/domains')
  console.log('FV> domains',JSON.stringify(d.filter(x=>hosts.includes(x.hostname)).map(x=>[x.hostname,x.service,x.environment])))
 }
+await sql("DELETE FROM state WHERE exp>0 AND exp<unixepoch()")
+if(candidate&&process.env.BENCHMARK==='yes'){
+ const {benchmark}=await import('./benchmark.mjs')
+ await benchmark({sql,put,hosts,revision})
+}

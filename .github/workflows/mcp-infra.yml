@@ -1,0 +1,46 @@
+name: FastVideo MCP infrastructure
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mcp-infra.yml','mcp-infra/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fastvideo-mcp-infra
+  cancel-in-progress: false
+jobs:
+  infrastructure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check vault-backed provider access
+        env:
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RP: ${{ secrets.RUNPOD_API_KEY }}
+          ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
+        run: |
+          node --input-type=module <<'JS'
+          const {CF,ACCOUNT,RP,ENDPOINT}=process.env
+          const read=async(url,key)=>{let r=await fetch(url,{headers:{Authorization:'Bearer '+key},redirect:'error'});let j=await r.json().catch(()=>null);return j?.result??(r.ok?j:null)??{status:r.status}}
+          const api='https://api.cloudflare.com/client/v4'
+          const zones=await read(api+'/zones?name=gialabs.sh',CF)
+          console.log('FV> zone',Array.isArray(zones)?zones.map(x=>[x.name,x.status,x.account.id===ACCOUNT]):zones.status)
+          const root=api+'/accounts/'+(zones?.[0]?.account.id||ACCOUNT)
+          console.log('FV> subdomain',await read(root+'/workers/subdomain',CF))
+          const dom=await read(root+'/workers/domains',CF)
+          console.log('FV> existing',Array.isArray(dom)?dom.filter(x=>x.hostname.includes('fastvideo')).map(x=>[x.hostname,x.service]):dom.status)
+          const rp='https://api.runpod.io/v2/'
+          const ep=await read(rp+'serverless',RP)
+          console.log('FV> endpoints',Array.isArray(ep)?ep.map(x=>[x.name,x.id===ENDPOINT,x.workers,x.gpu?.pools,x.timeout]):Object.keys(ep),ep.status)
+          console.log('FV> health',ENDPOINT?await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health',RP):'missing')
+          const pods=await read(rp+'pods',RP)
+          console.log('FV> pods',Array.isArray(pods)?pods.map(x=>[x.desiredStatus,x.costPerHr]):pods.status)
+          const gia=await fetch('https://auth.gia.sh/.well-known/openid-configuration').catch(()=>null)
+          console.log('FV> identity',gia?.status,(await gia?.json().catch(()=>null))?.issuer)
+          JS

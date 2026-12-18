@@ -20,6 +20,10 @@ export async function benchmark({sql,put,hosts,revision}){
  let current
  try{
   for(const h of [client,ops]){
+   for(let retry=0;retry<12;retry++){
+    if((await fetch(h+'/health').then(r=>r.json())).revision===revision)break
+    await pause(2500)
+   }
    const health=await fetch(h+'/health').then(r=>r.json())
    ensure(health.revision===revision,'Revision mismatch')
    ensure((await fetch(h+'/mcp',{method:'POST'})).status===401,'anonymous access')

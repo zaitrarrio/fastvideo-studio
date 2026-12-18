@@ -104,3 +104,21 @@ if(candidate && active!==revision){
   console.log('FV> shared preview and guard checks passed',revision)
  }finally{await sql('DELETE FROM state WHERE k=?','key:smoke')}
 }
+if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Check one bounded RunPod warm job'){
+ const api=async(path,body)=>fetch('https://api.runpod.'+path,{headers:{Authorization:'Bearer '+RP,'content-type':'application/json'},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined}).then(r=>r.json())
+ const ep=(await api('io/v2/serverless')).endpoints.find(x=>x.id===ENDPOINT)
+ const prices=(await api('io/v2/catalog/gpus')).gpus.filter(x=>ep.gpu.pools.includes(x.pool)&&!ep.gpu.excludedTypes?.includes(x.id)).map(x=>Number(x.price.serverless))
+ console.log('FV> preflight',ep.workers.max,ep.workers.idleTimeout,Math.max(...prices))
+ if(ep.gpu.count!==1||ep.workers.max!==1||ep.workers.min!==0||ep.workers.idleTimeout>5||!prices.length||!prices.every(p=>p>0&&p<=3.70))throw Error('Worker limits')
+ const base='ai/v2/'+ENDPOINT+'/'
+ const h=await api(base+'health')
+ if(h.jobs.inQueue||h.jobs.inProgress)throw Error('Busy')
+ if((await sql("INSERT OR IGNORE INTO state(k,v) VALUES('preload-check-1','1') RETURNING k")).length){
+  let j=await api(base+'run',{input:{op:'warm',engine:'fastwan',model:'fastwan-1.3b'},policy:{executionTimeout:420000,ttl:480000}})
+  for(let n=0;n<165&&['IN_QUEUE','IN_PROGRESS'].includes(j.status);n++){
+   await new Promise(r=>setTimeout(r,3000));j=await api(base+'status/'+j.id)
+  }
+  const o=j.output||{},c=o.sidecars?.fastwan||{}
+  console.log('FV> warm check',j.status,j.executionTime,!!j.workerId,o.op,o.model,o.load_s,c.alive,c.ready_s,c.variant,!!c.pid)
+ }
+}

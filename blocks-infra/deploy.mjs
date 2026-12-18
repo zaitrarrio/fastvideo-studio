@@ -33,9 +33,10 @@ const script='fastvideo-blocks'
 const path='/workers/scripts/'+script
 let candidate=JSON.parse(await get('candidate')||'null')
 const revision=candidate?.sha||'bootstrap'
+const verifyWarm=process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Verify one bounded automatic preload and scale-down'
 let checkKey
 const active=await get('active')
-if(active!==revision||process.env.RECONCILE==='true'){
+if(active!==revision||verifyWarm||process.env.RECONCILE==='true'){
  for(const statement of candidate?.schema||[])await sql(statement)
  const bindings=[
   {type:'d1',name:'DB',id:db.uuid},
@@ -76,7 +77,7 @@ for(const h of hosts){
  const r=await fetch('https://'+h+'/health').catch(()=>null)
  console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
 }
-if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
+if(candidate&&(active!==revision||verifyWarm||process.env.RECONCILE==='true')){
  const host='https://'+hosts[0]
  const {randomBytes,createHash,randomUUID}=await import('node:crypto')
  const id=randomUUID(),token='fbk_'+randomBytes(24).toString('hex')
@@ -100,7 +101,13 @@ if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
   const rpc=async(method,params={})=>(await post('/mcp',{jsonrpc:'2.0',method,id:1,params}).then(r=>r.json())).result
   ensure((await rpc('initialize',{protocolVersion:'2025-06-18'})).serverInfo.name==='fastvideo-blocks','MCP initialization')
   const tools=(await rpc('tools/list')).tools
-  const models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
+  let models
+  for(let i=0;i<10;i++){
+   models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
+   if(models.some(m=>m.automatic_preload))break
+   await new Promise(r=>setTimeout(r,2000))
+  }
+  console.log('FV> model visibility',models.length,models.filter(m=>m.automatic_preload).length,models.find(m=>m.id==='fastwan-1.3b')?.lineage)
   ensure(models.every(m=>m.offers.map(o=>o.minutes).join(',')==='25,35,65'&&m.offers.every(o=>o.warmup_credits===0&&o.warmup_seconds===300)),'Offer parity')
   ensure(!tools.some(t=>t.name==='readiness'),'Automatic readiness only')
   ensure(models.some(m=>m.automatic_preload&&m.id==='fastwan-1.3b'),'Preload eligibility')

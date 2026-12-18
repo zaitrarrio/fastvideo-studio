@@ -60,6 +60,13 @@ if(active!==revision||process.env.RECONCILE==='true'){
  for(const hostname of hosts)if(!domains.some(d=>d.hostname===hostname)){
    await cf('/workers/domains','PUT',{hostname,service:script,environment:'production',zone_id:zones[0].id})
  }
+ if(candidate&&candidate.source.includes('async scheduled(')){
+  const schedules=(await cf(path+'/schedules')).schedules||[]
+  if(!schedules.some(t=>t.cron==='* * * * *')){
+   await cf(path+'/schedules','PUT',[...schedules.map(({cron})=>({cron})),{cron:'* * * * *'}])
+  }
+  console.log('FV> scheduled hold release and job settlement')
+ }
  await put('active',revision)
  console.log('FV> published',revision)
 }
@@ -83,6 +90,7 @@ if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
  try{
   await sql("INSERT INTO tokens VALUES(?,?,?,unixepoch()+120)",id,id,digest)
   const account=await post('/v1/account',{}).then(r=>r.json())
+  ensure(account.block_minutes?.join(',')==='25,35,65'&&account.warmup_seconds===300&&account.warmup_credits===0&&account.held_credits===0,'Free warm-up')
   ensure(account.id===id&&account.balance===0,'Account check')
   ensure((await post('/v1/monitor',{})).status===403,'Role check')
   const login=await fetch(host+'/login',{redirect:'manual'})
@@ -91,6 +99,9 @@ if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
   ensure((await rpc('initialize',{protocolVersion:'2025-06-18'})).serverInfo.name==='fastvideo-blocks','MCP initialization')
   const tools=(await rpc('tools/list')).tools
   const models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
+  ensure(models.every(m=>m.offers.map(o=>o.minutes).join(',')==='25,35,65'&&m.offers.every(o=>o.warmup_credits===0&&o.warmup_seconds===300)),'Offer parity')
+  ensure(!tools.some(t=>t.name==='readiness'),'Admin only readiness')
+  console.log('FV> verified free warm-up on all three durations for',models.length,'models')
   ensure(models.find(m=>m.id==='fastwan-1.3b')?.queue_status==='sampled'&&models.find(m=>m.id==='h3-plug4')?.queue_status==='sampled'&&models.find(m=>m.id==='ltx25-rs')?.queue_status==='unsupported','Shared queue capabilities')
   ensure(models.some(m=>m.engine==='fastwan')&&models.some(m=>m.engine==='fastvideo'),'Catalog')
   console.log('FV> verified Blocks API and MCP',revision,tools.length,'customer tools',models.length,'models',models.filter(m=>m.engine==='fastwan').map(m=>m.id))

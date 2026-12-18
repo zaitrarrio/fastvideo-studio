@@ -1,0 +1,32 @@
+name: FastVideo MCP usage check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mcp-usage.yml']
+permissions:
+  contents: read
+jobs:
+  usage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Read Studio queue state and billing only
+        env:
+          RP: ${{ secrets.RUNPOD_API_KEY }}
+          ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
+        run: |
+          node --input-type=module <<'JS'
+          const {RP,ENDPOINT}=process.env
+          const read=async url=>{
+           const r=await fetch(url,{headers:{Authorization:'Bearer '+RP},redirect:'error'})
+           if(!r.ok)return {http:r.status}
+           return r.json()
+          }
+          const h=await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
+          console.log('FV> serverless',JSON.stringify(h))
+          const start=new Date(Date.now()-3600000).toISOString()
+          const b=await read('https://api.runpod.io/v2/billing/serverless?bucketSize=hour&startTime='+encodeURIComponent(start))
+          console.log('FV> billing buckets (shared endpoint, may lag)',b.http||JSON.stringify(b.records?.filter(r=>r.serverlessId===ENDPOINT).map(r=>[r.startTime,r.totalAmount])))
+          JS

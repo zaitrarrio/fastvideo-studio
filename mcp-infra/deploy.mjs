@@ -104,7 +104,7 @@ if(candidate && active!==revision){
   console.log('FV> shared preview and guard checks passed',revision)
  }finally{await sql('DELETE FROM state WHERE k=?','key:smoke')}
 }
-if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Check one bounded RunPod warm job'){
+if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Check bounded SFWAN and LTX recipes'){
  const api=async(path,body)=>fetch('https://api.runpod.'+path,{headers:{Authorization:'Bearer '+RP,'content-type':'application/json'},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined}).then(r=>r.json())
  const ep=(await api('io/v2/serverless')).endpoints.find(x=>x.id===ENDPOINT)
  const prices=(await api('io/v2/catalog/gpus')).gpus.filter(x=>ep.gpu.pools.includes(x.pool)&&!ep.gpu.excludedTypes?.includes(x.id)).map(x=>Number(x.price.serverless))
@@ -113,12 +113,21 @@ if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_E
  const base='ai/v2/'+ENDPOINT+'/'
  const h=await api(base+'health')
  if(h.jobs.inQueue||h.jobs.inProgress)throw Error('Busy')
- if((await sql("INSERT OR IGNORE INTO state(k,v) VALUES('preload-check-1','1') RETURNING k")).length){
-  let j=await api(base+'run',{input:{op:'warm',engine:'fastwan',model:'fastwan-1.3b'},policy:{executionTimeout:420000,ttl:480000}})
-  for(let n=0;n<165&&['IN_QUEUE','IN_PROGRESS'].includes(j.status);n++){
+ for(const [model,frames] of [['sfwan21-1.3b',81],['ltx25-distill-sol',49],['ltx25-distill-dense',49],['ltx25-distill-sol-nvfp4-taehv',49]]){
+  if(!(await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,'1') RETURNING k",'family-check-1:'+model)).length)continue
+  const start=Date.now()
+  let j=await api(base+'run',{input:{op:'generate',engine:'fastvideo',model,task:'t2v',width:832,height:480,frames,seed:7,prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'},policy:{executionTimeout:360000,ttl:440000}})
+  for(let n=0;n<148&&['IN_QUEUE','IN_PROGRESS'].includes(j.status);n++){
    await new Promise(r=>setTimeout(r,3000));j=await api(base+'status/'+j.id)
   }
-  const o=j.output||{},c=o.sidecars?.fastwan||{}
-  console.log('FV> warm check',j.status,j.executionTime,!!j.workerId,o.op,o.model,o.load_s,c.alive,c.ready_s,c.variant,!!c.pid)
+  const o=j.output||{}
+  let bytes=0
+  if(o.video_url&&o.model===model&&j.status==='COMPLETED'&&!o.error){
+   const r=await fetch(o.video_url,{redirect:'error',signal:AbortSignal.timeout(30000)})
+   const b=Buffer.from(await r.arrayBuffer())
+   if(r.ok&&b.subarray(4,8).toString()==='ftyp')bytes=b.length
+  }
+  console.log('FV> recipe',JSON.stringify({model,frames,status:j.status,bytes,wall_s:(Date.now()-start)/1000,execution_ms:j.executionTime,estimated_execution_usd:j.executionTime*Math.max(...prices)/3600000,load_s:o.timings?.load_s}))
+  if(!['COMPLETED','FAILED','TIMED_OUT'].includes(j.status))break
  }
 }

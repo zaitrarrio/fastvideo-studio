@@ -36,5 +36,7 @@ jobs:
           for(const g of cat.gpus.filter(g=>ep.gpu.pools.includes(g.pool)&&!ep.gpu.excludedTypes?.includes(g.id)))console.log('FV> GPU',g.id,g.name,g.memory,g.price.serverless)
           console.log('FV> bill hardware',JSON.stringify(b.records?.filter(r=>r.serverlessId===ENDPOINT).map(r=>[r.gpuTypeId,r.gpuType,r.gpuCount,r.startTime,r.totalAmount])))
           const workers=await read('https://api.runpod.io/v2/serverless/'+ENDPOINT+'/workers')
-          for(const w of workers.workers||[])console.log('FV> worker',w.gpuCount,w.gpuTypeId,w.status,w.isStale,w.startedAt,w.uptimeSeconds)
+          const safeImage=s=>/^ghcr\.io\/zaitrarrio\/[a-zA-Z0-9:_.@-]+$/.test(s)?s:'unverified'
+          console.log('FV> endpoint image',safeImage(ep.image))
+          for(const w of workers.workers||[])console.log('FV> worker',w.gpuTypeId,w.status,safeImage(w.image))
           JS

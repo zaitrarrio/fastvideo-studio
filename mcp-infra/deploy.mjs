@@ -49,7 +49,9 @@ if(active!==revision||process.env.RECONCILE==='true'){
   {type:'plain_text',name:'OWNER',text:'0bf634410cab38dc62db95a05fb9d3b9702f05fb39a74a764d15210c34a75107'},
   {type:'secret_text',name:'RP',text:RP},
   {type:'secret_text',name:'ENDPOINT',text:ENDPOINT},
-  {type:'service',name:'CONTROL',service:'fv-control-staging'}
+  {type:'service',name:'CONTROL',service:'fv-control-staging'},
+  {type:'service',name:'GIA_MEDIA',service:'text-encoding-gateway',entrypoint:'McpMediaService'},
+  {type:'r2_bucket',name:'GIA_MEDIA_OUTPUTS',bucket_name:'fastvideo-studio'}
  ]
  const form=new FormData()
  form.set('metadata',JSON.stringify({main_module:'worker.mjs',compatibility_date:'2026-01-01',bindings,keep_bindings:['secret_text']}))
@@ -188,3 +190,4 @@ export async function paired({sql,cf,ENDPOINT,restURL,runpod}){
 }
 
 if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Measure paired LTX and SFWAN jobs with POST')await paired({sql,cf,ENDPOINT,restURL,runpod})
+

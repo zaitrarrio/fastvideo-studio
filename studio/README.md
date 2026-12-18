@@ -254,3 +254,10 @@ every size it visits.
   R2 lifecycle rule.
 - The `op: info` panel renders whatever keys the worker returns; the exact
   shape is the worker's.
+
+
+## Dedicated Gia video endpoints
+
+Open /gia.html from Studio's top bar. Native FastWan (including embeddings), H3, LTX and LongLive are explicitly separate from serverless/pod queues. The dedicated API uses the existing Studio token and same-origin rules. GET /api/gia/catalog discovers configuration and limits. POST /api/gia/{family} accepts native prompt, frame, seed, model or embedding format fields; POST /api/gia/{family}/prepare performs a readiness check. FastWan can return NDJSON progress/chunks with Accept: application/x-ndjson. LongLive 202 returns a signed /longlive/jobs/... path; GET /api/gia plus that path to poll. Never POST again on timeout. No cancellation contract is advertised.
+
+Deploy the text-encoder-rs gateway's StudioMediaService and McpMediaService named entrypoints first. Deploy Studio next, including its GIA_MEDIA binding; the hosted MCP reconciler requires its private GIA_MEDIA binding and GIA_MEDIA_OUTPUTS R2 bucket. Do not set a public bypass token or expose service bindings to unrelated workers. The legacy queue and paid reservations retain their existing contract.

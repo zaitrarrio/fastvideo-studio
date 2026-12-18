@@ -50,6 +50,7 @@ export async function benchmark({sql,put,hosts,revision}){
   console.log('FV> before',JSON.stringify(health))
   ensure(!health.jobs.inProgress&&!health.jobs.inQueue,'Queue busy')
   const plan=['fastwan21-1.3b','fastwan21-1.3b','fastwan-1.3b']
+  console.log('FV> preflight complete, version',revision)
   for(const [i,model] of plan.entries()){
    if(!Number((await sql("SELECT v FROM state WHERE k='remaining'"))[0].v))break
    if(i===1&&results[0]?.status!=='COMPLETED')continue

@@ -152,12 +152,12 @@ export async function paired({sql,cf,ENDPOINT,restURL,runpod}){
   const h=await runpod(base+'health')
   if(booked||h.jobs.inProgress||h.jobs.inQueue)break
   const input={op:'generate',engine:'fastvideo',model,task:'t2v',width:832,height:480,frames,seed:7,prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'}
-  if(!(await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,'1') RETURNING k",'warm-pair-01:'+model)).length)continue
+  if(!(await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,'1') RETURNING k",'warm-pair-02:'+model)).length)continue
   let previous=null
   const clips=[]
   for(let i=0;i<2;i++){
    const t=Date.now()
-   let j=await runpod(base+'run',{input,policy:{executionTimeout:i?220000:360000,ttl:i?260000:410000}})
+   let j=await fetch(base+'run',{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+RP,'content-type':'application/json'},body:JSON.stringify({input,policy:{executionTimeout:i?220000:360000,ttl:i?260000:410000}})}).then(r=>{if(!r.ok)throw Error('Run HTTP '+r.status);return r.json()})
    const id=j.id
    while(['IN_QUEUE','IN_PROGRESS'].includes(j.status)){
     if(Date.now()-t>(i?265000:415000))throw Error('Deadline')
@@ -187,4 +187,4 @@ export async function paired({sql,cf,ENDPOINT,restURL,runpod}){
  }
 }
 
-if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Measure bounded same-worker repeats for LTX and SFWAN')await paired({sql,cf,ENDPOINT,restURL,runpod})
+if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Measure paired LTX and SFWAN jobs with POST')await paired({sql,cf,ENDPOINT,restURL,runpod})

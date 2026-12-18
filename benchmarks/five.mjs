@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import {execFileSync as exec} from 'node:child_process'
 import {createHash} from 'node:crypto'
+const extra=process.env.BATCH==='20'
 const {RP,ENDPOINT,CF,ACCOUNT,BATCH,GITHUB_EVENT_PATH,GITHUB_RUN_ID}=process.env
-if(!GITHUB_EVENT_PATH||JSON.parse(fs.readFileSync(GITHUB_EVENT_PATH)).head_commit?.message!=='Run five-second cold and warm pairs'||!RP||!ENDPOINT||!CF||!ACCOUNT)throw Error('Missing benchmark context')
+if(!GITHUB_EVENT_PATH||JSON.parse(fs.readFileSync(GITHUB_EVENT_PATH)).head_commit?.message!==(extra?'Benchmark remaining eligible H3 text variants within the shared spend cap':'Run five-second cold and warm pairs')||!RP||!ENDPOINT||!CF||!ACCOUNT)throw Error('Missing benchmark context')
 const dir='evidence'
 fs.mkdirSync(dir,{recursive:true})
 const plan=[
@@ -389,8 +390,13 @@ const ep=await rest('serverless/'+ENDPOINT)
 const rates=(await rest('catalog/gpus')).gpus.filter(g=>ep.gpu.pools.includes(g.pool)&&!ep.gpu.excludedTypes?.includes(g.id)).map(g=>Number(g.price.serverless))
 const price=Math.max(...rates)
 if(!rates.length||!rates.every(x=>x>0&&x<=3.70)||ep.workers.min!==0||ep.workers.max!==1||ep.gpu.count!==1||ep.workers.idleTimeout!==5||ep.flashboot!=='FLASHBOOT')throw Error('Provider caps changed')
-const key='five-second-20261217-v1'
-await sql(audit,"INSERT OR IGNORE INTO state(k,v) VALUES(?,'11000')",key)
+const original='five-second-20261217-v1'
+const key=extra?original+':h3text':original
+if(extra){
+ const previous=(await sql(audit,'SELECT v FROM state WHERE k=?',original))[0]
+ if(!previous||Number(previous.v)!==188)throw Error('Recheck cumulative budget')
+}
+await sql(audit,"INSERT OR IGNORE INTO state(k,v) VALUES(?,?)",key,extra?'1500':'11000')
 const left=async()=>Number((await sql(audit,'SELECT v FROM state WHERE k=?',key))[0].v)
 const cmd=(...args)=>exec('ffmpeg',['-nostdin','-loglevel','error','-y',...args],{stdio:'pipe',timeout:90000})
 const meta=file=>JSON.parse(exec('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,nb_frames,duration,r_frame_rate','-of','json',file])).streams[0]
@@ -411,7 +417,7 @@ function inputs(task){
 const checks=[]
 async function pair(spec){
  const [model,engine,task,width,height,frames,fps]=spec
- const marker=key+':'+model
+ const marker=original+':'+model
  const budget=await left()
  if(budget<240)return
  const active=await sql(blocks,"SELECT count(*) n FROM blocks WHERE status IN ('ready','dispatching','submitted') OR (status='reserved' AND warmup_at<unixepoch()+1800)")
@@ -470,7 +476,8 @@ async function pair(spec){
  fs.writeFileSync(dir+'/results.json',JSON.stringify(checks,null,2))
  console.log('FV> budget seconds',await left())
 }
-for(const spec of plan.slice(batch*2,batch*2+2))await pair(spec)
+const todo=extra?['h3-lightx2v-turbo','fasth3-trim-nvfp4','fasth3-v2-nvfp4'].map(m=>plan.find(spec=>spec[0]===m)):plan.slice(batch*2,batch*2+2)
+for(const spec of todo)await pair(spec)
 if(checks.length){
  for(let i=0;i<15;i++){
   const h=await api('health')

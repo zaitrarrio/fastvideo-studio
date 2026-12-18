@@ -5,8 +5,8 @@ function ensure(ok,msg){if(!ok)throw Error(msg)}
 export async function benchmark({sql,put,hosts,revision}){
  const token='test_'+randomBytes(32).toString('hex'),key='test:'+createHash('sha256').update(token).digest('hex')
  const [client,ops]=hosts.map(h=>'https://'+h)
- await sql('INSERT INTO state(k,v,exp) VALUES(?,?,unixepoch()+1800)',key,'benchmark')
- await sql("INSERT OR IGNORE INTO state(k,v) VALUES('remaining','3')")
+ await sql('INSERT INTO state(k,v,exp) VALUES(?,?,unixepoch()+2600)',key,'benchmark')
+ await sql("INSERT OR IGNORE INTO state(k,v) VALUES('comparison','4')")
  let id=0
  async function rpc(host,method,params={}){
   const r=await fetch(host+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify({id:++id,jsonrpc:'2.0',method,params}),signal:AbortSignal.timeout(35000),redirect:'error'})
@@ -45,24 +45,25 @@ export async function benchmark({sql,put,hosts,revision}){
   const perf=await tool(ops,'endpoint_performance')
   console.log('FV> rate',JSON.stringify(perf.price))
   ensure(perf.price.usd_hour<=3.70&&perf.price.timeout_ms<=1800000&&perf.price.idle_s<=5,'Pricing guard')
-  const models=await tool(client,'list_models',{performance:'fast',task:'t2v'})
+  const models=await tool(client,'list_models',{})
   const health=await tool(ops,'endpoint_health')
   console.log('FV> before',JSON.stringify(health))
   ensure(!health.jobs.inProgress&&!health.jobs.inQueue,'Queue busy')
-  const plan=['fastwan21-1.3b','fastwan21-1.3b','fastwan-1.3b']
+  const plan=['fastwan-1.3b','ltx25-rs','h3-plug4','longlive-rs-1.0']
   console.log('FV> preflight complete, version',revision)
   for(const [i,model] of plan.entries()){
-   if(!Number((await sql("SELECT v FROM state WHERE k='remaining'"))[0].v))break
-   if(i===1&&results[0]?.status!=='COMPLETED')continue
+   if(!Number((await sql("SELECT v FROM state WHERE k='comparison'"))[0].v))break
+
    ensure(models.some(m=>m.id===model),'Model classification')
    const info=await tool(client,'get_model',{model})
-   const args={model,width:832,height:480,frames:33,seed:7,task:'t2v',prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'}
+   const args={model,width:832,height:480,frames:[33,49,124,237][i],seed:7,task:info.tasks[0],prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'}
    const preview=await tool(client,'generate_video',args)
    ensure(preview.preview&&preview.input.engine===info.engine,'preview')
    const quote=await tool(client,'estimate_cost',{seconds:480})
    ensure(quote.estimated_usd<0.51,'Quote')
    const start=Date.now()
-   current=(await tool(client,'generate_video',{...args,preview:false})).job_id
+   try{current=(await tool(client,'generate_video',{...args,preview:false})).job_id}
+   catch(error){console.log('FV> submission failed',model,error.message.slice(0,90));break}
    console.log('FV> submitted',i,model)
    let job
    do{

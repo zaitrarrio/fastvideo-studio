@@ -67,3 +67,36 @@ for(const h of hosts){
  const r=await fetch('https://'+h+'/health').catch(()=>null)
  console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
 }
+if(candidate){
+ const host='https://'+hosts[0]
+ const {randomBytes,createHash,randomUUID}=await import('node:crypto')
+ const id=randomUUID(),token='fbk_'+randomBytes(24).toString('hex')
+ const digest=createHash('sha256').update(token).digest('hex')
+ const ensure=(ok,msg)=>{if(!ok)throw Error(msg)}
+ const post=async(path,data)=>fetch(host+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(data),redirect:'error'})
+ for(let n=0;n<15;n++){
+  if((await fetch(host+'/health').then(r=>r.json())).revision===revision)break
+  await new Promise(r=>setTimeout(r,2000))
+ }
+ ensure((await fetch(host+'/health').then(r=>r.json())).revision===revision,'Outdated revision')
+ await sql("INSERT INTO accounts(id) VALUES(?)",id)
+ try{
+  await sql("INSERT INTO tokens VALUES(?,?,?,unixepoch()+120)",id,id,digest)
+  const account=await post('/v1/account',{}).then(r=>r.json())
+  ensure(account.id===id&&account.balance===0,'Account check')
+  ensure((await post('/v1/monitor',{})).status===403,'Role check')
+  const login=await fetch(host+'/login',{redirect:'manual'})
+  ensure(new URL(login.headers.get('location')).origin==='https://auth.gia.sh','Identity routing')
+  const rpc=async(method,params={})=>(await post('/mcp',{jsonrpc:'2.0',method,id:1,params}).then(r=>r.json())).result
+  ensure((await rpc('initialize',{protocolVersion:'2025-06-18'})).serverInfo.name==='fastvideo-blocks','MCP initialization')
+  const tools=(await rpc('tools/list')).tools
+  const models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
+  ensure(models.some(m=>m.engine==='fastwan')&&models.some(m=>m.engine==='fastvideo'),'Catalog')
+  console.log('FV> verified Blocks API and MCP',revision,tools.length,'customer tools',models.length,'models',models.filter(m=>m.engine==='fastwan').map(m=>m.id))
+ }finally{
+  await sql('DELETE FROM tokens WHERE id=?',id)
+  await sql('DELETE FROM accounts WHERE id=?',id)
+ }
+ ensure((await post('/v1/account',{})).status===401,'Revocation')
+ await sql('DELETE FROM state WHERE exp>0 AND exp<unixepoch()')
+}

@@ -6,12 +6,7 @@ compatibility_date = "2025-10-01"
 
 # Variables and secrets added in the dashboard survive a `wrangler deploy`.
 # Without this, every deploy replaces the dashboard's plain-text variables
-# with the [[services]]
-binding = "GIA_MEDIA"
-service = "text-encoding-gateway"
-entrypoint = "StudioMediaService"
-
-[vars] table (2026-11-20: the Cloudflare Stream account id and token,
+# with the [vars] table (2026-11-20: the Cloudflare Stream account id and token,
 # added in the dashboard as variables, were wiped by the next deploy).
 # Secrets (`wrangler secret put`, or the dashboard's Secret type) always
 # survive; the Stream token belongs in one.
@@ -29,6 +24,11 @@ not_found_handling = "none"
 [[r2_buckets]]
 binding = "UPLOADS"
 bucket_name = "fastvideo-studio"
+
+[[services]]
+binding = "GIA_MEDIA"
+service = "text-encoding-gateway"
+entrypoint = "StudioMediaService"
 
 [vars]
 # Shown in the header next to the endpoint status.

@@ -21,7 +21,7 @@ jobs:
           const {RP,ENDPOINT}=process.env
           const read=async url=>{
            const r=await fetch(url,{headers:{Authorization:'Bearer '+RP},redirect:'error'})
-           if(!r.ok){const d=await r.json().catch(()=>({}));console.log('FV> billing response',r.status,JSON.stringify(d?.error?.message||d?.message||d?.errors?.[0]?.message||Object.keys(d)).slice(0,280));return {http:r.status}}
+           if(!r.ok){const d=await r.json().catch(()=>({}));console.log('FV> billing response',r.status,JSON.stringify(d?.detail||d?.error?.message||d?.message||d?.errors?.[0]?.message||Object.keys(d)).slice(0,280));return {http:r.status}}
            return r.json()
           }
           const h=await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health')

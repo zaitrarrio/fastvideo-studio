@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['.github/workflows/mcp-infra.yml','mcp-infra/**']
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,16 +15,23 @@ jobs:
   infrastructure:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - name: Check vault-backed provider access
         env:
+          BENCHMARK: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Run bounded FastVideo integration benchmark' && 'yes' || 'no' }}
           CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           RP: ${{ secrets.RUNPOD_API_KEY }}
           ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
         run: |
           if test -f mcp-infra/deploy.mjs; then node mcp-infra/deploy.mjs; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('evidence/*') != ''
+        with:
+          name: fastvideo-benchmark
+          path: evidence/
+          retention-days: 7

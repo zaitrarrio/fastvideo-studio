@@ -35,3 +35,37 @@ jobs:
           name: fastvideo-benchmark
           path: evidence/
           retention-days: 7
+  paired:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Run five-second cold and warm pairs'
+    needs: infrastructure
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Ensure media validation tools are installed
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y ffmpeg
+          fi
+      - name: Compare first and repeat renders
+        env:
+          BATCH: ${{ matrix.batch }}
+          CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RP: ${{ secrets.RUNPOD_API_KEY }}
+          ENDPOINT: ${{ vars.RUNPOD_ENDPOINT_ID || secrets.RUNPOD_ENDPOINT_ID }}
+        run: node benchmarks/five.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('evidence/*') != ''
+        with:
+          name: five-second-pairs-${{ matrix.batch }}
+          path: evidence/
+          retention-days: 7

@@ -21,12 +21,12 @@ jobs:
           const {RP,ENDPOINT}=process.env
           const read=async url=>{
            const r=await fetch(url,{headers:{Authorization:'Bearer '+RP},redirect:'error'})
-           if(!r.ok)return {http:r.status}
+           if(!r.ok){const d=await r.json().catch(()=>({}));console.log('FV> billing response',r.status,JSON.stringify(d?.error?.message||d?.message||d?.errors?.[0]?.message||Object.keys(d)).slice(0,280));return {http:r.status}}
            return r.json()
           }
           const h=await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
           console.log('FV> serverless',JSON.stringify(h))
-          const start=new Date(Date.now()-3600000).toISOString()
+          const start=new Date(Date.now()-600000).toISOString().slice(0,10)+'T00:00:00Z'
           const b=await read('https://api.runpod.io/v2/billing/serverless?bucketSize=day&startTime='+encodeURIComponent(start))
           console.log('FV> billing buckets (shared endpoint, may lag)',b.http||JSON.stringify(b.records?.filter(r=>r.serverlessId===ENDPOINT).map(r=>[r.startTime,r.totalAmount])))
           JS

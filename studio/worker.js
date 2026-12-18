@@ -1,3 +1,4 @@
+import {giaRoute} from './gia-media.js';
 // FastVideo Studio Worker: serves the page from the asset store and proxies
 // the RunPod endpoint behind one shared token. No framework, no runtime deps.
 //
@@ -69,7 +70,7 @@ export default {
     response = new Response(response.body, response);
     response.headers.set("X-Request-Id", rid);
     try {
-      if (L.enabled(L.levelFor(request.method.toUpperCase(), response.status), env.LOG_LEVEL)) L.emit(await L.requestRecord({ request, url, response, ms: Date.now() - t0, rid }));
+      if (L.enabled(L.levelFor(request.method.toUpperCase(), response.status), env.LOG_LEVEL)) L.emit(await L.requestRecord({ request, url: url.pathname.startsWith("/api/gia/longlive/jobs/") ? new URL("/api/gia/longlive/jobs/redacted",url) : url, response, ms: Date.now() - t0, rid }));
     } catch { /* a line that cannot be written never fails the request */ }
     return response;
   },
@@ -91,6 +92,7 @@ async function handleApi(request, env, url) {
   requireToken(request, env);
   if (method === "POST" || method === "DELETE") requireSameOrigin(request, url);
 
+  if (path.startsWith("/api/gia/")) return giaRoute(request, env, path);
   if (path === "/api/health") return method === "GET" ? health(env) : methodNotAllowed("GET");
   if (path === "/api/jobs") {
     if (method === "POST") return submitJob(request, env);
@@ -1070,3 +1072,4 @@ function text(body, status = 200) {
 function methodNotAllowed(allow) {
   return new Response(JSON.stringify({ error: `use ${allow}` }), { status: 405, headers: noStore({ "Content-Type": "application/json; charset=utf-8", Allow: allow }) });
 }
+

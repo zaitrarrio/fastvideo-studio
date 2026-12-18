@@ -67,7 +67,7 @@ for(const h of hosts){
  const r=await fetch('https://'+h+'/health').catch(()=>null)
  console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
 }
-if(candidate){
+if(candidate&&(active!==revision||process.env.RECONCILE==='true')){
  const host='https://'+hosts[0]
  const {randomBytes,createHash,randomUUID}=await import('node:crypto')
  const id=randomUUID(),token='fbk_'+randomBytes(24).toString('hex')
@@ -91,6 +91,7 @@ if(candidate){
   ensure((await rpc('initialize',{protocolVersion:'2025-06-18'})).serverInfo.name==='fastvideo-blocks','MCP initialization')
   const tools=(await rpc('tools/list')).tools
   const models=JSON.parse((await rpc('tools/call',{name:'models',arguments:{}})).content[0].text)
+  ensure(models.find(m=>m.id==='fastwan-1.3b')?.queue_status==='sampled'&&models.find(m=>m.id==='h3-plug4')?.queue_status==='sampled'&&models.find(m=>m.id==='ltx25-rs')?.queue_status==='unsupported','Shared queue capabilities')
   ensure(models.some(m=>m.engine==='fastwan')&&models.some(m=>m.engine==='fastvideo'),'Catalog')
   console.log('FV> verified Blocks API and MCP',revision,tools.length,'customer tools',models.length,'models',models.filter(m=>m.engine==='fastwan').map(m=>m.id))
  }finally{

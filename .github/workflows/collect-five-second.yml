@@ -1,0 +1,45 @@
+name: Collect verified five-second samples
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/collect-five-second.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    if: github.event.head_commit.message == 'Collect verified five-second samples'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Download existing samples
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for run in 50216296284 50241477202; do
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -p 'five-second-pairs-*' -D downloads
+          done
+      - name: Match every clip against recorded SHA-256
+        run: |
+          cp -r benchmarks/five-second-2026-12-17 bundle
+          mkdir bundle/clips
+          python3 - <<'PY'
+          from pathlib import Path
+          import csv, hashlib, shutil
+          files = {hashlib.sha256(p.read_bytes()).hexdigest():p for p in Path('downloads').rglob('*.mp4')}
+          for r in csv.DictReader(open('bundle/jobs.csv')):
+              if r['valid'] != 'true': continue
+              name = r['model'] + ('-repeat' if r['repeat']=='true' else '-first') + '.mp4'
+              assert Path(name).name == name
+              shutil.copyfile(files[r['sha256']], Path('bundle/clips') / name)
+          assert len(list(Path('bundle/clips').glob('*.mp4'))) == 47
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastvideo-five-second-verified
+          path: bundle/
+          retention-days: 30
+          compression-level: 0

@@ -104,30 +104,30 @@ if(candidate && active!==revision){
   console.log('FV> shared preview and guard checks passed',revision)
  }finally{await sql('DELETE FROM state WHERE k=?','key:smoke')}
 }
-if(process.env.GITHUB_EVENT_PATH && JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Check bounded SFWAN and LTX recipes'){
- const api=async(path,body)=>fetch('https://api.runpod.'+path,{headers:{Authorization:'Bearer '+RP,'content-type':'application/json'},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined}).then(r=>r.json())
- const ep=(await api('io/v2/serverless')).endpoints.find(x=>x.id===ENDPOINT)
- const prices=(await api('io/v2/catalog/gpus')).gpus.filter(x=>ep.gpu.pools.includes(x.pool)&&!ep.gpu.excludedTypes?.includes(x.id)).map(x=>Number(x.price.serverless))
- console.log('FV> preflight',ep.workers.max,ep.workers.idleTimeout,Math.max(...prices))
- if(ep.gpu.count!==1||ep.workers.max!==1||ep.workers.min!==0||ep.workers.idleTimeout>5||!prices.length||!prices.every(p=>p>0&&p<=3.70))throw Error('Worker limits')
- const base='ai/v2/'+ENDPOINT+'/'
- const h=await api(base+'health')
- if(h.jobs.inQueue||h.jobs.inProgress)throw Error('Busy')
- for(const [model,frames] of [['sfwan21-1.3b',81],['ltx25-distill-sol',49],['ltx25-distill-dense',49],['ltx25-distill-sol-nvfp4-taehv',49]]){
-  if(!(await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,'1') RETURNING k",'family-check-1:'+model)).length)continue
-  const start=Date.now()
-  let j=await api(base+'run',{input:{op:'generate',engine:'fastvideo',model,task:'t2v',width:832,height:480,frames,seed:7,prompt:'A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.'},policy:{executionTimeout:360000,ttl:440000}})
-  for(let n=0;n<148&&['IN_QUEUE','IN_PROGRESS'].includes(j.status);n++){
-   await new Promise(r=>setTimeout(r,3000));j=await api(base+'status/'+j.id)
-  }
-  const o=j.output||{}
-  let bytes=0
-  if(o.video_url&&o.model===model&&j.status==='COMPLETED'&&!o.error){
-   const r=await fetch(o.video_url,{redirect:'error',signal:AbortSignal.timeout(30000)})
-   const b=Buffer.from(await r.arrayBuffer())
-   if(r.ok&&b.subarray(4,8).toString()==='ftyp')bytes=b.length
-  }
-  console.log('FV> recipe',JSON.stringify({model,frames,status:j.status,bytes,wall_s:(Date.now()-start)/1000,execution_ms:j.executionTime,estimated_execution_usd:j.executionTime*Math.max(...prices)/3600000,load_s:o.timings?.load_s}))
-  if(!['COMPLETED','FAILED','TIMED_OUT'].includes(j.status))break
- }
+// Do not interrupt a running job or reset an endpoint pinned by an operator.
+const restURL='https://api.runpod.io/v2/serverless/'+encodeURIComponent(ENDPOINT)
+const runpod=async(url,patch)=>{
+ const r=await fetch(url,{headers:{Authorization:'Bearer '+RP,'content-type':'application/json'},redirect:'error',...(patch?{method:'PATCH',body:JSON.stringify(patch)}:{})})
+ if(!r.ok)throw Error('RunPod endpoint policy HTTP '+r.status)
+ return r.status===204?null:r.json()
 }
+const checkPolicy=async()=>{
+ let ep=await runpod(restURL)
+ const summary=ep=>({flashboot:ep.flashboot,min:ep.workers.min,max:ep.workers.max,idle:ep.workers.idleTimeout})
+ console.log('FV> current serverless settings',summary(ep))
+ if(ep.id!==ENDPOINT||ep.workers.max!==1||ep.workers.min!==0||ep.gpu.count!==1)throw Error('Review worker limits')
+ if(ep.flashboot!=='FLASHBOOT'||ep.workers.idleTimeout!==5){
+  const db=(await cf('/d1/database?name=fastvideo-blocks-state')).find(x=>x.name==='fastvideo-blocks-state')
+  const reserved=(await cf('/d1/database/'+db.uuid+'/query','POST',{sql:"SELECT count(*) n FROM blocks WHERE status IN ('ready','dispatching','submitted') OR (status='reserved' AND warmup_at<unixepoch()+600)"}))[0].results[0].n
+  const h=await runpod('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
+  if(reserved||h.jobs.inQueue||h.jobs.inProgress||h.workers.running||h.workers.initializing){
+   console.log('FV> active demand, deferred policy update')
+   return
+  }
+  await runpod(restURL,{flashboot:'FLASHBOOT',workers:{min:0,max:1,idleTimeout:5}})
+  ep=await runpod(restURL)
+ }
+ console.log('FV> verified serverless settings',summary(ep))
+ if(ep.flashboot!=='FLASHBOOT'||ep.workers.min!==0||ep.workers.max!==1||ep.workers.idleTimeout!==5)throw Error('Policy mismatch')
+}
+await checkPolicy()

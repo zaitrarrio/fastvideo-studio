@@ -119,7 +119,13 @@ const checkPolicy=async()=>{
  if(ep.flashboot!=='FLASHBOOT'||ep.workers.idleTimeout!==5){
   const db=(await cf('/d1/database?name=fastvideo-blocks-state')).find(x=>x.name==='fastvideo-blocks-state')
   const reserved=(await cf('/d1/database/'+db.uuid+'/query','POST',{sql:"SELECT count(*) n FROM blocks WHERE status IN ('ready','dispatching','submitted') OR (status='reserved' AND warmup_at<unixepoch()+600)"}))[0].results[0].n
-  const h=await runpod('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
+  const health=()=>runpod('https://api.runpod.ai/v2/'+ENDPOINT+'/health')
+  let h=await health()
+  for(let n=0;n<10&&!reserved&&!h.jobs.inProgress&&!h.jobs.inQueue&&h.workers.running;n++){
+   await new Promise(resolve=>setTimeout(resolve,5000))
+   h=await health()
+  }
+  console.log('FV> demand check',reserved,h.jobs.inQueue,h.jobs.inProgress,h.workers.running)
   if(reserved||h.jobs.inQueue||h.jobs.inProgress||h.workers.running||h.workers.initializing){
    console.log('FV> active demand, deferred policy update')
    return

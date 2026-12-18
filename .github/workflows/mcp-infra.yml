@@ -36,13 +36,13 @@ jobs:
           path: evidence/
           retention-days: 7
   paired:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Run five-second cold and warm pairs'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && (github.event.head_commit.message == 'Run five-second cold and warm pairs' || github.event.head_commit.message == 'Benchmark remaining eligible H3 text variants within the shared spend cap')
     needs: infrastructure
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        batch: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        batch: ${{ fromJSON(github.event.head_commit.message == 'Run five-second cold and warm pairs' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || '[20]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 105
     steps:

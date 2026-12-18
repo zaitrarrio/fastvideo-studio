@@ -86,3 +86,11 @@ const audit=await sql("SELECT k AS stage,v AS credits FROM state WHERE k='remain
 const jobCount=await sql("SELECT COUNT(*) n FROM state WHERE k LIKE 'job:%'")
 console.log('FV> ledger',audit[0]?.credits,jobCount[0].n)
 console.log('FV> provider health',JSON.stringify(await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())))
+for(const {k,v} of await sql("SELECT k,v FROM state WHERE k LIKE 'job:%'")){
+ const meta=JSON.parse(v)
+ if(meta.owner!=='benchmark'||!['ltx25-rs','longlive-rs-1.0'].includes(meta.model))continue
+ const r=await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/status/'+encodeURIComponent(k.slice(4)),{headers:{Authorization:'Bearer '+RP}})
+ const j=await r.json().catch(()=>({}))
+ const reason=String(j.error||j.output?.error||'').replace(/https?:\S+|[\w-]{24,}/g,'[omitted]').slice(0,210)
+ console.log('FV> diagnostic',meta.model,r.status,j.status,reason)
+}

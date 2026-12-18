@@ -37,10 +37,17 @@ jobs:
           console.log('FV> existing',Array.isArray(dom)?dom.filter(x=>x.hostname.includes('fastvideo')).map(x=>[x.hostname,x.service]):dom.status)
           const rp='https://api.runpod.io/v2/'
           const ep=await read(rp+'serverless',RP)
-          console.log('FV> endpoints',Array.isArray(ep)?ep.map(x=>[x.name,x.id===ENDPOINT,x.workers,x.gpu?.pools,x.timeout]):Object.keys(ep),ep.status)
+          console.log('FV> endpoints',JSON.stringify((ep.endpoints||[]).map(x=>[x.name,x.id===ENDPOINT,x.workers,x.gpu,x.timeout,x.image?.slice?.(-26)])))
           console.log('FV> health',ENDPOINT?await read('https://api.runpod.ai/v2/'+ENDPOINT+'/health',RP):'missing')
           const pods=await read(rp+'pods',RP)
-          console.log('FV> pods',Array.isArray(pods)?pods.map(x=>[x.desiredStatus,x.costPerHr]):pods.status)
+          console.log('FV> pods',JSON.stringify((pods.pods||[]).map(x=>[x.desiredStatus,x.costPerHr])))
           const gia=await fetch('https://auth.gia.sh/.well-known/openid-configuration').catch(()=>null)
           console.log('FV> identity',gia?.status,(await gia?.json().catch(()=>null))?.issuer)
+          const g=await read(rp+'catalog/gpus',RP)
+          const gpu=(ep.endpoints||[]).find(e=>e.id===ENDPOINT)?.gpu
+          console.log('FV> pricing',JSON.stringify((g.gpus||g.items||(Array.isArray(g)?g:[])).filter(x=>gpu?.pools?.includes(x.pool)).map(x=>[x.id,x.price?.serverless])),Object.keys(g).slice(0,3))
+          const auth=await fetch('https://auth.gia.sh/.well-known/openid-configuration').then(r=>r.json())
+          console.log('FV> DCR',auth.registration_endpoint,auth.gia_social_providers_supported)
+          const ctrl=await read(root+'/workers/scripts/fv-control-staging/settings',CF)
+          console.log('FV> ctrl',ctrl.status,ctrl.bindings?.filter(b=>b.type==='d1').map(x=>x.name))
           JS

@@ -60,3 +60,9 @@ for(const h of hosts){
  const r=await fetch('https://'+h+'/health').catch(()=>null)
  console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
 }
+if(!candidate){
+ const certs=await cf('https://api.cloudflare.com/client/v4/zones/'+zones[0].id+'/ssl/certificate_packs?status=all').catch(()=>[])
+ console.log('FV> certs',JSON.stringify(certs.filter(x=>x.hosts?.some(h=>hosts.includes(h)||h==='*.gialabs.sh')).map(x=>[x.type,x.status,x.hosts.filter(h=>hosts.includes(h)||h==='*.gialabs.sh')])))
+ const d=await cf('/workers/domains')
+ console.log('FV> domains',JSON.stringify(d.filter(x=>hosts.includes(x.hostname)).map(x=>[x.hostname,x.service,x.environment])))
+}

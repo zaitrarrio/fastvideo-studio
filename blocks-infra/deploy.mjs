@@ -87,11 +87,11 @@ if(candidate&&(active!==revision||verifyWarm||refresh)){
  const digest=createHash('sha256').update(token).digest('hex')
  const ensure=(ok,msg)=>{if(!ok)throw Error(msg)}
  const post=async(path,data)=>fetch(host+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(data),redirect:'error'})
- for(let n=0;n<15;n++){
-  if((await fetch(host+'/health').then(r=>r.json())).revision===revision)break
+ for(let n=0;n<60;n++){
+  if((await fetch(host+'/health?check='+Date.now()).then(r=>r.json())).revision===revision)break
   await new Promise(r=>setTimeout(r,2000))
  }
- ensure((await fetch(host+'/health').then(r=>r.json())).revision===revision,'Outdated revision')
+ ensure((await fetch(host+'/health?check='+Date.now()).then(r=>r.json())).revision===revision,'Outdated revision')
  await sql("INSERT INTO accounts(id) VALUES(?)",id)
  try{
   await sql("INSERT INTO tokens VALUES(?,?,?,unixepoch()+120)",id,id,digest)
@@ -113,7 +113,7 @@ if(candidate&&(active!==revision||verifyWarm||refresh)){
   console.log('FV> model visibility',models.length,models.filter(m=>m.automatic_preload).length,models.find(m=>m.id==='fastwan-1.3b')?.lineage)
   ensure(models.every(m=>m.offers.map(o=>o.minutes).join(',')==='25,35,65'&&m.offers.every(o=>o.warmup_credits===0&&o.warmup_seconds===300)),'Offer parity')
   const resident=models.filter(m=>m.execution==='resident_sync')
-  ensure((await fetch(host+'/health').then(r=>r.json())).resident_sync,'Missing resident bindings')
+  ensure((await fetch(host+'/health?check='+Date.now()).then(r=>r.json())).resident_sync,'Missing resident bindings')
   ensure(resident.length>=37&&resident.filter(m=>m.resident_benchmark?.sample==='warm').length>=32,'Missing measured variants')
   ensure(resident.every(m=>m.automatic_preload&&m.offers.every(o=>o.min_forecast_cents>0)),'Resident admission')
   ensure((await post('/internal/resident/pull',{})).status===403,'Customer cannot act as pod')

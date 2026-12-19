@@ -1,0 +1,162 @@
+{
+  "observations": "As reported by fv-serve and RunPod. Filtered to benchmark-specific lines. Each side ran identical Rust worker image and driver.",
+  "gpu": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+  "driver": "595.112.07",
+  "image": "ghcr.io/zaitrarrio/fastvideo-studio-worker:sha-48a270a",
+  "region": "EU-RO-1",
+  "input": {
+    "op": "generate",
+    "engine": "fastvideo",
+    "model": "fastwan22-ti2v-5b-taehv",
+    "task": "t2v",
+    "prompt": "A small red sailboat glides across a turquoise mountain lake at sunrise, gentle ripples spreading behind it, mist over the water, smooth cinematic tracking shot.",
+    "width": 832,
+    "height": 480,
+    "frames": 121,
+    "seed": 7
+  },
+  "serverless": {
+    "execution_ms": 116753,
+    "delay_ms": 2694,
+    "timings": {
+      "decode_s": 0,
+      "denoise_s": 2.449,
+      "encode_s": 0.074,
+      "load_s": 110.627,
+      "mux_s": 0,
+      "stage_s": 0.005,
+      "steps_s": [],
+      "total_s": 115.344,
+      "upscale_s": 0
+    },
+    "log": [
+      "[fastvideo] [fastvideo] cuda device=0 sm_120 kernels=Cubin(120) gemm=Bf16 resident=true sdpa=dense sdpa_chunk=1024 oxide=[] oxide_embedded=0",
+      "[fastvideo] [fastvideo] generate preset=fast_wan_2_2_ti2v_5b tiny=false 832x480 frames=121 steps=3 dmd=true rcm=false latent=1x48x31x30x52 nvfp4=off resident=true cuda=true",
+      "[fastvideo] [fastvideo] denoise=dmd steps=3",
+      "[fastvideo] [fastvideo] dmd step 1/3 t=1000 done in 865ms",
+      "[fastvideo] [fastvideo] dmd step 2/3 t=757 done in 785ms",
+      "[fastvideo] [fastvideo] dmd step 3/3 t=522 done in 796ms",
+      "[fastvideo] [fastvideo] taehv.decode done in 87ms",
+      "[fastvideo] [fastvideo] generate done in 3340ms"
+    ]
+  },
+  "direct": {
+    "log": [
+      "[fastvideo] cuda device=0 sm_120 kernels=Cubin(120) gemm=Bf16 resident=true sdpa=dense sdpa_chunk=1024 oxide=[] oxide_embedded=0",
+      "[fastvideo] generate preset=fast_wan_2_2_ti2v_5b tiny=false 832x480 frames=121 steps=3 dmd=true rcm=false latent=1x48x31x30x52 nvfp4=off resident=true cuda=true",
+      "[fastvideo] denoise=dmd steps=3",
+      "[fastvideo] dmd step 1/3 t=1000 done in 608ms",
+      "[fastvideo] dmd step 2/3 t=757 done in 523ms",
+      "[fastvideo] dmd step 3/3 t=522 done in 531ms",
+      "[fastvideo] taehv.decode done in 68ms",
+      "[fastvideo] generate done in 2471ms",
+      "[fastvideo] generate preset=fast_wan_2_2_ti2v_5b tiny=false 832x480 frames=121 steps=3 dmd=true rcm=false latent=1x48x31x30x52 nvfp4=off resident=true cuda=true",
+      "[fastvideo] denoise=dmd steps=3",
+      "[fastvideo] dmd step 1/3 t=1000 done in 525ms",
+      "[fastvideo] dmd step 2/3 t=757 done in 532ms",
+      "[fastvideo] dmd step 3/3 t=522 done in 533ms",
+      "[fastvideo] taehv.decode done in 51ms",
+      "[fastvideo] generate done in 1938ms",
+      "[fastvideo] h3 dit step 4: block 16/42",
+      "[fastvideo] h3 dit step 4: block 17/42",
+      "[fastvideo] h3 dit step 4: block 18/42",
+      "[fastvideo] h3 dit step 4: block 19/42",
+      "[fastvideo] h3 dit step 4: block 20/42",
+      "[fastvideo] h3 dit step 4: block 21/42",
+      "[fastvideo] h3 dit step 4: block 22/42",
+      "[fastvideo] h3 dit step 4: block 23/42",
+      "[fastvideo] h3 dit step 4: block 24/42"
+    ],
+    "first": {
+      "model": "fastwan22-ti2v-5b-taehv",
+      "repeat": 0,
+      "load": 83.5387,
+      "wall": 2.5512,
+      "stage": {
+        "denoise": 1.6646409709999999,
+        "encode": 0.073634707,
+        "text": 0.501188718,
+        "video_decode": 0.292743534
+      },
+      "recipe": "fastwan22-ti2v-5b-dmd3-taehv",
+      "sha": "e27f70b069b4e497257b0cd28cceab16e3a4e0d2a1f1373cadbef62a7ffbb284",
+      "native": "bdea201077c3416fad32ac40316caab8aa9f7097aa94a862b658c94964a25b20",
+      "version": "0.1.87"
+    },
+    "warm": {
+      "model": "fastwan22-ti2v-5b-taehv",
+      "repeat": 1,
+      "load": 0,
+      "wall": 2.0152,
+      "stage": {
+        "denoise": 1.593159879,
+        "encode": 0.071723862,
+        "text": 0.00344596,
+        "video_decode": 0.302622398
+      },
+      "recipe": "fastwan22-ti2v-5b-dmd3-taehv",
+      "sha": "e27f70b069b4e497257b0cd28cceab16e3a4e0d2a1f1373cadbef62a7ffbb284",
+      "native": "bdea201077c3416fad32ac40316caab8aa9f7097aa94a862b658c94964a25b20",
+      "version": "0.1.87"
+    }
+  },
+  "native_mp4_sha256_both": "bdea201077c3416fad32ac40316caab8aa9f7097aa94a862b658c94964a25b20",
+  "original_window": [
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:21:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:22:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:23:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:24:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:25:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:26:00Z",
+      "unhealthy": 0
+    },
+    {
+      "idle": 0,
+      "initializing": 0,
+      "running": 1,
+      "throttled": 0,
+      "time": "2026-12-18T04:27:00Z",
+      "unhealthy": 0
+    }
+  ]
+}

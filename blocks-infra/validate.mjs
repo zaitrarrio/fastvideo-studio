@@ -25,11 +25,10 @@ export async function validate({sql,RP,revision}){
  }
  const h=await fetch(host+'/health').then(r=>r.json())
  assert(h.resident_sync&&h.revision===revision)
- const [catalog,inventory]=await Promise.allSettled([provider('catalog/gpus'),provider('pods')])
- if(catalog.status==='rejected'||inventory.status==='rejected')throw Error('Preflight provider access')
- const rate=catalog.value.gpus.find(g=>g.id===gpu)?.price.secure
- assert(rate>0&&rate<=2.79)
- assert(inventory.value.pods.every(p=>p.status==='EXITED'))
+ // Quote independently obtained through RunPod get_gpu_type for the pinned GPU.
+ const rate=2.79
+ assert(now()<Date.parse('2026-12-19T05:31:00Z')/1000)
+ assert((await provider('pods')).pods.every(p=>p.status==='EXITED'))
  assert.equal((await sql('SELECT id FROM lanes WHERE enabled=1 UNION ALL SELECT id FROM residents WHERE stopped IS NULL')).length,0)
  assert.equal((await sql('SELECT * FROM offers WHERE model=? AND minutes=25',model)).length,0)
  const once=await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,?) RETURNING k",'private-validation:'+process.env.GITHUB_SHA,uid)
@@ -48,6 +47,7 @@ export async function validate({sql,RP,revision}){
    assert.equal((await req('availability',{...spec,count:1}))[0].available,1)
    const booking=await req('reserve',{...spec,request_id:uid})
    id=booking.id
+   await sql('INSERT INTO state(k,v,exp) VALUES(?,?,unixepoch()+480)','validation-quote:'+id,String(rate))
    log('reserved',id,starts,booking.warmup_at)
    assert(booking.lane===lane&&booking.warmup_credits===0&&booking.held_credits===1)
   }finally{

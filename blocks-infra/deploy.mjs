@@ -1,6 +1,6 @@
 import {readFileSync,existsSync} from 'node:fs'
 const {CF,ACCOUNT,RP,ENDPOINT}=process.env
-if(!CF||!ACCOUNT)throw Error('Missing provider binding')
+if(!CF||!ACCOUNT||!RP)throw Error('Missing provider binding')
 const root='https://api.cloudflare.com/client/v4/accounts/'+ACCOUNT
 const cf=async(path,method='GET',body)=>{
  const form=body instanceof FormData
@@ -36,9 +36,12 @@ const revision=candidate?.sha||'bootstrap'
 const verifyWarm=process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Verify one bounded automatic preload and scale-down'
 let checkKey
 const active=await get('active')
-if(active!==revision||verifyWarm||process.env.RECONCILE==='true'){
+const refresh=process.env.GITHUB_EVENT_NAME==='push'||process.env.RECONCILE==='true'
+if(active!==revision||verifyWarm||refresh){
  for(const statement of candidate?.schema||[])await sql(statement)
  const bindings=[
+  {type:'secret_text',name:'RP',text:RP},
+  {type:'r2_bucket',name:'CLIPS',bucket_name:'fastvideo-blocks-private'},
   {type:'d1',name:'DB',id:db.uuid},
   {type:'plain_text',name:'REV',text:revision},
   {type:'plain_text',name:'GIA',text:client},
@@ -70,14 +73,14 @@ if(active!==revision||verifyWarm||process.env.RECONCILE==='true'){
   }
   console.log('FV> scheduled hold release and job settlement')
  }
- await put('active',revision)
+ if(!candidate)await put('active',revision)
  console.log('FV> published',revision)
 }
 for(const h of hosts){
  const r=await fetch('https://'+h+'/health').catch(()=>null)
  console.log('FV> host',h,r?.status,r?.ok?(await r.text()).slice(0,200):'pending')
 }
-if(candidate&&(active!==revision||verifyWarm||process.env.RECONCILE==='true')){
+if(candidate&&(active!==revision||verifyWarm||refresh)){
  const host='https://'+hosts[0]
  const {randomBytes,createHash,randomUUID}=await import('node:crypto')
  const id=randomUUID(),token='fbk_'+randomBytes(24).toString('hex')
@@ -109,6 +112,12 @@ if(candidate&&(active!==revision||verifyWarm||process.env.RECONCILE==='true')){
   }
   console.log('FV> model visibility',models.length,models.filter(m=>m.automatic_preload).length,models.find(m=>m.id==='fastwan-1.3b')?.lineage)
   ensure(models.every(m=>m.offers.map(o=>o.minutes).join(',')==='25,35,65'&&m.offers.every(o=>o.warmup_credits===0&&o.warmup_seconds===300)),'Offer parity')
+  const resident=models.filter(m=>m.execution==='resident_sync')
+  ensure((await fetch(host+'/health').then(r=>r.json())).resident_sync,'Missing resident bindings')
+  ensure(resident.length>=37&&resident.filter(m=>m.resident_benchmark?.sample==='warm').length>=32,'Missing measured variants')
+  ensure(resident.every(m=>m.automatic_preload&&m.offers.every(o=>o.min_forecast_cents>0)),'Resident admission')
+  ensure((await post('/internal/resident/pull',{})).status===403,'Customer cannot act as pod')
+  console.log('FV> verified resident catalog and callback isolation',resident.length)
   ensure(!tools.some(t=>t.name==='readiness'),'Automatic readiness only')
   ensure(models.some(m=>m.automatic_preload&&m.id==='fastwan-1.3b'),'Preload eligibility')
   ensure(models.some(m=>m.lineage==='sfwan')&&models.some(m=>m.lineage==='longlive'&&m.commercial_blocked),'Family coverage')
@@ -125,6 +134,7 @@ if(candidate&&(active!==revision||verifyWarm||process.env.RECONCILE==='true')){
   await sql('DELETE FROM accounts WHERE id=?',id)
  }
  ensure((await post('/v1/account',{})).status===401,'Revocation')
+ await put('active',revision)
  await sql('DELETE FROM state WHERE exp>0 AND exp<unixepoch()')
 }
 if(checkKey&&process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Verify one bounded automatic preload and scale-down'){

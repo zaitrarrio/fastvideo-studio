@@ -92,7 +92,7 @@ const audit=await sql("SELECT k AS stage,v AS credits FROM state WHERE k='remain
 const jobCount=await sql("SELECT COUNT(*) n FROM state WHERE k LIKE 'job:%'")
 console.log('FV> ledger',audit[0]?.credits,jobCount[0].n)
 console.log('FV> provider health',JSON.stringify(await fetch('https://api.runpod.ai/v2/'+ENDPOINT+'/health',{headers:{Authorization:'Bearer '+RP}}).then(r=>r.json())))
-if(candidate && active!==revision){
+if(candidate && (active!==revision||process.env.GITHUB_EVENT_NAME==='push')){
  const {randomBytes,createHash}=await import('node:crypto')
  const token='fvk_smoke.'+randomBytes(32).toString('hex')
  await sql('INSERT OR REPLACE INTO state(k,v,exp) VALUES(?,?,unixepoch()+120)','key:smoke',createHash('sha256').update(token).digest('hex'))
@@ -102,6 +102,12 @@ if(candidate && active!==revision){
    if((await fetch(host+'/health').then(r=>r.json())).revision===revision)break
    await new Promise(r=>setTimeout(r,2000))
   }
+  for(const h of hosts)if((await fetch('https://'+h+'/health').then(r=>r.json())).revision!==revision)throw Error('Revision mismatch')
+  const payload={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'list_models',arguments:{source:true}}}
+  const listing=await fetch(host+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'content-type':'application/json'},redirect:'error',body:JSON.stringify(payload)}).then(r=>r.json())
+  const measured=JSON.parse(listing.result.content[0].text).filter(x=>x.resident_benchmark)
+  if(measured.length<37||measured.filter(m=>m.resident_benchmark.sample==='warm').length<32)throw Error('Missing resident benchmarks')
+  console.log('FV> verified measured inventory',measured.length)
   for(const [model,frames,ok] of [['fastwan-1.3b',33,true],['h3-plug4',124,true],['ltx25-rs',49,false],['fastwan21-1.3b',33,false]]){
    const body=JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'generate_video',arguments:{model,frames,width:832,height:480,prompt:'A sailboat',preview:true}}})
    const {result}=await fetch(host+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'content-type':'application/json'},redirect:'error',body}).then(r=>r.json())

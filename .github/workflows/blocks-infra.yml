@@ -22,6 +22,7 @@ jobs:
           persist-credentials: false
       - name: Check vault-backed provider access
         env:
+          RP: ${{ secrets.RUNPOD_API_KEY }}
           CF: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |

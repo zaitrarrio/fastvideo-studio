@@ -14,16 +14,22 @@ export async function validate({sql,RP,revision}){
  }
  const gpu='NVIDIA RTX PRO 6000 Blackwell Workstation Edition'
  const provider=async path=>{
-  const r=await fetch('https://api.runpod.io/v2/'+path,{redirect:'error',headers:{Authorization:'Bearer '+RP}})
+  const r=await fetch('https://api.runpod.io/v2/'+path,{redirect:'error',headers:{Authorization:'Bearer '+RP,'content-type':'application/json'}})
   if(r.status===404&&path.startsWith('pods/'))return {status:'absent'}
-  if(!r.ok)throw Error('Read provider '+r.status)
+  if(!r.ok){
+   const err=await r.json().catch(()=>({}))
+   log('read failure',path,r.status,String(err.title||'').slice(0,70),String(err.detail||'').replace(/[^ ]{22,}/g,'...').slice(0,120))
+   throw Error('Read provider '+r.status)
+  }
   return r.json()
  }
  const h=await fetch(host+'/health').then(r=>r.json())
  assert(h.resident_sync&&h.revision===revision)
- const rate=(await provider('catalog/gpus')).gpus.find(g=>g.id===gpu)?.price.secure
+ const [catalog,inventory]=await Promise.allSettled([provider('catalog/gpus'),provider('pods')])
+ if(catalog.status==='rejected'||inventory.status==='rejected')throw Error('Preflight provider access')
+ const rate=catalog.value.gpus.find(g=>g.id===gpu)?.price.secure
  assert(rate>0&&rate<=2.79)
- assert((await provider('pods')).pods.every(p=>p.status==='EXITED'))
+ assert(inventory.value.pods.every(p=>p.status==='EXITED'))
  assert.equal((await sql('SELECT id FROM lanes WHERE enabled=1 UNION ALL SELECT id FROM residents WHERE stopped IS NULL')).length,0)
  assert.equal((await sql('SELECT * FROM offers WHERE model=? AND minutes=25',model)).length,0)
  const once=await sql("INSERT OR IGNORE INTO state(k,v) VALUES(?,?) RETURNING k",'private-validation:'+process.env.GITHUB_SHA,uid)

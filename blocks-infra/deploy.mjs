@@ -167,7 +167,7 @@ if(checkKey&&process.env.GITHUB_EVENT_PATH&&JSON.parse(readFileSync(process.env.
 }
 
 if(process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_RUN_ATTEMPT==='1'&&JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH)).head_commit?.message==='Validate one private resident reservation with a 780 second provider limit'){
- if(revision!=='0ef6f78885e65e0aa7b68f09bb659027c122c4b5')throw Error('Unexpected Blocks revision')
+ if(revision!=='adc55811fa0f8cfde1ba8970b8555177a9eec93e')throw Error('Unexpected Blocks revision')
  const {validate}=await import('./validate.mjs')
  await validate({sql,RP,revision})
 }

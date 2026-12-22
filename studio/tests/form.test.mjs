@@ -115,6 +115,16 @@ describe("the job input", () => {
     assert.deepEqual(missingInputs(catalog, "fl2v", { first_image: [{}] }), []);
     assert.deepEqual(missingInputs(catalog, "regen2k", {}), ["draft"]);
   });
+  test("audio-driven shots require audio and retain the optional first frame", () => {
+    const model = modelById(catalog, "ltx25-a2v-guided");
+    const audio = { url: "https://example.org/song.wav" };
+    const first_image = { url: "https://example.org/singer.jpg" };
+    const request = (inputs) => buildRequest(catalog, model, state(model, { task: "a2v", inputs }));
+    assert.deepEqual(missingInputs(catalog, "a2v", { first_image: [first_image] }), ["audio"]);
+    assert.deepEqual(missingInputs(catalog, "a2v", { audio: [audio] }), []);
+    assert.deepEqual(request({ audio: [audio] }).inputs, { audio });
+    assert.deepEqual(request({ audio: [audio], first_image: [first_image] }).inputs, { audio, first_image });
+  });
   test("the negative prompt is sent only for models that take one", () => {
     const withNeg = buildRequest(catalog, wan, state(wan, { negativePrompt: "blurry" }));
     assert.equal(withNeg.negative_prompt, "blurry");

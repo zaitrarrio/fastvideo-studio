@@ -16,4 +16,5 @@ watched over WHEP: "publishing" and the pacer's counters are fv-serve's own stat
 
 The repeated beat is why the retry was changed after this image (it no longer shows the model the old text and
 gives it a turn to take). That version ran only against llama-server on a CPU (Qwen3-VL-4B Q4_K_M, not the
-pod's Q8): 11 segments, no repeat left standing.
+pod's Q8): 12 segments, none failed, 11 with a beat of their own; segment 11 was still flagged as close to
+segment 10 after both retries. The first version, on the same model, had repeated itself in segments 5 and 6.

@@ -713,6 +713,15 @@ fn forward(method: &str, url: &str, body: Option<&Value>) -> (u16, Value) {
     }
 }
 
+/// A live stream's canvas on the grid the engine generates on. fv-serve pads and crops a job, a
+/// segment and a story clip to its model's side multiple, but takes a stream's canvas as it is: on
+/// a two-stage LTX model (multiples of 64) an 832x480 stream had every clip refused and showed
+/// nothing until its first-frame timeout (2026-12-30). Sides round up, as fv-serve's padding does.
+fn stream_canvas(family: &str, w: u64, h: u64) -> (u64, u64) {
+    let m = if family.to_ascii_lowercase().contains("ltx") { 64 } else { 32 };
+    (w.div_ceil(m) * m, h.div_ceil(m) * m)
+}
+
 const TERMINAL_STREAM: [&str; 4] = ["closed", "ended", "failed", "stopped"];
 
 /// The live streams (docs/pod-mode.md §2, phase 2): `POST /streams` opens
@@ -778,6 +787,14 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             if let Some(v) = body.get(k) {
                 out.insert(k.into(), v.clone());
             }
+        }
+        if let (Some(w), Some(h)) = (
+            out.get("width").and_then(Value::as_u64),
+            out.get("height").and_then(Value::as_u64),
+        ) {
+            let (w, h) = stream_canvas(&model.family, w, h);
+            out.insert("width".into(), json!(w));
+            out.insert("height".into(), json!(h));
         }
         let (code, mut v) = forward(
             "POST",
@@ -1523,7 +1540,7 @@ fn story_idle_ms() -> u64 {
 
 /// The story's thread: poll and submit under the lock, ask the LLM outside it.
 fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: crate::catalog::Model) {
-    use crate::director::{hedged, Chat, LlamaChat};
+    use crate::director::{Chat, LlamaChat};
     use crate::story::State as S;
     let (id, resolution, aspect, seed) = {
         let g = story.lock().unwrap();
@@ -1589,7 +1606,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         }
         let expand = {
             let mut g = story.lock().unwrap();
-            g.begin_expand(story_ms()).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
+            g.begin_expand(story_ms()).map(|e| (e, g.runner.clone()))
         };
         let snap = {
             let mut g = story.lock().unwrap();
@@ -1603,7 +1620,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         if let Some(snap) = snap {
             save_snapshot(&state, &id, &snap);
         }
-        if let Some((e, hedge, timeout)) = expand {
+        if let Some((e, runner)) = expand {
             let t0 = story_ms();
             let answer = if e.raw.is_some() {
                 None
@@ -1613,7 +1630,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
                 match state.worker.ensure_llama(None) {
                     Ok(base) => {
                         let chat: Arc<dyn Chat> = Arc::new(LlamaChat { base, model: crate::upsampler::ALIAS.into() });
-                        Some(hedged(&chat, if hedge { 2 } else { 1 }, timeout, e.ticket.req.clone()))
+                        Some(runner.ask(&chat, &e.ticket))
                     }
                     Err(err) => {
                         llm_down_until = t0 + 120_000;

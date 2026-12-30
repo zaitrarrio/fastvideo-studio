@@ -453,6 +453,19 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     assert_eq!(g["session"]["prompt"], "the fox at dusk");
     let (code, _) = pod.call("DELETE", &format!("/streams/{id}"), None, true);
     assert_eq!(code, 204);
+    // A two-stage LTX stream goes out on the model's multiple of 64: fv-serve pads and crops jobs
+    // and segments, never a stream, and refused every clip of an 832x480 one (2026-12-30).
+    let (code, l) = pod.call(
+        "POST",
+        "/streams",
+        Some(json!({"model": "ltx25-distill-sol", "prompt": "a fox", "width": 832, "height": 480})),
+        true,
+    );
+    assert_eq!(code, 201, "{l}");
+    let sent = fake.state.lock().unwrap().requests.last().cloned().unwrap();
+    assert_eq!((&sent["width"], &sent["height"]), (&json!(832), &json!(512)));
+    let lid = l["id"].as_str().unwrap();
+    assert_eq!(pod.call("DELETE", &format!("/streams/{lid}"), None, true).0, 204);
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["streams"], json!([]));
     assert_eq!(

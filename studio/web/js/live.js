@@ -35,6 +35,22 @@ export async function stopPlayer(video) {
 
 export function playing() { return !!pc; }
 
+// Why the engine refused or failed the stream's newest clip, "" when it did not. fv-serve reports it
+// only among the stream's events: the stream itself stays "starting".
+export function clipFailure(s) {
+  const evs = (s?.events || []).filter((e) => e.type === "clip_failed" || e.type === "clip_generated");
+  const last = evs[evs.length - 1];
+  return last?.type === "clip_failed" ? String(last.data?.reason || "the clip failed") : "";
+}
+
+// A clip stream that will never show a picture: its clips failed before the first frame and none is
+// left to build or play. fv-serve would wait out its first-frame timeout (300 s) in silence.
+export function liveDead(s) {
+  const st = s?.status || {}, ses = s?.session;
+  return s?.mode === "clip" && !!ses && !!clipFailure(s) && st.first_frame_ms == null && st.output_state !== "publishing"
+    && !ses.playing && !ses.clips_played && !ses.generation_queued && !ses.playout_queued;
+}
+
 // One line for the stream's state.
 export function liveText(s) {
   if (!s) return "";
@@ -43,6 +59,8 @@ export function liveText(s) {
   if (st.output_error) parts.push(`(${st.output_error})`);
   if (s.mode === "clip") parts.push(`${ses.playing ? "playing" : "idle"}, ${ses.generation_queued ?? "?"} generating, ${ses.playout_queued ?? "?"} queued, autoplay ${ses.autoplay ?? "?"}`);
   else if (ses.prompt) parts.push(`prompt: ${String(ses.prompt).slice(0, 60)}`);
+  const why = clipFailure(s);
+  if (why && !st.output_error) parts.push(`last clip failed: ${why}`);
   if (st.end_reason) parts.push(st.end_reason);
   return parts.join(" · ");
 }

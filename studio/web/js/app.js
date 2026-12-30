@@ -8,7 +8,7 @@ import { families, familyById, modelById, defaultModel, modelsForFamily, taskLab
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
-import { playWhep, stopPlayer, liveText, isLiveTerminal, commandFor } from "./live.js";
+import { playWhep, stopPlayer, liveText, isLiveTerminal, liveDead, clipFailure, commandFor } from "./live.js";
 import { createClipPlayer } from "./clipplayer.js";
 import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
@@ -885,6 +885,14 @@ async function pollStream() {
     if (e instanceof api.AuthError) { lock("The studio token was refused."); return; }
     if (e.status === 404) { S.stream = { ...S.stream, status: { ...(S.stream.status || {}), state: "closed" } }; }
     else showLiveError(`Stream status: ${e.message}`);
+  }
+  if (S.stream?.id !== id) return; // stopped, or another stream opened, while this one was asked about
+  if (liveDead(S.stream) && !isLiveTerminal(S.stream)) {
+    const why = clipFailure(S.stream);
+    log.info("stream", "stream.no_picture", `Stream ${id}: ${why}`, { stream: id });
+    try { await api.stopStream(id); } catch {} // the pod ends it anyway; this frees the GPU now
+    S.stream = { ...S.stream, status: { ...(S.stream.status || {}), state: "closed", output_state: "failed", output_error: why } };
+    showLiveError(`The stream could not start: ${why}`);
   }
   trackPhase(streamPhase(S.stream));
   renderLive();

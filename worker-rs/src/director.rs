@@ -535,6 +535,12 @@ impl Showrunner {
 
     /// The user message: the four sections of the spec.
     pub fn user_message(&self, direction: Option<&Direction>) -> String {
+        self.message(direction, None)
+    }
+
+    /// `turn` is what a repeated beat is asked again with: the story's next turn, and nothing of
+    /// the past but its one-line summaries (a small model copies the text it is shown).
+    fn message(&self, direction: Option<&Direction>, turn: Option<&str>) -> String {
         let entities = self
             .registry
             .values()
@@ -552,7 +558,7 @@ impl Showrunner {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let full = if from + i + 1 < self.ledger.len() {
+                let full = if turn.is_some() || from + i + 1 < self.ledger.len() {
                     ""
                 } else if s.action.is_empty() {
                     &s.prompt
@@ -565,9 +571,11 @@ impl Showrunner {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let dir = match direction.filter(|d| !d.text.trim().is_empty()) {
-            Some(d) => format!("NEW DIRECTION:\n{}", d.text),
-            None => "NEW DIRECTION:\n(none, advance the story one beat)".to_string(),
+        let dir = match (direction.filter(|d| !d.text.trim().is_empty()), turn) {
+            (Some(d), Some(t)) => format!("NEW DIRECTION:\n{}\n{t}", d.text),
+            (Some(d), None) => format!("NEW DIRECTION:\n{}", d.text),
+            (None, Some(t)) => format!("NEW DIRECTION:\n{t}"),
+            (None, None) => "NEW DIRECTION:\n(none, advance the story one beat)".to_string(),
         };
         [
             format!(
@@ -615,25 +623,55 @@ impl Showrunner {
         }
     }
 
+    /// What happens next when the model has nothing new: someone who is not on screen arrives, the
+    /// story moves to another place, or something unplanned happens, in turn.
+    fn turn(&self, n: usize) -> String {
+        let away = |kind: EntityKind| {
+            let v: Vec<_> = self
+                .registry
+                .values()
+                .iter()
+                .filter(|e| e.kind == kind && !self.on_screen.contains(&e.id))
+                .map(|e| e.name.clone())
+                .collect();
+            (!v.is_empty()).then(|| v[n / 3 % v.len()].clone())
+        };
+        let event = "Something nobody planned happens and changes what they are doing.".to_string();
+        match n % 3 {
+            0 => away(EntityKind::Character).map_or(event, |e| {
+                format!("{e} arrives and does something that changes the scene.")
+            }),
+            1 => away(EntityKind::Location).map_or(event, |e| {
+                format!("They have left for {e}; show what they do there. This is a cut.")
+            }),
+            _ => event,
+        }
+    }
+
     /// Call the LLM for a ticket (blocking, hedged). An answer that tells a recent beat again is
-    /// asked for once more, told so; the second answer stands (the first when that call fails).
+    /// asked for again, twice at most, with the story's next turn as its direction; the last
+    /// answer stands.
     pub fn ask(&self, chat: &Arc<dyn Chat>, t: &Ticket) -> Result<Expansion, String> {
         let attempts = if self.cfg.hedge { 2 } else { 1 };
-        let out = hedged(chat, attempts, self.cfg.timeout, t.req.clone())?;
-        let Some(old) = self.repeated(&out) else {
-            return Ok(out);
-        };
-        let again = Arc::new(ChatReq {
-            system: t.req.system.clone(),
-            user: format!(
-                "{}\n\nYOUR DRAFT REPEATED SEGMENT [{}]: \"{}\"\nWrite a different segment: someone does something not seen yet, or someone or something new arrives, or they go somewhere else.",
-                t.req.user, old.index, old.summary
-            ),
-            temperature: t.req.temperature,
-            max_tokens: t.req.max_tokens,
-            json_schema: t.req.json_schema.clone(),
-        });
-        Ok(hedged(chat, attempts, self.cfg.timeout, again).unwrap_or(out))
+        let mut out = hedged(chat, attempts, self.cfg.timeout, t.req.clone())?;
+        for k in 0..2 {
+            if self.repeated(&out).is_none() {
+                break;
+            }
+            let turn = self.turn(self.ledger.len() + k);
+            let again = Arc::new(ChatReq {
+                system: t.req.system.clone(),
+                user: self.message(t.direction.as_ref(), Some(&turn)),
+                temperature: t.req.temperature,
+                max_tokens: t.req.max_tokens,
+                json_schema: t.req.json_schema.clone(),
+            });
+            match hedged(chat, attempts, self.cfg.timeout, again) {
+                Ok(o) => out = o,
+                Err(_) => break,
+            }
+        }
+        Ok(out)
     }
 
     /// The recent segment `out` tells again, if any.
@@ -1423,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_beat_is_asked_for_again_once() {
+    fn a_repeated_beat_is_asked_for_again_with_a_turn_and_without_the_old_text() {
         let beat = "Mara lifts the brass lantern above the railing";
         let json = |s: &str, a: &str| {
             Ok(json!({"beat_summary": s, "entity_ids": ["mara"], "action": a}).to_string())
@@ -1449,7 +1487,34 @@ mod tests {
         assert_eq!(sr.ask(&chat, &t).unwrap().beat_summary, "A boat");
         let asked = log.0.lock().unwrap().clone();
         assert_eq!(asked.len(), 2);
-        assert!(asked[1].contains("YOUR DRAFT REPEATED SEGMENT [0]"));
+        // The model copies what it is shown (Qwen3-VL-4B wrote a segment word for word twice): the
+        // old action is gone from the second call, and it is told what happens next.
+        assert!(
+            asked[0].contains(beat) && !asked[1].contains(beat),
+            "{}",
+            asked[1]
+        );
+        assert!(
+            asked[1].contains("NEW DIRECTION:\n") && !asked[1].contains("(none"),
+            "{}",
+            asked[1]
+        );
+        // The owner's direction stays in front of the turn, and a third repeat stands.
+        let d = Direction {
+            id: "d1".into(),
+            text: "the storm breaks".into(),
+        };
+        let t2 = sr.begin(1, Some(d));
+        let log = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new((0..3).map(|_| json("Once more", beat)).collect()),
+        ));
+        let chat2: Arc<dyn Chat> = log.clone();
+        assert_eq!(sr.ask(&chat2, &t2).unwrap().beat_summary, "Once more");
+        let asked = log.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[2].contains("NEW DIRECTION:\nthe storm breaks\n"));
+        assert_ne!(asked[1], asked[2]);
         // The second call fails: the first answer is still better than a fallback.
         let chat: Arc<dyn Chat> = Arc::new(Canned(Mutex::new(vec![
             json("Once more", beat),

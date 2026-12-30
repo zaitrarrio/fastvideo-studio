@@ -31,7 +31,8 @@ llama-server sidecar. Where the pieces come from:
    entities its text names are added, and on a take that goes on the last segment's place
    (and cast, when nobody is named) carry over. The LLM sees one line per past segment and
    only the newest one in full; every field and list has a length limit in the schema; an
-   answer that tells one of the last six beats again is asked for once more. A failed or timed-out LLM call (two hedged
+   answer that tells one of the last six beats again is asked for again (twice at most) with a
+   turn to take (someone arrives, another place, something unplanned) and without the old text. A failed or timed-out LLM call (two hedged
    requests, 30 s) falls back to the direction's text (with the descriptors of who and where), else the last prompt, else the
    premise: the stream never waits on the LLM, and the fallback is recorded as such.
 

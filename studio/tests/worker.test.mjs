@@ -758,6 +758,30 @@ describe("live streams on the pod", () => {
     assert.ok(order.filter((o) => o.startsWith("GET /warm/")).length >= 2, order.join(" | "));
   });
 
+  test("the prompt writer still loading on the pod: the stream is asked for again; its world is checked", async () => {
+    const e = env({ ...podEnvVars, WARM_POLL_MS: "1" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    let asked = 0;
+    const world = fakeWorld({
+      pod: {
+        "/warm": () => ({ model: fvModel, state: "ready" }),
+        "/streams": () => (++asked < 3
+          ? new Response(JSON.stringify({ state: "loading", phase: "writer" }), { status: 202, headers: { "Content-Type": "application/json" } })
+          : { id: "fvdirector_1", mode: "director", status: { state: "starting" } }),
+      },
+    });
+    globalThis.fetch = world;
+    const open = (body) => worker.fetch(req("/api/streams", { method: "POST", body: { model: fvModel, prompt: "a fox", ...body } }), e);
+    const r = await open({ upsample: true, style: "35mm", entities: [{ id: "a", kind: "character", name: "A", descriptor: "a" }] });
+    assert.equal(r.status, 201);
+    assert.deepEqual([(await r.json()).id, asked], ["fvdirector_1", 3]);
+    const sent = world.calls.filter((c) => c.path === "/streams").at(-1).body;
+    assert.deepEqual([sent.upsample, sent.style, sent.entities.length], [true, "35mm", 1]);
+    assert.equal((await open({ style: "x".repeat(601) })).status, 400);
+    assert.equal((await open({ entities: "mara" })).status, 400);
+    assert.equal(asked, 3);
+  });
+
   test("the page's warm-up: POST /api/pod/warm starts it, GET /api/pod/warm/<model> follows its phase and download", async () => {
     const e = env(podEnvVars);
     await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));

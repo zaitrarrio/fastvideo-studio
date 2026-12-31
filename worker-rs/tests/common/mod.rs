@@ -550,6 +550,9 @@ pub struct FvState {
     pub requests: Vec<Value>,
     /// Live streams (`/fv/v1/streams`): id → the stream object.
     pub streams: Map<String, Value>,
+    /// `/fv/v1/director/sessions` is served (else 404, as an older image).
+    pub director: bool,
+    pub sessions: Map<String, Value>,
     pub commands: Vec<(String, Value)>,
     /// Segments (`/fv/v1/segments`): id → the segment object; sessions by stream id.
     pub segments: Map<String, Value>,
@@ -620,6 +623,36 @@ impl FakeFvServe {
                     200,
                     &json!({"auth": {"mode": "none"}, "protocols": ["native"], "models": []}),
                 ),
+                (m, p) if p.starts_with("/fv/v1/director/sessions") && st.lock().unwrap().director => {
+                    let rest = p["/fv/v1/director/sessions".len()..].trim_start_matches('/').to_string();
+                    let body: Value = serde_json::from_slice(&body_of(&mut req)).unwrap_or(json!({}));
+                    let mut s = st.lock().unwrap();
+                    let (sid, action) = rest.split_once('/').unwrap_or((rest.as_str(), ""));
+                    let (code, out) = match (m, sid, action) {
+                        (Method::Get, "", _) => (200, json!({"data": s.sessions.values().cloned().collect::<Vec<_>>()})),
+                        (Method::Post, "", _) => {
+                            s.requests.push(body.clone());
+                            let id = format!("fvdirector_{}", s.sessions.len() + 1);
+                            let v = json!({"id": id, "model": body["model"], "status": {"state": "streaming", "end_reason": null, "error": null, "output_error": null},
+                                "playback": {"whep_url": "https://customer-x.cloudflarestream.com/u/webRTC/play"}, "segments": [], "prompt_version": 1});
+                            s.sessions.insert(id, v.clone());
+                            (201, v)
+                        }
+                        _ if !s.sessions.contains_key(sid) => (404, json!({"error": {"kind": "not_found", "message": "no director session"}})),
+                        (Method::Get, _, _) => (200, s.sessions[sid].clone()),
+                        (Method::Post, _, "messages") => {
+                            s.commands.push((sid.to_string(), body));
+                            (200, json!({"id": sid, "answer": {"type": "prompt_pending", "prompt_version": 2}}))
+                        }
+                        (Method::Delete, _, _) => {
+                            s.sessions[sid]["status"] = json!({"state": "closed", "end_reason": "stopped", "error": null, "output_error": null});
+                            (200, s.sessions[sid].clone())
+                        }
+                        _ => (405, json!({})),
+                    };
+                    drop(s);
+                    respond_json(req, code, &out);
+                }
                 (Method::Post, "/fv/v1/streams") => {
                     let body: Value =
                         serde_json::from_slice(&body_of(&mut req)).unwrap_or(json!({}));

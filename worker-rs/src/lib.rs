@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod director;
+pub mod dirstream;
 pub mod engines;
 pub mod errors;
 pub mod flags;

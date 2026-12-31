@@ -21,7 +21,7 @@ import {giaRoute} from './gia-media.js';
 //   GET  /api/pod/warm/<model>  the warm-up: {state: loading | ready | failed | none, phase?: downloading | staging | loading, download?}
 //   GET  /api/offers?provider=  the GPUs on offer with prices (RunPod GraphQL gpuTypes; Vast bundles)
 //   POST /api/pod/announce      a Vast box's tunnel URL ({url}; bearer = the pod's own token, not the studio's)
-//   POST /api/streams           open a live stream on the pod ({model, prompt, max_seconds?, …}) → the stream object (playback.whep_url)
+//   POST /api/streams           open a live stream on the pod ({model, prompt, upsample?, style?, entities?, max_seconds?, …}) → the stream object (playback.whep_url)
 //   GET  /api/streams/:id       its state; POST /api/streams/:id/commands {type, data}; DELETE /api/streams/:id stops it
 //   POST /api/segments          the next segment of a stream ({stream_id, segment_index, model, prompt, duration_sec, …}) → 202 segment
 //   GET  /api/segments/:id      the segment (video_url once succeeded); GET / DELETE /api/segments/streams/:id its session
@@ -787,11 +787,20 @@ async function streamOpen(request, env) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
   if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new HttpError(400, "prompt is required");
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
+  if (body.style !== undefined && (typeof body.style !== "string" || body.style.length > 600)) throw new HttpError(400, "style is a string of at most 600 characters");
+  if (body.entities !== undefined && (!Array.isArray(body.entities) || body.entities.length > 4)) throw new HttpError(400, "entities is a list of at most 4 cards");
   if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   const rec = await podRequired(env);
   await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
-  const r = await pod(env, rec, "/streams", { method: "POST", body, timeoutMs: 600_000 });
-  return json(r, 201);
+  // The pod answers `loading` while it prepares the writer (its first start fetches the prompt
+  // model), so that no request outlives RunPod's 120 s; nothing is open yet: ask again.
+  const t0 = Date.now();
+  for (;;) {
+    const r = await pod(env, rec, "/streams", { method: "POST", body, timeoutMs: 600_000 });
+    if (r?.state !== "loading") return json(r, 201);
+    if (Date.now() - t0 > 540_000) throw new HttpError(504, "the prompt writer is still loading: start the stream again in a minute");
+    await sleep(env.WARM_POLL_MS ? Number(env.WARM_POLL_MS) : 4000);
+  }
 }
 
 async function streamStatus(id, env) {

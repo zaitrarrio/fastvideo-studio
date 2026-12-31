@@ -437,6 +437,16 @@ impl Worker {
                     self.cfg.ports.get("fastvideo").copied().unwrap_or(8010)
                 ),
             );
+            // The director's writer (live streams): the llama-server sidecar, which
+            // `ensure_llama` starts. fv-serve treats a loopback base URL as a local LLM.
+            let llama = *self.cfg.ports.get("upsampler").unwrap_or(&up::DEFAULT_PORT);
+            for (k, v) in [
+                ("FV_UPSAMPLER_BASE_URL", format!("{}/v1", up::base_url(llama))),
+                ("FV_UPSAMPLER_MODEL", up::ALIAS.to_string()),
+                ("FV_UPSAMPLER_CONTEXT_TOKENS", (up::CTX - up::ANSWER_RESERVE).to_string()),
+            ] {
+                env.entry(k.into()).or_insert(v);
+            }
             env.entry("RUST_LOG".into())
                 .or_insert_with(|| "info".into());
         }

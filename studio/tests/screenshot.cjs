@@ -97,13 +97,13 @@ function jobView(job, now, origin) {
 let mockStream = null;
 const mockSegs = new Map();
 function streamView(st, origin) {
-  return { id: st.id, mode: st.mode, status: { state: st.stopped ? "closed" : "streaming", output_state: st.stopped ? "ended" : "publishing" }, session: { prompt: "a fox" }, playback: { whep_url: origin + "/mock/whep" } };
+  return { id: st.id, mode: st.mode, status: { state: st.stopped ? "closed" : "streaming", output_state: st.stopped ? "ended" : "publishing" }, session: { prompt: "a fox" }, playback: { whep_url: origin + "/mock/whep" }, segments: st.segments || [], prompt_version: 1, ...(st.opened ? { writer_error: null, note: null } : {}) };
 }
 
 // ---- the mock story stream (the pod's /story, as the Worker proxies it) ----------------
 // A segment is planned every 1.2 s and ready 1.5 s later; a direction lands in the next planned one.
 const stories = new Map();
-const mockBibleCalls = [];
+const mockBibleCalls = [], mockStreamCalls = [];
 const mockWarm = new Map(), mockWarmCalls = [];
 function storyView(st, now) {
   const t = now - st.t0, n = Math.min(Math.floor(t / 1200) + 1, st.max);
@@ -218,7 +218,13 @@ function startServer(media) {
         return send(res, 200, { model: mw[1], state: "ready", load_s: 0, weights_only: true, elapsed_s: 4 });
       }
       if (url.pathname === "/api/pod") return send(res, 200, process.env.MOCK_NO_POD ? { state: "none" } : { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
-      if (url.pathname === "/api/streams" && req.method === "POST") { mockStream = { id: "mockstream", mode: "causal", started: Date.now(), stopped: false }; return send(res, 201, streamView(mockStream, origin)); }
+      if (url.pathname === "/api/streams" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); mockStreamCalls.push(b); mockStream = { id: "fvdirector_mock", mode: "director", started: Date.now(), stopped: false, segments: [{ segment_index: 0, chunk_index: 0, summary: "The fox sets out", prompt: `A red fox trots out of the pines. ${b.style || ""}`, fallback: false }] }; return send(res, 201, streamView(mockStream, origin)); }
+      if (/^\/api\/streams\/[^/]+\/commands$/.test(url.pathname) && mockStream) {
+        const b = JSON.parse(body.toString() || "{}"); mockStreamCalls.push(b);
+        const n = mockStream.segments.length;
+        mockStream.segments.push({ segment_index: n, chunk_index: n, summary: b.data.prompt, prompt: `Now: ${b.data.prompt}.`, fallback: false });
+        return send(res, 200, { reply: { type: "prompt_pending" } });
+      }
       const ms = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
       if (ms && mockStream) { if (req.method === "DELETE") { mockStream.stopped = true; return send(res, 200, { id: mockStream.id, state: "closed" }); } return send(res, 200, streamView(mockStream, origin)); }
       if (url.pathname === "/api/segments" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); const id = `mockseg_${b.segment_index}`; mockSegs.set(id, { t0: Date.now(), index: b.segment_index }); return send(res, 202, { id, status: "queued", load_s: 0, planned_duration_sec: 5.2 }); }
@@ -559,7 +565,21 @@ async function liveFlow(browser, base) {
   await page.click('#models [data-model="sfwan21-1.3b"]');
   await page.click('#modes [data-mode="live"]');
   await page.fill("#prompt", "a red fox trots through snow");
+  await page.fill("#live-style", "35mm film");
   await page.click("#go");
+  // A director session: the writer's segments, a direction now or as the next beat, no pause.
+  await page.waitForFunction(() => /The fox sets out/.test(document.getElementById("live-beats").textContent), null, { timeout: 15000 });
+  const open = mockStreamCalls[0];
+  if (open.upsample !== true || open.style !== "35mm film") throw new Error(`the stream opened without its world: ${JSON.stringify(open)}`);
+  for (const id of ["live-pause", "live-resume", "live-reset", "live-world"]) if (await page.isVisible(`#${id}`)) throw new Error(`#${id} shows on a director stream`);
+  await page.fill("#steer", "a storm comes in"); await page.click("#live-steer");
+  await page.waitForFunction(() => /a storm comes in/.test(document.getElementById("live-beats").textContent), null, { timeout: 15000 });
+  await page.fill("#steer", "dawn"); await page.click("#live-append");
+  await page.waitForFunction(() => /dawn/.test(document.querySelector("#live-beats .item").textContent), null, { timeout: 15000 });
+  const sent = mockStreamCalls.slice(1).map((c) => c.type).join();
+  if (sent !== "set_prompt,append") throw new Error(`the directions went as ${sent}`);
+  console.log("  directed: now, and as the next beat; the written segments show");
+  await page.screenshot({ path: path.join(os.tmpdir(), "live-director.png") });
   // The live picture plays (a canvas stream) and is recorded in 2 s chunks.
   await page.waitForFunction(() => { const v = document.getElementById("live-video"); return v.srcObject && v.readyState >= 2; }, null, { timeout: 15000 });
   await page.waitForFunction(() => !document.getElementById("live-rewind").disabled, null, { timeout: 15000 });

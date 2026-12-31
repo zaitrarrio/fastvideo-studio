@@ -800,7 +800,7 @@ function renderLive() {
   for (const id of ["live-steer", "live-append", "live-pause", "live-resume", "live-reset", "live-stop"]) $(id).disabled = !live || S.streamBusy;
   const written = beats(s);
   $("live-beats-box").hidden = !written.length;
-  $("live-beats").innerHTML = written.slice().reverse().map((b) => `<div class="item"><span class="st ${b.fallback ? "wait" : "ok"}"></span><span class="t">${esc(b.title)}</span><span class="p" title="${esc(b.prompt)}">${esc(b.prompt.slice(0, 160))}</span></div>`).join("");
+  $("live-beats").innerHTML = written.slice().reverse().map((b) => `<div class="item"><span class="st ${b.fallback ? "wait" : "ok"}"></span><span class="t">${esc(b.title)}</span><span class="p" title="${esc(b.prompt)}">${esc(b.prompt.slice(0, 160))}${b.error ? `<br>The prompt model failed: ${esc(b.error.slice(0, 160))}` : ""}</span></div>`).join("");
   const ph = streamPhase(s);
   $("live-phases").hidden = !ph;
   if (ph) {

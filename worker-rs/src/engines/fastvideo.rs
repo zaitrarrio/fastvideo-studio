@@ -309,8 +309,12 @@ pub fn ensure_serve(
     let (s, l) = ctx
         .sidecars
         .ensure(ENGINE, &key, &make, model.vram_gib, Some(&loading))?;
-    // A model switch inside fv-serve (swap) needs the VRAM too.
-    ctx.sidecars.make_room(ENGINE, model.vram_gib);
+    // A model switch inside fv-serve (swap) needs the VRAM too. One that was just started had its
+    // room made, and is in it.
+    if l == 0.0 {
+        ctx.sidecars
+            .make_room_for_swap(ENGINE, &key, &variant, model.vram_gib);
+    }
     // Started with this model resident, or a job that swaps to it on its way
     // through: either way fv-serve holds `variant` from here.
     ctx.sidecars.note_variant(&key, &variant);

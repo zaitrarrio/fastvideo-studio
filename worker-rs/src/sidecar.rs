@@ -539,6 +539,15 @@ impl SidecarManager {
         Ok((sc, load_s))
     }
 
+    /// Room for `variant` to be loaded into the running sidecar `key`; nothing when it holds
+    /// that variant already. Its own memory then reads as missing, and each call stopped the
+    /// other sidecars: the live streams' prompt writer, on every stream (2026-12-31).
+    pub fn make_room_for_swap(&self, engine: &str, key: &str, variant: &str, vram_gib: f64) {
+        if self.variant_of(key).as_deref() != Some(variant) {
+            self.make_room(engine, vram_gib);
+        }
+    }
+
     pub fn make_room(&self, engine: &str, vram_gib: f64) {
         if vram_gib <= 0.0 {
             return;
@@ -825,6 +834,13 @@ mod tests {
             .unwrap()
             .iter()
             .any(|s| s.contains("1.0 GiB free < 4 GiB: stopping h3")));
+        // The model a sidecar already holds fills the GPU: that stops nobody. A swap does.
+        let (w, _) = m2.ensure("llm", "a", &make("llm", "a"), 0.0, None).unwrap();
+        m2.note_variant("fastwan-key", "held");
+        m2.make_room_for_swap("fastwan", "fastwan-key", "held", 4.0);
+        assert!(w.alive());
+        m2.make_room_for_swap("fastwan", "fastwan-key", "another", 4.0);
+        assert!(!w.alive() && m2.engines() == ["fastwan"]);
         let r = m2.resident();
         assert_eq!(r["fastwan"]["alive"], json!(true));
         assert!(r["fastwan"]["ready_s"].is_number());

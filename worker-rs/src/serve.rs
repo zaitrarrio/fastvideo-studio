@@ -952,8 +952,14 @@ fn writer_ready(state: &Arc<State>, model: &str, wait: Duration) -> Option<Resul
                         .and_then(|_| {
                             st.worker
                                 .fastvideo_serve(&m, None)
-                                .map(|_| ())
                                 .map_err(|e| e.message.clone())
+                        })
+                        .and_then(|_| {
+                            let up = st.worker.sidecars.get(crate::upsampler::ENGINE);
+                            match up.is_some_and(|s| s.alive()) {
+                                true => Ok(()),
+                                false => Err(format!("no GPU memory for it beside {m}")),
+                            }
                         });
                     *out.lock().unwrap() = Some(r);
                 });

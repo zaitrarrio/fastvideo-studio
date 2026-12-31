@@ -72,6 +72,7 @@ export function beats(s) {
     title: `${g.segment_index != null ? `#${g.segment_index} ` : ""}${g.summary || (g.fallback ? "as you wrote it" : "")}`.trim(),
     prompt: String(g.prompt || ""),
     fallback: !!g.fallback,
+    error: g.error ? String(g.error) : "",
   }));
 }
 

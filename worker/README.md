@@ -171,8 +171,8 @@ print(h({"id": "x", "input": {"engine": "h3", "model": "fasth3-v2", "prompt": "a
   `python3 -I /opt/studio/handler.py` (not fv-boot: the handler links the
   volume and stages weights itself).
 
-`FV_SERVE_IMAGE` is a build arg, pinned in the Dockerfile to `fastvideo-rs-serve:cuda-sha-d110d88` by digest
-(fastvideo-rs main with tools-v0.1.110, the first release that names why Cloudflare refuses a Stream token; the
+`FV_SERVE_IMAGE` is a build arg, pinned in the Dockerfile to `fastvideo-rs-serve:cuda-sha-ecab551` by digest
+(fastvideo-rs main with tools-v0.1.113, the first release with the director sessions Live runs on; tools-v0.1.110 was the first that names why Cloudflare refuses a Stream token; the
 FastWan-QAD and FastH3 Omni variants came with tools-v0.1.107; after the Cloudflare WHIP fix of 31a13da;
 docs/runs/2026-12-06-runpod-6000s-story). Until fastvideo-rs promotes a release `:cuda-stable` may not exist
 (`docs/serve/images.md`). `REPO_READ_TOKEN` (workflow secret, Docker secret `repo_token`)

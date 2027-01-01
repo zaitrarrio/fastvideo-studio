@@ -99,6 +99,11 @@ resident = false
 variant = "ltx25-distill-sol-nvfp4-taehv"
 resident = false
 
+# LTX-2.5 Fast (NVFP4, 4 steps) (ltx; trees: weights/ltx25, weights/ltx25/text_encoder_fp8, weights/ltx25-nvfp4)
+[[models]]
+variant = "ltx25-distill-graph-nvfp4"
+resident = false
+
 # LTX-2.5 Reference (IC-LoRA) (ltx; trees: weights/ltx25, weights/ltx25-ic-lora-ingredients)
 [[models]]
 variant = "ltx25-ref2v"

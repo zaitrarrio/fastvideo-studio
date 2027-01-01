@@ -27,7 +27,31 @@ The first two chunks are slower (graph capture, loading the encoders) and are le
   3.3 s, decode 0.7 s. **After:** text 0.5 s, image 0.2 s, steps 3.6 s, decode 0.8 s.
 - **What is left is the GPU shared with the writer.** A step takes 0.65 s alone and 0.88 s while the writer writes, and
   the writer's 2.8 s becomes 5-7.6 s. Together they need more than 5 s for 5 s of film, so the four-step LTX still runs
-  dry. A writer that is not on this GPU was not tried.
+  dry. The next section moves
+  the writer off it.
+
+## The writer off the GPU
+
+A third pod of the same kind and image, with llama-server on the host's CPU (no device visible, `-ngl 0`, 48 threads;
+256 CPUs seen). The hosted times are ten segments of a noir story, or what fitted in 100 s, through
+`studio/livewriter.js` with the director's own loop, called from a cloud container: not from a pod, not beside a stream.
+
+| | on the GPU | writer on the CPU |
+| --- | --- | --- |
+| `ltx25-distill-graph-nvfp4`, seconds per chunk | 6.0-6.3 | **4.4-4.9** |
+| `ltx25-distill-sol`, seconds per chunk | 9.5-10.1 | 6.6-7.1 |
+
+| writer | seconds per segment |
+| --- | --- |
+| Qwen3-VL-4B on the GPU, beside a render | 5-8 once the stream runs |
+| Qwen3-VL-4B on the CPU (21 tokens/s) | 9-15 |
+| `claude-haiku-5-5`, no thinking | 2.2-3.9 (one answer asked again: 5) |
+| `claude-sonnet-5-6`, low effort | 2.8-5.5 |
+| `claude-opus-5-6`, low effort | 5.0-6.4 |
+
+- With the GPU to itself the four-step LTX makes 5 s of film in under 5 s. Two-stage LTX does not, whoever writes.
+- The CPU is too slow for this writer: both streams ran dry waiting for prompts.
+- A hosted writer and the four-step LTX should keep up together, with little to spare. That pair has not run on a pod.
 
 ## The picture
 

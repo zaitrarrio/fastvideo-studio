@@ -9,7 +9,7 @@ every sidecar kept resident, and three ways to use it, all on it at once:
 | mode | what the page does | what the pod does |
 |---|---|---|
 | **Warm clip jobs** | the form as today, `backend: pod` | the job pipeline over HTTP (`POST /jobs`), no queue delay, no cold start: a second job of the same model skips staging and load |
-| **Live stream** (clip queue / causal) | Start a stream, watch it over WHEP, steer prompts, pause / resume / reset / stop | fv-serve's `/fv/v1/streams` with Cloudflare Stream as the output: a clip model (H3, LTX, Wan) as a clip queue, a causal one (SF-Wan, LongLive) as one continuous rollout |
+| **Live stream** | Start from a premise, a style and the Story bible's cast, watch it over WHEP, direct it ("go there now", "add as the next beat"), stop | a fal-style director session of fv-serve (`/fv/v1/director/sessions`) with Story's writer (Qwen3-VL) and Cloudflare Stream as the output, for clip models and causal ones alike: [Live is a director session](#live-is-a-director-session) |
 | **Segments** | ask for 5–10 s segments of one stream, a prompt per segment, play them back to back | fv-serve's `/v1/segments`: one continuous rollout (causal) or clips chained on the last frame (clip models), each segment an MP4 the pod uploads to R2 |
 
 The serverless backend stays exactly as it is; the pod backend is opt-in
@@ -95,7 +95,7 @@ route (`STUDIO_SERVE_NO_AUTH=1` only for tests).
 | `POST /jobs/{id}/cancel` | queued → `CANCELLED`; running → the engine sidecar is stopped and the job ends `CANCELLED` |
 | `GET /jobs` | the recent jobs (the last 64), newest first: `prompt` cut to 200 characters, `stage`, `position` in the queue while queued (1 runs next) |
 | `DELETE /jobs` | clears the queue: every queued job (and one held for a live stream) → `CANCELLED`; `?running=1` stops the running one too, as its cancel does → `{cancelled, stopped}` |
-| `POST /streams`, `GET /streams/{id}`, `POST /streams/{id}/commands`, `DELETE /streams/{id}` | phase 2: fv-serve's `/fv/v1/streams` on the model's process group, `output.kind = cloudflare`; the page gets `playback.whep_url` |
+| `POST /streams`, `GET /streams/{id}`, `POST /streams/{id}/commands`, `DELETE /streams/{id}` | phase 2: a director session on the model's process group (below), `output.kind = cloudflare`; the page gets `playback.whep_url`. On an fv-serve without them, its `/fv/v1/streams`: that does not pad a stream's canvas, so the pod rounds it up to the family's side multiple (LTX 64, else 32: 832×480 goes out as 832×512 on LTX); a clip stream whose clips all failed before the first picture is stopped by the page with the engine's reason, instead of fv-serve's silent 300 s |
 | `POST /segments`, `GET /segments/{id}`, `GET` / `DELETE /segments/streams/{id}` | phase 3: fv-serve's `/v1/segments`; a finished segment's MP4 is uploaded to R2 and answered as a presigned `video_url` |
 | the same routes for an **h3-engine model** (`h3-plug4`, `h3-turbo4/8`, `h3`, `h3-cfg`: text to video and first-frame to video) | the picture-continuous H3 chain (`h3seg.rs`): segment 0 (or one with `reset`) is a `t2v` job, segment *i* + 1 an `fl2v` job whose first image is the last frame of segment *i* (the segment before must have finished: 409 otherwise), one seed per stream. Jobs run on the pod's queue, so no request waits on a render; the frame count is the nearest of the model's choices (124 = 5.2 s at least), the canvas follows `resolution` / `aspect_ratio` on the 32 px grid. The MP4 is mirrored (audio edges faded) like fv-serve's. Why not fv-serve's H3 segments: their first frame misses the anchor by 40 - 76 of 255, the h3 engine's by 4.2 |
 | `POST /story`, `GET /story[/{id}[/events]]`, `POST /story/{id}/directions \| ack`, `DELETE /story/{id}` | story streams ([story-streams.md](story-streams.md)): a world bible, a direction queue and a pipeline that plans segment *n* + 1 while *n* renders, chained on the last frame through the h3 engine |
@@ -129,6 +129,57 @@ until the stream is stopped (`make_room` cannot stop a session the page is
 watching); the status says so (`stage: queued`, detail "waiting for the
 live stream").
 
+### Live is a director session
+
+Since 2026-12-31 (owner decision: "Rebuild Live on the Director engine with
+Story's writer"). Before, a live stream was a plain `/fv/v1/streams`: a clip
+model played its opening clip and then waited for prompts, nobody wrote the
+next one, and each clip was generated from the prompt alone. A director
+session keeps producing by itself: the writer plans the next segment from the
+premise, the style, the cast, the directions and what has been written, a
+clip model starts each chunk on the last frame of the one before (a cut
+excepted), and a causal model runs one rollout. The engine side is
+fastvideo-rs's ADR-0026 and `docs/serve/director-sessions.md`; here
+`worker-rs/src/dirstream.rs` translates.
+
+- `POST /streams` takes `prompt` (the premise), `upsample` (default true),
+  `style`, `entities` (at most 4 Story cards), `seed`, `max_seconds`, and the
+  page's `width` / `height`, which become the director's tier and shape. A
+  canvas that is not a live size streams the tier below it and the answer's
+  `note` says so.
+- The writer is the llama-server of Story, shared: `FV_UPSAMPLER_*` in
+  fv-serve's environment name it. Its first start fetches the weights, so it
+  is prepared on a thread and `POST /streams` answers 202 `{state: loading,
+  phase: writer}` after 60 s (`STUDIO_WRITER_WAIT_MS`); the Worker asks again.
+  When it cannot start, the stream opens on the prompts as written and
+  carries `writer_error`.
+- Who writes (2027-01-01, owner decision: "Connect Claude Haiku"). A model the
+  catalog marks `"live_writer": "hosted"` (`ltx25-distill-graph-nvfp4`) is
+  written by Claude: with the writer off the GPU its 5 s chunk takes 4.4-4.9 s
+  instead of 6.0-6.3, and llama-server on the CPU was too slow
+  (`docs/runs/2027-01-01-runpod-pro6000-live-fast-ltx`). fv-serve asks a
+  loopback relay (`worker-rs/src/livewriter.rs`, port 18082), the relay asks
+  the Studio Worker (`POST /api/live/writer`, `studio/livewriter.js`) with the
+  pod's own token, and the Worker calls Claude: the model key never reaches the
+  pod. llama-server stays loaded and idle; when the Studio fails it writes that
+  segment and the next 60 s. Every other model is written by llama-server.
+  `LIVE_WRITER_MODEL` (`studio/wrangler.toml`) names the Claude model, or
+  `local` for llama-server everywhere; a pod learns it when it is created
+  (`STUDIO_LIVE_WRITER_URL`). The premise, style, cards and directions of such
+  a stream are sent to Anthropic. The stream object's `writer` is `hosted` or
+  `local`, whoever wrote last.
+- Commands: `set_prompt` goes there now (what is planned and not yet built is
+  thrown away), `append` plays after what is planned. There is no pause,
+  autoplay or reset (400).
+- The stream object is the session's view with `mode: "director"`,
+  `status.output_state` and the written `segments`.
+- Looking at a session (`GET /streams/{id}`) keeps it alive; one nobody has
+  looked at for 120 s ends. The pod's own housekeeping therefore reads only
+  the list.
+- An fv-serve image without the route (404) gets a plain stream as before,
+  with the old controls. The config mounts the director for no fal app
+  (`fal_apps = []`), so nothing else of fal's API is served.
+
 ## 3. The Worker and the page
 
 - `POST /api/jobs` takes `backend: "serverless" | "pod"` (default
@@ -142,8 +193,9 @@ live stream").
   centre when the volume box is ticked; Vast: the matching boxes, cheapest
   first), the volume checkbox (RunPod), the hours cap and a label. In pod mode the form is unchanged for clip jobs
   (warm), and two more modes appear: **Live** (model, opening prompt,
-  Start; a WHEP player; a steer box with Switch / Enqueue, Pause, Resume,
-  Reset, Stop; the stream's state line) and **Segments** (a prompt per
+  the prompt model, style and cast, Start; a WHEP player; a steer box with
+  Go there now / Add as the next beat / Stop; the written segments and the
+  stream's state line) and **Segments** (a prompt per
   segment, duration, Next segment; two `<video>` elements alternating so the
   next MP4 is loaded while one plays).
 - Everything the page sends still goes through the Worker with the studio
@@ -400,7 +452,8 @@ Not run on a GPU: no number here is measured.
   `fasth3-omni-8step`, `-taeh3` (Ref2V, process `h3`). Their numbers are the engines' runs; none has run
   through this worker yet.
 - **Engine pins.** h3-rs main fb373db (was 06523ed, which predates `fasth3-qad-v2`); fastvideo-rs's serve
-  image of main d110d88 by digest, tools-v0.1.110, which names why Cloudflare refuses a Stream token (was ff9ed8e,
+  image of main ecab551 by digest, tools-v0.1.113, the first with the director sessions Live runs on (was d110d88,
+  tools-v0.1.110, which names why Cloudflare refuses a Stream token; before that ff9ed8e,
   tools-v0.1.107; before that 31a13da, which predates the QAD and Omni variants;
   9564df5's image, the pin in between, carried tools-v0.1.106 without them).
 

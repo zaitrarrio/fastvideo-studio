@@ -8,7 +8,7 @@ import { families, familyById, modelById, defaultModel, modelsForFamily, taskLab
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
-import { playWhep, stopPlayer, liveText, isLiveTerminal, commandFor } from "./live.js";
+import { playWhep, stopPlayer, liveText, isLiveTerminal, liveDead, clipFailure, commandFor, worldOf, beats } from "./live.js";
 import { createClipPlayer } from "./clipplayer.js";
 import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
@@ -788,13 +788,19 @@ function renderLive() {
   const live = !!s && !isLiveTerminal(s);
   $("live-text").textContent = s ? liveText(s) : "No stream. Pick a fastvideo-rs model, write the opening prompt and press Start stream.";
   $("live-summary").textContent = s ? `${s.studio_model || s.model || ""}${s.load_s ? ` · fv-serve up in ${fmt(s.load_s)}` : ""}` : "";
-  const clip = s?.mode === "clip";
-  $("steer-label").textContent = clip ? "Next clip prompt (queued behind the clips already generating)" : "New prompt (applied at the next block boundary)";
+  const clip = s?.mode === "clip", director = s?.mode === "director";
+  $("live-world").hidden = live;
+  $("steer-label").textContent = director || !s ? "Direction: what happens next" : clip ? "Next clip prompt (queued behind the clips already generating)" : "New prompt (applied at the next block boundary)";
   $("steer-seconds-row").hidden = !clip;
-  $("live-steer").textContent = clip ? "Enqueue clip" : "Switch prompt";
+  $("live-steer").textContent = director || !s ? "Go there now" : clip ? "Enqueue clip" : "Switch prompt";
+  $("live-append").hidden = !director && !!s;
+  for (const id of ["live-pause", "live-resume", "live-reset"]) $(id).hidden = director || !s;
   $("live-pause").textContent = clip ? "Pause (autoplay off)" : "Pause";
   $("live-resume").textContent = clip ? "Resume (autoplay on)" : "Resume";
-  for (const id of ["live-steer", "live-pause", "live-resume", "live-reset", "live-stop"]) $(id).disabled = !live || S.streamBusy;
+  for (const id of ["live-steer", "live-append", "live-pause", "live-resume", "live-reset", "live-stop"]) $(id).disabled = !live || S.streamBusy;
+  const written = beats(s);
+  $("live-beats-box").hidden = !written.length;
+  $("live-beats").innerHTML = written.slice().reverse().map((b) => `<div class="item"><span class="st ${b.fallback ? "wait" : "ok"}"></span><span class="t">${esc(b.title)}</span><span class="p" title="${esc(b.prompt)}">${esc(b.prompt.slice(0, 160))}${b.error ? `<br>The prompt model failed: ${esc(b.error.slice(0, 160))}` : ""}</span></div>`).join("");
   const ph = streamPhase(s);
   $("live-phases").hidden = !ph;
   if (ph) {
@@ -855,7 +861,9 @@ async function startStream() {
   showError(""); showLiveError("");
   layout.reveal("output");
   S.streamBusy = true; updateGo();
-  const body = { model: S.model.id, prompt };
+  const world = worldOf({ writer: $("live-writer").value === "1", style: $("live-style").value, cast: $("live-cast").checked, cards: S.bible.cards }, castFromCards);
+  if (world.error) { S.streamBusy = false; updateGo(); showLiveError(world.error); return; }
+  const body = { model: S.model.id, prompt, ...world };
   const seed = Number($("seed").value); if (Number.isFinite(seed) && $("seed").value !== "") body.seed = seed;
   // A stream takes the canvas itself; a segment takes resolution + ratio.
   if (S.size) { body.width = S.size[0]; body.height = S.size[1]; }
@@ -880,11 +888,21 @@ function followStream() {
 }
 async function pollStream() {
   const id = S.stream?.id; if (!id) return;
-  try { S.stream = await api.getStream(id); }
+  // What only the opening answer says stays with the stream.
+  const kept = { studio_model: S.stream.studio_model, load_s: S.stream.load_s, writer_error: S.stream.writer_error, note: S.stream.note };
+  try { S.stream = { ...kept, ...(await api.getStream(id)) }; }
   catch (e) {
     if (e instanceof api.AuthError) { lock("The studio token was refused."); return; }
     if (e.status === 404) { S.stream = { ...S.stream, status: { ...(S.stream.status || {}), state: "closed" } }; }
     else showLiveError(`Stream status: ${e.message}`);
+  }
+  if (S.stream?.id !== id) return; // stopped, or another stream opened, while this one was asked about
+  if (liveDead(S.stream) && !isLiveTerminal(S.stream)) {
+    const why = clipFailure(S.stream);
+    log.info("stream", "stream.no_picture", `Stream ${id}: ${why}`, { stream: id });
+    try { await api.stopStream(id); } catch {} // the pod ends it anyway; this frees the GPU now
+    S.stream = { ...S.stream, status: { ...(S.stream.status || {}), state: "closed", output_state: "failed", output_error: why } };
+    showLiveError(`The stream could not start: ${why}`);
   }
   trackPhase(streamPhase(S.stream));
   renderLive();
@@ -901,7 +919,7 @@ async function pollStream() {
 async function liveCommand(action) {
   const s = S.stream; if (!s || S.streamBusy) return;
   const data = { prompt: $("steer").value.trim(), seconds: Number($("steer-seconds").value) };
-  if (action === "steer" && !data.prompt) { showLiveError("Write the next prompt first."); return; }
+  if ((action === "steer" || action === "append") && !data.prompt) { showLiveError("Write the next prompt first."); return; }
   S.streamBusy = true; renderLive();
   try { const r = await api.streamCommand(s.id, commandFor(s.mode, action, data)); log.info("stream", "stream.command", `Stream ${s.id}: ${action}`, { stream: s.id, action, seconds: data.seconds || undefined }); showLiveError(""); $("live-text").textContent = `${action}: ${JSON.stringify(r.reply ?? r).slice(0, 160)}`; }
   catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showLiveError(e.message); }
@@ -1516,6 +1534,7 @@ async function boot() {
 $("backends").onclick = (e) => { const b = e.target.closest("[data-backend]")?.dataset.backend; if (b && b !== S.backend) pickBackend(b); };
 $("modes").onclick = (e) => { const m = e.target.closest("[data-mode]")?.dataset.mode; if (m && m !== S.mode) pickMode(m); };
 $("live-steer").onclick = () => liveCommand("steer");
+$("live-append").onclick = () => liveCommand("append");
 $("live-pause").onclick = () => liveCommand("pause");
 $("live-resume").onclick = () => liveCommand("resume");
 $("live-reset").onclick = () => liveCommand("reset");

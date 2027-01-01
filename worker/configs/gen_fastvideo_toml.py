@@ -15,6 +15,6 @@ block = ""
 for m in catalog["models"]:
     if m["engine"] == "fastvideo":
         block += f"# {m['label']} ({m['family']}; trees: {', '.join(m['trees'])})\n[[models]]\nvariant = \"{m['id']}\"\nresident = false\n\n"
-new = re.sub(r"(?s)(?:#[^\n]*\n)?\[\[models\]\].*?(?=\[protocols\])", block, toml, count=1)
+new = re.sub(r"(?s)(?:#[^\n]*\n)?\[\[models\]\].*?(?=# Live streams are director|\[protocols\])", block, toml, count=1)
 path.write_text(new)
 print(f"{path.name}: {block.count('[[models]]')} models", file=sys.stderr)

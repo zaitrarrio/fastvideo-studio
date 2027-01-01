@@ -130,6 +130,10 @@ pub struct SegmentRecord {
     pub direction_id: Option<String>,
     pub summary: String,
     pub prompt: String,
+    /// The opening and action as written: what the next request shows of this segment, and what
+    /// the next answer must not repeat ("" in a snapshot from before 2026-12-30).
+    #[serde(default)]
+    pub action: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,7 +186,8 @@ the registry of established entities, the recent segment history, and an optiona
 Rules:
 - Continue directly from the last segment. No recaps, no time skips unless the direction demands one.
 - If a direction is given, make it happen in this segment, staying consistent with established people and places.
-- If no direction is given, advance the story by one natural beat.
+- If no direction is given, advance the story by one natural beat: something visible must change. Never repeat or rephrase an action from the recent segments.
+- \"entity_ids\" lists every person and prop visible in this segment, and the one location it takes place in.
 - Refer to existing people, places, and props ONLY by their entity ids. Never describe their appearance.
 - Introduce a new entity only if the story needs it; give it a short id and a concrete visual descriptor.
 - \"opening\" is the first moment of this segment: restate the motion already in progress from the last segment so the clip starts mid-motion, not from rest. When a direction changes course, turn toward it from the opening; do not teleport.
@@ -190,12 +195,26 @@ Rules:
 - \"audio\" describes ambience, foley and score. Spoken words go only in \"dialogue\", verbatim.
 - \"music\" is the non-diegetic score only, or an empty string for none; then \"audio\" keeps ambience and foley.
 - \"cut\" is true only when the story jumps (new location, time skip) and the next segment must NOT continue visually from the last frame; otherwise false.
+- Keep every field short: one or two sentences, \"action\" at most 60 words.
 - Write concrete visual language. No meta commentary, no references to cameras \"filming a show\".";
 
 pub const TEMPERATURE: f32 = 0.8;
 
+/// Field limits in characters, and list limits. A small model left without them can run on in one
+/// string or list until `max_tokens` cuts the JSON (2026-12-30: 10 of a story's first 31 answers).
+/// All of them at once stay under [`MAX_TOKENS`]; llama.cpp refuses a grammar whose repetition
+/// passes 2000.
+const LONG: usize = 600;
+const MEDIUM: usize = 300;
+const SHORT: usize = 160;
+const MAX_IDS: usize = 8;
+const MAX_NEW: usize = 2;
+const MAX_LINES: usize = 2;
+pub const MAX_TOKENS: u32 = 1536;
+
 /// The `json_schema` object of `response_format`.
 pub fn output_schema() -> Value {
+    let text = |max: usize| json!({"type": "string", "maxLength": max});
     json!({
         "name": "segment",
         "strict": true,
@@ -205,28 +224,28 @@ pub fn output_schema() -> Value {
             "required": ["beat_summary", "entity_ids", "new_entities", "opening", "action",
                          "camera", "lighting", "audio", "music", "dialogue", "cut"],
             "properties": {
-                "beat_summary": {"type": "string"},
-                "entity_ids": {"type": "array", "items": {"type": "string"}},
-                "new_entities": {"type": "array", "items": {
+                "beat_summary": text(SHORT),
+                "entity_ids": {"type": "array", "maxItems": MAX_IDS, "items": text(40)},
+                "new_entities": {"type": "array", "maxItems": MAX_NEW, "items": {
                     "type": "object", "additionalProperties": false,
                     "required": ["id", "kind", "name", "descriptor"],
                     "properties": {
-                        "id": {"type": "string"},
+                        "id": text(40),
                         "kind": {"type": "string", "enum": ["character", "location", "prop"]},
-                        "name": {"type": "string"},
-                        "descriptor": {"type": "string"},
+                        "name": text(80),
+                        "descriptor": text(MEDIUM),
                     },
                 }},
-                "opening": {"type": "string"},
-                "action": {"type": "string"},
-                "camera": {"type": "string"},
-                "lighting": {"type": "string"},
-                "audio": {"type": "string"},
-                "music": {"type": "string"},
-                "dialogue": {"type": "array", "items": {
+                "opening": text(MEDIUM),
+                "action": text(LONG),
+                "camera": text(SHORT),
+                "lighting": text(SHORT),
+                "audio": text(MEDIUM),
+                "music": text(SHORT),
+                "dialogue": {"type": "array", "maxItems": MAX_LINES, "items": {
                     "type": "object", "additionalProperties": false,
                     "required": ["speaker_id", "line"],
-                    "properties": {"speaker_id": {"type": "string"}, "line": {"type": "string"}},
+                    "properties": {"speaker_id": text(40), "line": text(SHORT)},
                 }},
                 "cut": {"type": "boolean"},
             },
@@ -257,12 +276,53 @@ impl Registry {
     pub fn values(&self) -> &[Entity] {
         &self.entries
     }
+    /// The entity a model means by `id`: the id, else the id or the name in another spelling
+    /// ("Malik" for `malik`, "The Rooftop" for `rooftop`).
+    pub fn resolve(&self, id: &str) -> Option<&Entity> {
+        let want = words(id);
+        self.get(id).or_else(|| {
+            self.entries
+                .iter()
+                .find(|e| !want.is_empty() && (words(&e.id) == want || words(&e.name) == want))
+        })
+    }
     pub fn len(&self) -> usize {
         self.entries.len()
     }
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// `s` as lowercase words, a leading "the" dropped.
+fn words(s: &str) -> Vec<String> {
+    let mut w: Vec<String> = s
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    if w.len() > 1 && w[0] == "the" {
+        w.remove(0);
+    }
+    w
+}
+
+/// `text` names the entity (its name or its id, whole words).
+fn mentions(text: &[String], e: &Entity) -> bool {
+    [words(&e.name), words(&e.id)]
+        .iter()
+        .any(|n| !n.is_empty() && text.windows(n.len()).any(|w| w == n.as_slice()))
+}
+
+/// Two beats tell the same thing: most of the words of the shorter one are in the other.
+fn same_beat(a: &str, b: &str) -> bool {
+    let set = |s: &str| -> std::collections::BTreeSet<String> {
+        words(s).into_iter().filter(|w| w.len() > 3).collect()
+    };
+    let (a, b) = (set(a), set(b));
+    let least = a.len().min(b.len());
+    least >= 4 && a.intersection(&b).count() * 10 >= least * 7
 }
 
 // ---- the chat seam -----------------------------------------------------------
@@ -440,6 +500,9 @@ pub struct Showrunner {
     pub cfg: ShowrunnerConfig,
     /// The series bible that replaces a premise over the LLM's budget ([`digest_premise`]).
     pub digest: Option<String>,
+    /// The entities on screen in the last segment: who and where the take goes on with when an
+    /// answer names nobody.
+    pub on_screen: Vec<String>,
 }
 
 /// What the LLM was asked and what it needs back, for `Showrunner::finish`.
@@ -461,6 +524,7 @@ impl Showrunner {
             ledger: Vec::new(),
             cfg,
             digest: None,
+            on_screen: Vec::new(),
         }
     }
 
@@ -471,6 +535,12 @@ impl Showrunner {
 
     /// The user message: the four sections of the spec.
     pub fn user_message(&self, direction: Option<&Direction>) -> String {
+        self.message(direction, None)
+    }
+
+    /// `turn` is what a repeated beat is asked again with: the story's next turn, and nothing of
+    /// the past but its one-line summaries (a small model copies the text it is shown).
+    fn message(&self, direction: Option<&Direction>, turn: Option<&str>) -> String {
         let entities = self
             .registry
             .values()
@@ -482,14 +552,30 @@ impl Showrunner {
             .ledger
             .len()
             .saturating_sub(self.cfg.memory.clamp(1, 50));
+        // Only the newest segment in full: twelve finished prompts taught a small model to write
+        // the same one again.
         let recent = self.ledger[from..]
             .iter()
-            .map(|s| format!("[{}] {}\n{}", s.index, s.summary, s.prompt))
+            .enumerate()
+            .map(|(i, s)| {
+                let full = if turn.is_some() || from + i + 1 < self.ledger.len() {
+                    ""
+                } else if s.action.is_empty() {
+                    &s.prompt
+                } else {
+                    &s.action
+                };
+                format!("[{}] {}\n{full}", s.index, s.summary)
+                    .trim_end()
+                    .to_string()
+            })
             .collect::<Vec<_>>()
-            .join("\n\n");
-        let dir = match direction.filter(|d| !d.text.trim().is_empty()) {
-            Some(d) => format!("NEW DIRECTION:\n{}", d.text),
-            None => "NEW DIRECTION:\n(none, advance the story one beat)".to_string(),
+            .join("\n");
+        let dir = match (direction.filter(|d| !d.text.trim().is_empty()), turn) {
+            (Some(d), Some(t)) => format!("NEW DIRECTION:\n{}\n{t}", d.text),
+            (Some(d), None) => format!("NEW DIRECTION:\n{}", d.text),
+            (None, Some(t)) => format!("NEW DIRECTION:\n{t}"),
+            (None, None) => "NEW DIRECTION:\n(none, advance the story one beat)".to_string(),
         };
         [
             format!(
@@ -531,24 +617,112 @@ impl Showrunner {
                 system: SYSTEM_PROMPT.to_string(),
                 user,
                 temperature: TEMPERATURE,
-                max_tokens: 1536,
+                max_tokens: MAX_TOKENS,
                 json_schema: Some(output_schema()),
             }),
         }
     }
 
-    /// Call the LLM for a ticket (blocking, hedged).
+    /// What happens next when the model has nothing new: someone who is not on screen arrives, the
+    /// story moves to another place, or something unplanned happens, in turn.
+    fn turn(&self, n: usize) -> String {
+        let away = |kind: EntityKind| {
+            let v: Vec<_> = self
+                .registry
+                .values()
+                .iter()
+                .filter(|e| e.kind == kind && !self.on_screen.contains(&e.id))
+                .map(|e| e.name.clone())
+                .collect();
+            (!v.is_empty()).then(|| v[n / 3 % v.len()].clone())
+        };
+        let event = "Something nobody planned happens and changes what they are doing.".to_string();
+        match n % 3 {
+            0 => away(EntityKind::Character).map_or(event, |e| {
+                format!("{e} arrives and does something that changes the scene.")
+            }),
+            1 => away(EntityKind::Location).map_or(event, |e| {
+                format!("They have left for {e}; show what they do there. This is a cut.")
+            }),
+            _ => event,
+        }
+    }
+
+    /// Call the LLM for a ticket (blocking, hedged). An answer that tells a recent beat again is
+    /// asked for again, twice at most, with the story's next turn as its direction; the last
+    /// answer stands.
     pub fn ask(&self, chat: &Arc<dyn Chat>, t: &Ticket) -> Result<Expansion, String> {
-        hedged(
-            chat,
-            if self.cfg.hedge { 2 } else { 1 },
-            self.cfg.timeout,
-            t.req.clone(),
-        )
+        let attempts = if self.cfg.hedge { 2 } else { 1 };
+        let mut out = hedged(chat, attempts, self.cfg.timeout, t.req.clone())?;
+        for k in 0..2 {
+            if self.repeated(&out).is_none() {
+                break;
+            }
+            let turn = self.turn(self.ledger.len() + k);
+            let again = Arc::new(ChatReq {
+                system: t.req.system.clone(),
+                user: self.message(t.direction.as_ref(), Some(&turn)),
+                temperature: t.req.temperature,
+                max_tokens: t.req.max_tokens,
+                json_schema: t.req.json_schema.clone(),
+            });
+            match hedged(chat, attempts, self.cfg.timeout, again) {
+                Ok(o) => out = o,
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// The recent segment `out` tells again, if any.
+    fn repeated(&self, out: &Expansion) -> Option<&SegmentRecord> {
+        let action = format!("{} {}", out.opening, out.action);
+        self.ledger.iter().rev().take(6).find(|s| {
+            same_beat(&s.summary, &out.beat_summary)
+                || (!s.action.is_empty() && same_beat(&s.action, &action))
+        })
+    }
+
+    /// The registry ids on screen: the ones the answer gives, the entities its text names, and, on
+    /// a take that goes on, the last segment's place (and its cast when nobody is named). A
+    /// descriptor reaches the prompt only through these ids: without them a chained clip drifts to
+    /// other people within a few segments.
+    fn cast_of(&self, given: &[String], text: &str, cut: bool) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let add = |ids: &mut Vec<String>, e: &Entity| {
+            if !ids.contains(&e.id) {
+                ids.push(e.id.clone());
+            }
+        };
+        for e in given.iter().filter_map(|id| self.registry.resolve(id)) {
+            add(&mut ids, e);
+        }
+        let is_place = |id: &String| {
+            self.registry
+                .get(id)
+                .is_some_and(|e| e.kind == EntityKind::Location)
+        };
+        let text = words(text);
+        for e in self.registry.values().iter().filter(|e| mentions(&text, e)) {
+            if e.kind != EntityKind::Location || !ids.iter().any(is_place) {
+                add(&mut ids, e);
+            }
+        }
+        if !cut {
+            let nobody = ids.iter().all(is_place);
+            let nowhere = !ids.iter().any(is_place);
+            for e in self.on_screen.iter().filter_map(|id| self.registry.get(id)) {
+                let place = e.kind == EntityKind::Location;
+                if (place && nowhere) || (!place && nobody) {
+                    add(&mut ids, e);
+                }
+            }
+        }
+        ids
     }
 
     /// Commit an expansion: new entities are accepted only under a new id,
-    /// `entity_ids` are filtered to the registry, the prompt is assembled and the
+    /// `entity_ids` become the registry ids on screen, the prompt is assembled and the
     /// ledger records it.
     pub fn finish(&mut self, t: &Ticket, mut out: Expansion) -> Expanded {
         let mut added = Vec::new();
@@ -559,7 +733,32 @@ impl Showrunner {
                 added.push(e);
             }
         }
-        out.entity_ids.retain(|id| self.registry.has(id));
+        // A field that ran into its limit ends at a sentence or a word.
+        for (f, max) in [
+            (&mut out.beat_summary, SHORT),
+            (&mut out.opening, MEDIUM),
+            (&mut out.action, LONG),
+            (&mut out.camera, SHORT),
+            (&mut out.lighting, SHORT),
+            (&mut out.audio, MEDIUM),
+            (&mut out.music, SHORT),
+        ] {
+            *f = cut_to(f, max - 1);
+        }
+        for d in &mut out.dialogue {
+            if let Some(e) = self.registry.resolve(&d.speaker_id) {
+                d.speaker_id = e.id.clone();
+            }
+        }
+        let action = format!("{} {}", out.opening, out.action).trim().to_string();
+        let given: Vec<String> = out
+            .entity_ids
+            .iter()
+            .chain(out.dialogue.iter().map(|d| &d.speaker_id))
+            .cloned()
+            .collect();
+        out.entity_ids = self.cast_of(&given, &action, out.cut);
+        self.on_screen = out.entity_ids.clone();
         let prompt = assemble(
             self.cfg.layout,
             &out,
@@ -572,6 +771,7 @@ impl Showrunner {
             direction_id: t.direction.as_ref().map(|d| d.id.clone()),
             summary: out.beat_summary.clone(),
             prompt,
+            action,
         };
         self.ledger.push(record.clone());
         let keep = (self.cfg.memory.clamp(1, 50) * 4).max(50);
@@ -588,8 +788,8 @@ impl Showrunner {
         }
     }
 
-    /// The segment when the LLM fails: the direction's text, else the last
-    /// segment's prompt, else the premise, cut to the limit. Nothing is recorded
+    /// The segment when the LLM fails: the direction's text with the descriptors of
+    /// the place and the cast it goes on with, else the last segment's prompt, else the premise, cut to the limit. Nothing is recorded
     /// in the ledger, and the stream never waits on the LLM.
     pub fn fallback(&self, t: &Ticket) -> Expanded {
         let text = t
@@ -597,6 +797,28 @@ impl Showrunner {
             .as_ref()
             .map(|d| d.text.trim().to_string())
             .filter(|s| !s.is_empty())
+            .map(|text| {
+                let mut parts: Vec<String> = Vec::new();
+                for id in self.cast_of(&[], &text, false) {
+                    match self.registry.get(&id) {
+                        Some(e) if e.kind == EntityKind::Location => {
+                            parts.insert(0, sentence(&e.descriptor))
+                        }
+                        Some(e) => parts.push(sentence(&format!("{}: {}", e.name, e.descriptor))),
+                        None => {}
+                    }
+                }
+                // The direction itself is never what gets cut.
+                let room = self
+                    .cfg
+                    .max_prompt_chars
+                    .saturating_sub(self.world.style.chars().count() + text.chars().count() + 3);
+                while parts.iter().map(|p| p.chars().count() + 1).sum::<usize>() > room {
+                    parts.pop();
+                }
+                parts.push(text);
+                parts.join(" ")
+            })
             .or_else(|| self.ledger.last().map(|s| s.prompt.clone()))
             .unwrap_or_else(|| self.world.premise.clone());
         let mut prompt = cut_to(
@@ -614,6 +836,7 @@ impl Showrunner {
                 direction_id: t.direction.as_ref().map(|d| d.id.clone()),
                 summary: String::new(),
                 prompt,
+                action: String::new(),
             },
             new_entities: Vec::new(),
             cut: false,
@@ -1162,8 +1385,8 @@ mod tests {
         let e = sr.finish(&t, out);
         assert_eq!(
             e.entity_ids,
-            vec!["mara", "tower"],
-            "ids filtered to the registry"
+            vec!["mara", "tower", "ship"],
+            "ids filtered to the registry, the ship its text names added"
         );
         assert_eq!(e.new_entities.len(), 1);
         assert_eq!(
@@ -1183,6 +1406,220 @@ mod tests {
             "{next}"
         );
         assert!(next.contains("(none, advance the story one beat)"));
+    }
+
+    fn say(summary: &str, ids: &[&str], action: &str, cut: bool) -> Expansion {
+        Expansion {
+            beat_summary: summary.into(),
+            entity_ids: ids.iter().map(|s| s.to_string()).collect(),
+            action: action.into(),
+            cut,
+            ..parse_expansion(r#"{"beat_summary":"","entity_ids":[],"action":""}"#).unwrap()
+        }
+    }
+
+    #[test]
+    fn the_cast_and_the_place_stay_in_the_prompt_when_the_answer_forgets_the_ids() {
+        let mut sr = Showrunner::new(world(), ShowrunnerConfig::default());
+        let mut go = |e: Expansion| {
+            let t = sr.begin(sr.ledger.len(), None);
+            sr.finish(&t, e)
+        };
+        // Ids by name, in any case.
+        let a = go(say("b", &["Mara", "the lighthouse"], "She climbs", false));
+        assert_eq!(a.entity_ids, vec!["mara", "tower"]);
+        // Nobody named: the take goes on with the same people in the same place.
+        let a = go(say("b", &[], "She leans over the rail", false));
+        assert_eq!(a.entity_ids, vec!["mara", "tower"]);
+        assert!(a.record.prompt.contains("yellow oilskin coat"));
+        // Named in the text only.
+        let a = go(say("b", &[], "Tom steps out of the fog", false));
+        assert_eq!(a.entity_ids, vec!["tom", "tower"]);
+        // "Tomorrow" is not Tom; a cut carries nothing over.
+        let a = go(say("b", &[], "Tomorrow's sun rises over open sea", true));
+        assert!(a.entity_ids.is_empty(), "{:?}", a.entity_ids);
+    }
+
+    #[test]
+    fn only_the_newest_segment_is_shown_in_full() {
+        let mut sr = Showrunner::new(world(), ShowrunnerConfig::default());
+        for (s, a) in [
+            ("Mara climbs", "Boots ring on iron"),
+            ("Mara waits", "Rain runs down the glass"),
+        ] {
+            let t = sr.begin(sr.ledger.len(), None);
+            sr.finish(&t, say(s, &["mara"], a, false));
+        }
+        let m = sr.user_message(None);
+        assert!(
+            m.contains(
+                "[0] Mara climbs\n[1] Mara waits\nRain runs down the glass\n\nNEW DIRECTION"
+            ),
+            "{m}"
+        );
+        assert!(!m.contains("Boots ring") && !m.contains("oilskin"), "{m}");
+    }
+
+    #[test]
+    fn a_repeated_beat_is_asked_for_again_with_a_turn_and_without_the_old_text() {
+        let beat = "Mara lifts the brass lantern above the railing";
+        let json = |s: &str, a: &str| {
+            Ok(json!({"beat_summary": s, "entity_ids": ["mara"], "action": a}).to_string())
+        };
+        let mut sr = Showrunner::new(
+            world(),
+            ShowrunnerConfig {
+                hedge: false,
+                ..Default::default()
+            },
+        );
+        let t = sr.begin(0, None);
+        sr.finish(&t, say("Mara lifts the lantern", &["mara"], beat, false));
+        let t = sr.begin(1, None);
+        let log = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new(vec![
+                json("Once more", &format!("{beat} again")),
+                json("A boat", "Waves throw a rowboat against black rocks"),
+            ]),
+        ));
+        let chat: Arc<dyn Chat> = log.clone();
+        assert_eq!(sr.ask(&chat, &t).unwrap().beat_summary, "A boat");
+        let asked = log.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2);
+        // The model copies what it is shown (Qwen3-VL-4B wrote a segment word for word twice): the
+        // old action is gone from the second call, and it is told what happens next.
+        assert!(
+            asked[0].contains(beat) && !asked[1].contains(beat),
+            "{}",
+            asked[1]
+        );
+        assert!(
+            asked[1].contains("NEW DIRECTION:\n") && !asked[1].contains("(none"),
+            "{}",
+            asked[1]
+        );
+        // The owner's direction stays in front of the turn, and a third repeat stands.
+        let d = Direction {
+            id: "d1".into(),
+            text: "the storm breaks".into(),
+        };
+        let t2 = sr.begin(1, Some(d));
+        let log = Arc::new(Log(
+            Mutex::new(vec![]),
+            Mutex::new((0..3).map(|_| json("Once more", beat)).collect()),
+        ));
+        let chat2: Arc<dyn Chat> = log.clone();
+        assert_eq!(sr.ask(&chat2, &t2).unwrap().beat_summary, "Once more");
+        let asked = log.0.lock().unwrap().clone();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[2].contains("NEW DIRECTION:\nthe storm breaks\n"));
+        assert_ne!(asked[1], asked[2]);
+        // The second call fails: the first answer is still better than a fallback.
+        let chat: Arc<dyn Chat> = Arc::new(Canned(Mutex::new(vec![
+            json("Once more", beat),
+            Err("HTTP 503".into()),
+        ])));
+        assert_eq!(sr.ask(&chat, &t).unwrap().beat_summary, "Once more");
+    }
+
+    #[test]
+    fn every_string_and_list_the_llm_writes_is_bounded_under_max_tokens() {
+        // The most characters a value can take, or None where nothing bounds it.
+        fn most(v: &Value) -> Option<u64> {
+            if v.get("enum").is_some() || v["type"] == "boolean" {
+                return Some(12);
+            }
+            match v["type"].as_str()? {
+                "string" => v["maxLength"].as_u64().filter(|n| *n <= 2000),
+                "array" => Some(v["maxItems"].as_u64()? * (most(&v["items"])? + 4)),
+                "object" => v["properties"]
+                    .as_object()?
+                    .iter()
+                    .map(|(k, p)| Some(most(p)? + k.len() as u64 + 8))
+                    .sum(),
+                _ => None,
+            }
+        }
+        let chars = most(&output_schema()["schema"]).expect("a field without a limit");
+        // English prose is over 3 characters a token.
+        assert!(chars < u64::from(MAX_TOKENS) * 3, "{chars}");
+    }
+
+    #[test]
+    fn a_direction_that_falls_back_keeps_the_descriptors() {
+        let mut sr = Showrunner::new(world(), ShowrunnerConfig::default());
+        let t = sr.begin(0, None);
+        sr.finish(&t, say("b", &["mara", "tower"], "She climbs", false));
+        let t = sr.begin(
+            1,
+            Some(Direction {
+                id: "d".into(),
+                text: "Tom arrives by boat".into(),
+            }),
+        );
+        let p = sr.fallback(&t).record.prompt;
+        assert!(
+            p.starts_with("a white lighthouse on black rocks.")
+                && p.contains("navy peacoat")
+                && p.contains("Tom arrives by boat"),
+            "{p}"
+        );
+        sr.cfg.max_prompt_chars = 60;
+        assert!(sr
+            .fallback(&t)
+            .record
+            .prompt
+            .contains("Tom arrives by boat"));
+    }
+
+    /// The showrunner against a real llama-server: `LLAMA_BASE=http://127.0.0.1:8080
+    /// STORY_WORLD=world.json cargo test live_showrunner -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a llama-server"]
+    fn live_showrunner() {
+        let chat: Arc<dyn Chat> = Arc::new(LlamaChat {
+            base: std::env::var("LLAMA_BASE").expect("LLAMA_BASE"),
+            model: up::ALIAS.into(),
+        });
+        let w = std::env::var("STORY_WORLD").map_or_else(
+            |_| world(),
+            |f| serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap(),
+        );
+        let n = std::env::var("STORY_SEGMENTS").map_or(12, |n| n.parse().unwrap());
+        let mut sr = Showrunner::new(
+            w,
+            ShowrunnerConfig {
+                hedge: false,
+                timeout: Duration::from_secs(600),
+                ..Default::default()
+            },
+        );
+        let (mut failed, mut repeats) = (0, 0);
+        for i in 0..n {
+            let t = sr.begin(i, None);
+            let t0 = Instant::now();
+            match sr.ask(&chat, &t) {
+                Ok(out) => {
+                    let again = sr.repeated(&out).map(|s| s.index);
+                    repeats += again.is_some() as usize;
+                    let e = sr.finish(&t, out);
+                    println!(
+                        "[{i}] {:.0} s repeats {again:?} {:?} | {}\n    {}",
+                        t0.elapsed().as_secs_f64(),
+                        e.entity_ids,
+                        e.record.summary,
+                        e.record.action
+                    );
+                }
+                Err(why) => {
+                    failed += 1;
+                    println!("[{i}] FAILED {why}");
+                }
+            }
+        }
+        println!("{n} segments, {failed} failed, {repeats} repeat a recent one");
+        assert_eq!(failed, 0);
     }
 
     #[test]

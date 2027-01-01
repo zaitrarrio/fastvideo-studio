@@ -291,6 +291,108 @@ fn serve_config_names_the_provider_and_the_tunnel() {
 }
 
 #[test]
+fn a_live_stream_is_a_director_session_where_fv_serve_has_them() {
+    let dir = fvstudio::tempdir("serve-director");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
+    fake.state.lock().unwrap().director = true;
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    let pod = Pod::start(env);
+    let open = json!({"model": "fasth3-4step-vsa-480p-taeh3", "prompt": "a harbour at night", "max_seconds": 60,
+        "width": 832, "height": 480, "seed": 3, "style": "35mm"});
+    let (code, s) = pod.call("POST", "/streams", Some(open.clone()), true);
+    assert_eq!(code, 201, "{s}");
+    let id = s["id"].as_str().unwrap().to_string();
+    assert_eq!((s["mode"].as_str(), s["status"]["output_state"].as_str()), (Some("director"), Some("publishing")));
+    assert_eq!(s["studio_model"], "fasth3-4step-vsa-480p-taeh3");
+    // No llama-server here: the stream runs on the prompts as written and says why.
+    assert!(s["writer_error"].is_string(), "{s}");
+    let sent = fake.state.lock().unwrap().requests.last().cloned().unwrap();
+    assert_eq!(
+        sent,
+        json!({"model": "fasth3-4step-vsa-480p-taeh3", "max_seconds": 60, "output": {"kind": "cloudflare"},
+            "configure": {"prompt": "a harbour at night", "upsample": false, "resolution": "480p", "aspect_ratio": "16:9", "seed": 3}})
+    );
+    let (_, l) = pod.call("GET", "/streams", None, true);
+    assert_eq!(l["data"][0]["mode"], "director", "{l}");
+
+    // A direction, a later beat, and what a director session does not have.
+    let cmd = |t: &str, d: serde_json::Value| pod.call("POST", &format!("/streams/{id}/commands"), Some(json!({"type": t, "data": d})), true);
+    let (code, r) = cmd("set_prompt", json!({"prompt": "a storm"}));
+    assert_eq!((code, r["reply"]["prompt_version"].as_u64()), (200, Some(2)), "{r}");
+    assert_eq!(cmd("append", json!({"prompt": "dawn"})).0, 200);
+    assert_eq!(cmd("set_paused", json!({"paused": true})).0, 400);
+    let c: Vec<_> = fake.state.lock().unwrap().commands.iter().map(|(_, b)| b["replan"].clone()).collect();
+    assert_eq!(c, [json!(true), json!(false)]);
+
+    assert_eq!(pod.call("GET", &format!("/streams/{id}"), None, true).1["status"]["output_state"], "publishing");
+    assert_eq!(pod.call("DELETE", &format!("/streams/{id}"), None, true).0, 200);
+    assert_eq!(pod.call("GET", "/health", None, true).1["streams"], json!([]));
+
+    // A writer that takes longer than a request may: `loading`, nothing opened, ask again.
+    let mut env = env_map(&dir.join("slow"));
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    env.insert("STUDIO_WRITER_WAIT_MS".into(), "0".into());
+    let slow = Pod::start(env);
+    let before = fake.state.lock().unwrap().sessions.len();
+    let (code, s) = slow.call("POST", "/streams", Some(open.clone()), true);
+    assert_eq!((code, s["state"].as_str(), s["phase"].as_str()), (202, Some("loading"), Some("writer")), "{s}");
+    assert_eq!(fake.state.lock().unwrap().sessions.len(), before);
+    let opened = (0..100).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        let (code, s) = slow.call("POST", "/streams", Some(open.clone()), true);
+        (code == 201).then_some(s)
+    });
+    assert_eq!(opened.expect("opens once the writer is settled")["mode"], "director");
+
+    // One that ended by itself does not keep the next model out.
+    let (_, s) = pod.call("POST", "/streams", Some(open), true);
+    let id = s["id"].as_str().unwrap().to_string();
+    fake.state.lock().unwrap().sessions[&id]["status"]["state"] = json!("closed");
+    let (code, s) = pod.call("POST", "/streams", Some(json!({"model": "sol-h3", "prompt": "x"})), true);
+    assert_eq!(code, 201, "{s}");
+}
+
+/// The Studio writes for a model the catalog marks; here with no llama-server to stand in for it.
+#[test]
+fn a_model_with_a_hosted_writer_is_written_through_the_relay() {
+    let dir = fvstudio::tempdir("serve-hosted-writer");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
+    fake.state.lock().unwrap().director = true;
+    let studio = common::Fake::start(|req| {
+        let ok = req.url() == "/api/live/writer"
+            && common::headers_of(&req).get("authorization").map(String::as_str) == Some("Bearer pod-token");
+        let body = json!({"choices": [{"message": {"content": "the next beat"}}]}).to_string();
+        let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(if ok { 200 } else { 401 }));
+    });
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let relay = free();
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    env.insert("STUDIO_LIVE_WRITER_URL".into(), format!("{}/api/live/writer", studio.base()));
+    env.insert("STUDIO_LIVE_WRITER_PORT".into(), relay.to_string());
+    let base = format!("http://127.0.0.1:{relay}/v1");
+    let w = Worker::from_env_map(&env, fvstudio::stderr_log()).unwrap();
+    assert_eq!(w.env_for("fastvideo")["FV_UPSAMPLER_BASE_URL"], base);
+    let pod = Pod::start(env);
+
+    let (code, s) = pod.call("POST", "/streams", Some(json!({"model": "ltx25-distill-graph-nvfp4", "prompt": "a harbour", "width": 832, "height": 480})), true);
+    assert_eq!(code, 201, "{s}");
+    assert!(s["writer_error"].is_null(), "{s}");
+    let sent = fake.state.lock().unwrap().requests.last().cloned().unwrap();
+    assert_eq!(sent["configure"]["upsample"], true, "{sent}");
+    let id = s["id"].as_str().unwrap().to_string();
+    let get = || pod.call("GET", &format!("/streams/{id}"), None, true).1["writer"].clone();
+    assert!(get().is_null());
+    let r = ureq::post(&format!("{base}/chat/completions")).send_string("{}").unwrap();
+    assert!(r.into_string().unwrap().contains("the next beat"));
+    assert_eq!(get(), "hosted");
+}
+
+#[test]
 fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     let dir = fvstudio::tempdir("serve-streams");
     let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
@@ -453,6 +555,19 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     assert_eq!(g["session"]["prompt"], "the fox at dusk");
     let (code, _) = pod.call("DELETE", &format!("/streams/{id}"), None, true);
     assert_eq!(code, 204);
+    // A two-stage LTX stream goes out on the model's multiple of 64: fv-serve pads and crops jobs
+    // and segments, never a stream, and refused every clip of an 832x480 one (2026-12-30).
+    let (code, l) = pod.call(
+        "POST",
+        "/streams",
+        Some(json!({"model": "ltx25-distill-sol", "prompt": "a fox", "width": 832, "height": 480})),
+        true,
+    );
+    assert_eq!(code, 201, "{l}");
+    let sent = fake.state.lock().unwrap().requests.last().cloned().unwrap();
+    assert_eq!((&sent["width"], &sent["height"]), (&json!(832), &json!(512)));
+    let lid = l["id"].as_str().unwrap();
+    assert_eq!(pod.call("DELETE", &format!("/streams/{lid}"), None, true).0, 204);
     let (_, h) = pod.call("GET", "/health", None, true);
     assert_eq!(h["streams"], json!([]));
     assert_eq!(

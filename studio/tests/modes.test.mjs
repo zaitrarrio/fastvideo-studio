@@ -16,7 +16,7 @@ describe("modes by model", () => {
     const want = [
       "h3-plug4", "h3-turbo4", "h3-turbo8", "h3", "h3-cfg",
       "fasth3-4step-vsa", "sol-h3", "fasth3-4step-vsa-480p-taeh3", "h3-lightx2v-turbo",
-      "ltx25-distill-sol", "ltx25-distill-dense", "ltx25-distill-sol-nvfp4-taehv",
+      "ltx25-distill-sol", "ltx25-distill-dense", "ltx25-distill-sol-nvfp4-taehv", "ltx25-distill-graph-nvfp4",
       "fastwan22-ti2v-5b", "wan22-ti2v-5b", "fastwan22-ti2v-5b-taehv",
       "sfwan21-1.3b",
     ].sort();

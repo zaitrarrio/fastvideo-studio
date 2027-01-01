@@ -249,6 +249,10 @@ struct State {
     running: Mutex<Option<String>>,
     /// Live streams: id → (the fv-serve base they run on, their model id).
     live: Mutex<HashMap<String, (String, String)>>,
+    /// The live writer being prepared for a model, and how that ended (`writer_ready`).
+    writer: Mutex<Option<(String, WriterSlot)>>,
+    /// Between fv-serve and the writer, where the Studio can write (`livewriter`).
+    relay: Option<Arc<crate::livewriter::Relay>>,
     /// Segment streams: stream_id → (the fv-serve base, the model id); and
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
@@ -477,7 +481,7 @@ impl State {
             .map(|(id, (b, _))| (id.clone(), b.clone()))
             .collect();
         for (id, base) in live {
-            if forward("GET", &format!("{base}/fv/v1/streams/{id}"), None).0 == 404 {
+            if crate::dirstream::gone(&base, &id, |m, u| forward(m, u, None)) {
                 self.live.lock().unwrap().remove(&id);
                 (self.log)(&format!("serve: live stream {id} is gone from fv-serve"));
             }
@@ -713,6 +717,15 @@ fn forward(method: &str, url: &str, body: Option<&Value>) -> (u16, Value) {
     }
 }
 
+/// A live stream's canvas on the grid the engine generates on. fv-serve pads and crops a job, a
+/// segment and a story clip to its model's side multiple, but takes a stream's canvas as it is: on
+/// a two-stage LTX model (multiples of 64) an 832x480 stream had every clip refused and showed
+/// nothing until its first-frame timeout (2026-12-30). Sides round up, as fv-serve's padding does.
+fn stream_canvas(family: &str, w: u64, h: u64) -> (u64, u64) {
+    let m = if family.to_ascii_lowercase().contains("ltx") { 64 } else { 32 };
+    (w.div_ceil(m) * m, h.div_ceil(m) * m)
+}
+
 const TERMINAL_STREAM: [&str; 4] = ["closed", "ended", "failed", "stopped"];
 
 /// The live streams (docs/pod-mode.md §2, phase 2): `POST /streams` opens
@@ -743,6 +756,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             );
         };
         let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
+        state.prune_sessions(); // one that ended by itself holds nothing
         if let Some(c) = session_conflict(state, &model) {
             return reply(req, 409, &c);
         }
@@ -750,6 +764,23 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             Ok(v) => v,
             Err(e) => return reply(req, 503, &e.to_output()),
         };
+        match open_director(state, &model, &variant, &base, &body) {
+            Ok(None) => {} // an fv-serve without director sessions: a plain stream, below
+            Ok(Some((code, mut v))) => {
+                if let Some(id) = v.get("id").and_then(Value::as_str).filter(|_| code == 201) {
+                    state
+                        .live
+                        .lock()
+                        .unwrap()
+                        .insert(id.to_string(), (base.clone(), model.id.clone()));
+                    (state.log)(&format!("serve: live {id} on {} ({model_id})", model.id));
+                    v["studio_model"] = json!(model.id);
+                    v["load_s"] = json!(crate::py::round_to(load_s, 1));
+                }
+                return reply(req, code, &v);
+            }
+            Err(e) => return reply(req, 503, &e.to_output()),
+        }
         let mut out = Map::new();
         out.insert("model".into(), json!(variant));
         out.insert("prompt".into(), json!(prompt));
@@ -779,6 +810,14 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
                 out.insert(k.into(), v.clone());
             }
         }
+        if let (Some(w), Some(h)) = (
+            out.get("width").and_then(Value::as_u64),
+            out.get("height").and_then(Value::as_u64),
+        ) {
+            let (w, h) = stream_canvas(&model.family, w, h);
+            out.insert("width".into(), json!(w));
+            out.insert("height".into(), json!(h));
+        }
         let (code, mut v) = forward(
             "POST",
             &format!("{base}/fv/v1/streams"),
@@ -805,6 +844,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
         let bases: HashSet<String> = live.values().map(|(b, _)| b.clone()).collect();
         let mut all = Vec::new();
         for b in bases {
+            all.extend(crate::dirstream::list(&b, |m, u| forward(m, u, None)));
             let (code, v) = forward("GET", &format!("{b}/fv/v1/streams"), None);
             if (200..300).contains(&code) {
                 if let Some(a) = v.get("data").and_then(|d| d.as_array()) {
@@ -837,7 +877,11 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
     };
     match (method, action) {
         (Method::Get, None) => {
-            let (code, v) = forward("GET", &format!("{base}/fv/v1/streams/{id}"), None);
+            let (code, mut v) = forward("GET", &crate::dirstream::url(&base, id), None);
+            if code == 200 && crate::dirstream::is(id) {
+                v = crate::dirstream::view(&v);
+                v["writer"] = json!(state.relay.as_ref().and_then(|r| r.last()));
+            }
             let st = v
                 .get("status")
                 .and_then(|s| s.get("state"))
@@ -853,6 +897,16 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
                 Ok(b) => b,
                 Err(e) => return reply(req, 400, &json!({"error": e})),
             };
+            if crate::dirstream::is(id) {
+                let msg = match crate::dirstream::message(&body) {
+                    Ok(m) => m,
+                    Err(e) => return reply(req, 400, &json!({"error": e})),
+                };
+                let url = format!("{}/messages", crate::dirstream::url(&base, id));
+                let (code, v) = forward("POST", &url, Some(&msg));
+                let v = if code == 200 { json!({"reply": v["answer"]}) } else { v };
+                return reply(req, code, &v);
+            }
             let (code, v) = forward(
                 "POST",
                 &format!("{base}/fv/v1/streams/{id}/commands"),
@@ -861,7 +915,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             reply(req, code, &v)
         }
         (Method::Delete, None) => {
-            let (code, v) = forward("DELETE", &format!("{base}/fv/v1/streams/{id}"), None);
+            let (code, v) = forward("DELETE", &crate::dirstream::url(&base, id), None);
             if (200..300).contains(&code) || code == 404 {
                 state.live.lock().unwrap().remove(id);
             }
@@ -869,6 +923,116 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
         }
         _ => reply(req, 405, &json!({"error": "method not allowed"})),
     }
+}
+
+type WriterSlot = Arc<Mutex<Option<Result<(), String>>>>;
+
+/// How long `POST /streams` waits for the writer before it answers 202: under the 120 s at which
+/// RunPod's proxy cuts a request.
+fn writer_wait(state: &State) -> Duration {
+    let set = state.worker.env.get("STUDIO_WRITER_WAIT_MS");
+    Duration::from_millis(set.and_then(|v| v.trim().parse().ok()).unwrap_or(60_000).min(100_000))
+}
+
+/// llama-server up beside the model's fv-serve, prepared on a thread: its first start fetches the
+/// weights. `None`: not yet, ask again (the thread goes on, one at a time).
+fn writer_ready(state: &Arc<State>, model: &str, wait: Duration) -> Option<Result<(), String>> {
+    let slot = {
+        let mut w = state.writer.lock().unwrap();
+        match w.as_ref().filter(|(m, _)| m == model) {
+            Some((_, slot)) => slot.clone(),
+            None => {
+                let slot = WriterSlot::default();
+                *w = Some((model.to_string(), slot.clone()));
+                let (st, m, out) = (state.clone(), model.to_string(), slot.clone());
+                std::thread::spawn(move || {
+                    let r = st
+                        .worker
+                        .ensure_llama(None)
+                        .map_err(|e| format!("{e:#}"))
+                        // Starting it can have taken fv-serve's memory: up again, which
+                        // costs nothing when it is.
+                        .and_then(|_| {
+                            st.worker
+                                .fastvideo_serve(&m, None)
+                                .map_err(|e| e.message.clone())
+                        })
+                        .and_then(|_| {
+                            let up = st.worker.sidecars.get(crate::upsampler::ENGINE);
+                            match up.is_some_and(|s| s.alive()) {
+                                true => Ok(()),
+                                false => Err(format!("no GPU memory for it beside {m}")),
+                            }
+                        });
+                    *out.lock().unwrap() = Some(r);
+                });
+                slot
+            }
+        }
+    };
+    let t0 = std::time::Instant::now();
+    loop {
+        let done = slot.lock().unwrap().clone();
+        if let Some(r) = done {
+            // The next stream looks again: the sidecar may have been stopped meanwhile.
+            state.writer.lock().unwrap().take();
+            return Some(r);
+        }
+        if t0.elapsed() >= wait {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Opens a live stream as a director session: the writer (llama-server) up, then the session.
+/// `None`: this fv-serve has no director sessions. Without the writer the stream still runs, on
+/// the prompts as written, and says why (`writer_error`). Where the Studio writes, llama-server
+/// is only its stand-in: the stream is written without it.
+fn open_director(
+    state: &Arc<State>,
+    model: &crate::catalog::Model,
+    variant: &str,
+    base: &str,
+    body: &Value,
+) -> crate::errors::JobResult<Option<(u16, Value)>> {
+    if !crate::dirstream::served(base, |m, u| forward(m, u, None)) {
+        return Ok(None);
+    }
+    let mut upsample = body.get("upsample").and_then(Value::as_bool).unwrap_or(true);
+    let mut writer_error = None;
+    let hosted = state.relay.as_ref().filter(|_| crate::livewriter::wants_hosted(model));
+    if upsample {
+        match writer_ready(state, &model.id, writer_wait(state)) {
+            None => {
+                return Ok(Some((
+                    202,
+                    json!({"state": "loading", "phase": "writer", "model": model.id}),
+                )))
+            }
+            Some(Ok(())) => {}
+            Some(Err(e)) if hosted.is_some() => {
+                (state.log)(&format!("serve: the Studio's live writer has no stand-in: {e}"));
+            }
+            Some(Err(e)) => {
+                (state.log)(&format!("serve: live without the writer: {e}"));
+                upsample = false;
+                writer_error = Some(e);
+            }
+        }
+    }
+    if let Some(r) = &state.relay {
+        r.prefer_hosted(hosted.is_some());
+    }
+    let (out, note) = crate::dirstream::open_body(variant, body, upsample);
+    let (code, v) = forward("POST", &crate::dirstream::root(base), Some(&out));
+    if code != 201 {
+        return Ok(Some((code, v)));
+    }
+    let mut v = crate::dirstream::view(&v);
+    v["writer_error"] = json!(writer_error);
+    v["note"] = json!(note);
+    Ok(Some((code, v)))
 }
 
 /// `POST /segments` for a fastvideo-rs model, without the HTTP: fv-serve's answer (status, body).
@@ -1523,7 +1687,7 @@ fn story_idle_ms() -> u64 {
 
 /// The story's thread: poll and submit under the lock, ask the LLM outside it.
 fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: crate::catalog::Model) {
-    use crate::director::{hedged, Chat, LlamaChat};
+    use crate::director::{Chat, LlamaChat};
     use crate::story::State as S;
     let (id, resolution, aspect, seed) = {
         let g = story.lock().unwrap();
@@ -1589,7 +1753,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         }
         let expand = {
             let mut g = story.lock().unwrap();
-            g.begin_expand(story_ms()).map(|e| (e, g.runner.cfg.hedge, g.runner.cfg.timeout))
+            g.begin_expand(story_ms()).map(|e| (e, g.runner.clone()))
         };
         let snap = {
             let mut g = story.lock().unwrap();
@@ -1603,7 +1767,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
         if let Some(snap) = snap {
             save_snapshot(&state, &id, &snap);
         }
-        if let Some((e, hedge, timeout)) = expand {
+        if let Some((e, runner)) = expand {
             let t0 = story_ms();
             let answer = if e.raw.is_some() {
                 None
@@ -1613,7 +1777,7 @@ fn story_loop(state: Arc<State>, story: Arc<Mutex<crate::story::Story>>, model: 
                 match state.worker.ensure_llama(None) {
                     Ok(base) => {
                         let chat: Arc<dyn Chat> = Arc::new(LlamaChat { base, model: crate::upsampler::ALIAS.into() });
-                        Some(hedged(&chat, if hedge { 2 } else { 1 }, timeout, e.ticket.req.clone()))
+                        Some(runner.ask(&chat, &e.ticket))
                     }
                     Err(err) => {
                         llm_down_until = t0 + 120_000;
@@ -2753,6 +2917,17 @@ pub fn serve(
     }
     let server = Server::http(&cfg.bind).map_err(|e| format!("serve: bind {}: {e}", cfg.bind))?;
     let addr = server.server_addr().to_string();
+    // Up before any fv-serve, whose environment names it (`Worker::env_for`).
+    let hosted = crate::livewriter::hosted_of(|k| worker.env.get(k).cloned());
+    let port_of = |name: &str| worker.cfg.ports[name];
+    let relay = hosted.map(|(url, token)| {
+        let llama = crate::upsampler::base_url(port_of("upsampler"));
+        Arc::new(crate::livewriter::Relay::new(url, token, llama, log.clone()))
+    });
+    let _listener = match &relay {
+        Some(r) => Some(crate::livewriter::Listener::start(r.clone(), port_of("live_writer"))?),
+        None => None,
+    };
     let state = Arc::new(State {
         worker,
         jobs: Mutex::new(HashMap::new()),
@@ -2761,6 +2936,8 @@ pub fn serve(
         wake: Condvar::new(),
         running: Mutex::new(None),
         live: Mutex::new(HashMap::new()),
+        writer: Mutex::new(None),
+        relay,
         seg_streams: Mutex::new(HashMap::new()),
         warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),

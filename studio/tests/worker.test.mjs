@@ -457,6 +457,34 @@ describe("pod backend", () => {
     assert.equal(r.status, 400);
   });
 
+  test("the live writer: the pod is told where it is, and only the pod's token may ask it", async () => {
+    const made = async (over) => {
+      const e = env({ ...podEnvVars, ...over });
+      const world = fakeWorld({ rest: { "/pods": () => ({ id: "p1", status: "PROVISIONING" }) } });
+      globalThis.fetch = world;
+      const r = await worker.fetch(req("/api/pod", { method: "POST", body: {} }), e);
+      assert.equal(r.status, 201, await r.text());
+      return { e, sent: world.calls.find((c) => c.path === "/pods" && c.method === "POST").body.env };
+    };
+    assert.equal("STUDIO_LIVE_WRITER_URL" in (await made({})).sent, false);
+    assert.equal("STUDIO_LIVE_WRITER_URL" in (await made({ ANTHROPIC_API_KEY: "ak", LIVE_WRITER_MODEL: "local" })).sent, false);
+    const { e, sent } = await made({ ANTHROPIC_API_KEY: "ak", PUBLIC_URL: "https://studio.example.test/" });
+    assert.equal(sent.STUDIO_LIVE_WRITER_URL, "https://studio.example.test/api/live/writer");
+    assert.equal(JSON.stringify(sent).includes("ak\""), false, "the model key stays on the Worker");
+
+    e.__fetch = async () => new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", content: [{ type: "text", text: "{}" }], stop_reason: "end_turn", usage: {} }), { headers: { "content-type": "application/json" } });
+    const ask = (token, body = { messages: [{ role: "system", content: "s" }, { role: "user", content: "u" }] }) =>
+      worker.fetch(req("/api/live/writer", { method: "POST", body, auth: false, origin: null, headers: { Authorization: `Bearer ${token}` } }), e);
+    let r = await ask(sent.STUDIO_SERVE_TOKEN);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).choices[0].message.content, "{}");
+    assert.equal((await ask(e.STUDIO_TOKEN)).status, 401);
+    assert.equal((await ask("")).status, 401);
+    assert.equal((await ask(sent.STUDIO_SERVE_TOKEN, { messages: [] })).status, 400);
+    r = await worker.fetch(req("/api/live/writer"), e);
+    assert.equal(r.status, 405);
+  });
+
   test("create records the pod, status joins RunPod's state with the pod's health, delete terminates", async () => {
     const e = env(podEnvVars);
     const world = fakeWorld({
@@ -756,6 +784,30 @@ describe("live streams on the pod", () => {
     assert.equal(order[0], `POST /warm`);
     assert.equal(order[order.length - 1], "POST /streams");
     assert.ok(order.filter((o) => o.startsWith("GET /warm/")).length >= 2, order.join(" | "));
+  });
+
+  test("the prompt writer still loading on the pod: the stream is asked for again; its world is checked", async () => {
+    const e = env({ ...podEnvVars, WARM_POLL_MS: "1" });
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    let asked = 0;
+    const world = fakeWorld({
+      pod: {
+        "/warm": () => ({ model: fvModel, state: "ready" }),
+        "/streams": () => (++asked < 3
+          ? new Response(JSON.stringify({ state: "loading", phase: "writer" }), { status: 202, headers: { "Content-Type": "application/json" } })
+          : { id: "fvdirector_1", mode: "director", status: { state: "starting" } }),
+      },
+    });
+    globalThis.fetch = world;
+    const open = (body) => worker.fetch(req("/api/streams", { method: "POST", body: { model: fvModel, prompt: "a fox", ...body } }), e);
+    const r = await open({ upsample: true, style: "35mm", entities: [{ id: "a", kind: "character", name: "A", descriptor: "a" }] });
+    assert.equal(r.status, 201);
+    assert.deepEqual([(await r.json()).id, asked], ["fvdirector_1", 3]);
+    const sent = world.calls.filter((c) => c.path === "/streams").at(-1).body;
+    assert.deepEqual([sent.upsample, sent.style, sent.entities.length], [true, "35mm", 1]);
+    assert.equal((await open({ style: "x".repeat(601) })).status, 400);
+    assert.equal((await open({ entities: "mara" })).status, 400);
+    assert.equal(asked, 3);
   });
 
   test("the page's warm-up: POST /api/pod/warm starts it, GET /api/pod/warm/<model> follows its phase and download", async () => {

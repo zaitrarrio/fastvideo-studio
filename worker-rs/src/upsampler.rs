@@ -46,6 +46,8 @@ pub const LLAMA_BIN: &str = "/opt/fastvideo-rs/bin/llama-server";
 pub const DEFAULT_PORT: u16 = 18080;
 /// FV_UPSAMPLER_CTX is 65536 for the director's sessions; one Studio rewrite needs far less
 pub const CTX: u64 = 16384;
+/// Kept free in the context for the director's answer (1536 tokens) and the estimate's error
+pub const ANSWER_RESERVE: u64 = 3072;
 /// FV_UPSAMPLER_PARALLEL 2: the Studio rewrites one prompt at a time
 pub const PARALLEL: u64 = 1;
 pub const KV_TYPE: &str = "q8_0";

@@ -89,6 +89,7 @@ impl Config {
                 ("longlive", 7864),
                 ("fastvideo", 8010), // not 8000: `studio-worker serve` listens there on a pod
                 ("upsampler", up::DEFAULT_PORT),
+                ("live_writer", crate::livewriter::DEFAULT_PORT),
             ]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
@@ -131,6 +132,7 @@ impl Config {
             ("ltx", "STUDIO_LTX_PORT"),
             ("longlive", "STUDIO_LONGLIVE_PORT"),
             ("fastvideo", "STUDIO_FV_PORT"),
+            ("live_writer", "STUDIO_LIVE_WRITER_PORT"),
         ] {
             if let Some(p) = get(var).and_then(|v| v.trim().parse::<u16>().ok()) {
                 c.ports.insert(eng.into(), p);
@@ -437,6 +439,21 @@ impl Worker {
                     self.cfg.ports.get("fastvideo").copied().unwrap_or(8010)
                 ),
             );
+            // The director's writer (live streams): the llama-server sidecar, which
+            // `ensure_llama` starts, behind the relay where the Studio can write too
+            // (`livewriter`). fv-serve treats a loopback base URL as a local LLM.
+            let llama = *self.cfg.ports.get("upsampler").unwrap_or(&up::DEFAULT_PORT);
+            let writer = match crate::livewriter::hosted_of(|k| self.env.get(k).cloned()) {
+                Some(_) => crate::livewriter::base_url(self.cfg.ports["live_writer"]),
+                None => format!("{}/v1", up::base_url(llama)),
+            };
+            for (k, v) in [
+                ("FV_UPSAMPLER_BASE_URL", writer),
+                ("FV_UPSAMPLER_MODEL", up::ALIAS.to_string()),
+                ("FV_UPSAMPLER_CONTEXT_TOKENS", (up::CTX - up::ANSWER_RESERVE).to_string()),
+            ] {
+                env.entry(k.into()).or_insert(v);
+            }
             env.entry("RUST_LOG".into())
                 .or_insert_with(|| "info".into());
         }

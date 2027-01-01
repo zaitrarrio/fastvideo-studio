@@ -883,8 +883,8 @@ mod tests {
                 .next()
                 .unwrap_or("")
                 .to_string();
-            Ok(json!({"beat_summary": format!("beat {n}: {dir}"), "entity_ids": ["mara", "tower"], "new_entities": [],
-                      "opening": "", "action": format!("Mara {dir} ({n})"), "camera": "wide", "lighting": "dusk",
+            Ok(json!({"beat_summary": format!("beat {n}: {dir} step{n}a step{n}b step{n}c step{n}d step{n}e step{n}f step{n}g step{n}h step{n}i step{n}j step{n}k step{n}l"), "entity_ids": ["mara", "tower"], "new_entities": [],
+                      "opening": "", "action": format!("Mara {dir} ({n}) step{n}a step{n}b step{n}c step{n}d step{n}e step{n}f step{n}g step{n}h step{n}i step{n}j step{n}k step{n}l"), "camera": "wide", "lighting": "dusk",
                       "audio": "wind", "music": "", "dialogue": [], "cut": self.cut_on == Some(n)})
             .to_string())
         }

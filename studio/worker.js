@@ -20,8 +20,9 @@ import {giaRoute} from './gia-media.js';
 //   POST /api/pod/warm          {model}: fetch, stage and (fastvideo-rs) load a model on the pod's thread; answers its warm-up state
 //   GET  /api/pod/warm/<model>  the warm-up: {state: loading | ready | failed | none, phase?: downloading | staging | loading, download?}
 //   GET  /api/offers?provider=  the GPUs on offer with prices (RunPod GraphQL gpuTypes; Vast bundles)
+//   POST /api/live/writer       the live streams' writer, for the pod (bearer = the pod's own token)
 //   POST /api/pod/announce      a Vast box's tunnel URL ({url}; bearer = the pod's own token, not the studio's)
-//   POST /api/streams           open a live stream on the pod ({model, prompt, max_seconds?, …}) → the stream object (playback.whep_url)
+//   POST /api/streams           open a live stream on the pod ({model, prompt, upsample?, style?, entities?, max_seconds?, …}) → the stream object (playback.whep_url)
 //   GET  /api/streams/:id       its state; POST /api/streams/:id/commands {type, data}; DELETE /api/streams/:id stops it
 //   POST /api/segments          the next segment of a stream ({stream_id, segment_index, model, prompt, duration_sec, …}) → 202 segment
 //   GET  /api/segments/:id      the segment (video_url once succeeded); GET / DELETE /api/segments/streams/:id its session
@@ -43,6 +44,7 @@ import {giaRoute} from './gia-media.js';
 import catalog from "../catalog/catalog.json" with { type: "json" };
 import { HttpError } from "./errors.js";
 import * as bible from "./bible.js";
+import * as livewriter from "./livewriter.js";
 import * as P from "./providers.js";
 import * as L from "./log.js";
 
@@ -89,6 +91,8 @@ async function handleApi(request, env, url) {
   if (path === "/api/channels/twilio") return method === "POST" ? twilioWebhook(request, env, url) : methodNotAllowed("POST");
   // A box announces its tunnel with the pod's own token (it never has the studio's).
   if (path === "/api/pod/announce") return method === "POST" ? podAnnounce(request, env) : methodNotAllowed("POST");
+  // The pod's director asks for the next segment of a live stream, with the same token.
+  if (path === "/api/live/writer") return method === "POST" ? liveWriter(request, env) : methodNotAllowed("POST");
   requireToken(request, env);
   if (method === "POST" || method === "DELETE") requireSameOrigin(request, url);
 
@@ -586,6 +590,8 @@ export function podEnv(env, settings, token, { provider = "runpod", api, prewarm
   });
   if (provider === "runpod") e.RUNPOD_API_KEY = env.RUNPOD_API_KEY;
   if (provider === "vast") Object.assign(e, { STUDIO_TUNNEL: "cloudflared", STUDIO_API: api });
+  // Where the pod asks for live prompts (livewriter.js); without it llama-server writes them all.
+  if (api && !livewriter.resolve(env).off) e.STUDIO_LIVE_WRITER_URL = `${api}/api/live/writer`;
   // The models the pod warms at boot, before anything is asked of it (worker-rs `prewarm`).
   if (prewarm?.length) e.STUDIO_PREWARM = prewarm.join(",");
   if (env.STUDIO_R2_ENDPOINT) e.STUDIO_R2_ENDPOINT = env.STUDIO_R2_ENDPOINT;
@@ -605,7 +611,7 @@ export function podCreateBody(env, settings, token, name) {
     disk: settings.disk,
     ports: ["8000/http"],
     cmd: ["serve"],
-    env: podEnv(env, settings, token, { prewarm: settings.prewarm }),
+    env: podEnv(env, settings, token, { api: settings.api, prewarm: settings.prewarm }),
   };
   if (settings.volume) { body.mounts = { network: [{ volumeId: settings.volume, path: "/runpod-volume" }] }; body.dataCenterIds = [settings.dc]; }
   return body;
@@ -684,6 +690,8 @@ async function podCreate(request, env) {
   if (!settings.image) throw new HttpError(503, "POD_IMAGE is not set on this Worker");
   const existing = await podSummary(env);
   if (existing.state !== "none" && existing.state !== "gone" && existing.state !== "terminated") throw new HttpError(409, `a pod is already ${existing.state} (${existing.id}); stop it first`);
+  const api = (env.PUBLIC_URL || new URL(request.url).origin).replace(/\/+$/, "");
+  settings.api = api;
   const token = randomId() + randomId();
   const name = `studio-pod-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}`;
   const label = String(body.label || "").slice(0, 60) || undefined;
@@ -693,7 +701,6 @@ async function podCreate(request, env) {
     const missing = VAST_R2_SECRETS.filter((k) => !env[k]);
     if (missing.length) throw new HttpError(503, `a Vast pod needs the R2 keys as Worker secrets: ${missing.join(", ")} are not set`);
     if (!body.offer_id) throw new HttpError(400, "a Vast pod needs offer_id (from /api/offers?provider=vast)");
-    const api = (env.PUBLIC_URL || new URL(request.url).origin).replace(/\/+$/, "");
     const made = await P.vastCreate(env, D, String(body.offer_id), {
       image: settings.image, env: podEnv(env, settings, token, { provider, api, prewarm: settings.prewarm }), disk: settings.disk, label: label || name,
     });
@@ -718,12 +725,24 @@ async function podCreate(request, env) {
   return json({ state: String(p.status || "provisioning").toLowerCase(), provider, id: p.id, image: rec.image, gpu: rec.gpu, dc: rec.dc, volume: rec.volume, hours: rec.hours, created_at: rec.created_at, cost: p.cost, url_known: true }, 201);
 }
 
+// The pod's own token, for the two routes it calls itself: its record.
+async function requirePodToken(request, env) {
+  const rec = await podRecord(env);
+  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!rec?.token || !given || !sameSecret(given, rec.token)) throw new HttpError(401, "not this pod's token");
+  return rec;
+}
+
+async function liveWriter(request, env) {
+  await requirePodToken(request, env);
+  try { return json(await livewriter.complete(env, await readJson(request))); }
+  catch (e) { throw e instanceof bible.LLMError ? new HttpError(e.status, e.message) : e; }
+}
+
 // A Vast box's `studio-worker serve` announces its cloudflared quick-tunnel
 // URL here with the pod's own token; only a trycloudflare name is taken.
 async function podAnnounce(request, env) {
-  const rec = await podRecord(env);
-  const given = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
-  if (!rec || !given || !sameSecret(given, rec.token)) throw new HttpError(401, "not this pod's token");
+  const rec = await requirePodToken(request, env);
   const body = await readJson(request);
   const u = String(body?.url || "").replace(/\/+$/, "");
   if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(u)) throw new HttpError(400, "url must be an https trycloudflare.com name");
@@ -787,11 +806,20 @@ async function streamOpen(request, env) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "the body must be a JSON object");
   if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new HttpError(400, "prompt is required");
   if (body.prompt.length > 2000) throw new HttpError(400, "prompt is over 2000 characters");
+  if (body.style !== undefined && (typeof body.style !== "string" || body.style.length > 600)) throw new HttpError(400, "style is a string of at most 600 characters");
+  if (body.entities !== undefined && (!Array.isArray(body.entities) || body.entities.length > 4)) throw new HttpError(400, "entities is a list of at most 4 cards");
   if (!catalog.models.some((m) => m.engine === "fastvideo" && m.id === body.model)) throw new HttpError(400, `unknown fastvideo model ${body.model}`);
   const rec = await podRequired(env);
   await podWarm(env, rec, body.model, env.WARM_POLL_MS ? { pollMs: Number(env.WARM_POLL_MS) } : {});
-  const r = await pod(env, rec, "/streams", { method: "POST", body, timeoutMs: 600_000 });
-  return json(r, 201);
+  // The pod answers `loading` while it prepares the writer (its first start fetches the prompt
+  // model), so that no request outlives RunPod's 120 s; nothing is open yet: ask again.
+  const t0 = Date.now();
+  for (;;) {
+    const r = await pod(env, rec, "/streams", { method: "POST", body, timeoutMs: 600_000 });
+    if (r?.state !== "loading") return json(r, 201);
+    if (Date.now() - t0 > 540_000) throw new HttpError(504, "the prompt writer is still loading: start the stream again in a minute");
+    await sleep(env.WARM_POLL_MS ? Number(env.WARM_POLL_MS) : 4000);
+  }
 }
 
 async function streamStatus(id, env) {

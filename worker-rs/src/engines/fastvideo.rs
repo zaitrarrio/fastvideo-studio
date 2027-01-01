@@ -148,7 +148,21 @@ pub fn group_config(base: &str, members: &[String], resident: &str) -> JobResult
     };
     let mut keep: Vec<String> = Vec::new();
     let mut found = false;
+    // The sections after the models: they followed the last model's block and went with it when
+    // that model was not in the group, so fv-serve ran on its defaults for them.
+    let mut tail = "";
     for b in parts {
+        let end = b
+            .match_indices("\n[")
+            .map(|(i, _)| i + 1)
+            .find(|i| !b[*i..].starts_with("[models"));
+        let b = match end {
+            Some(i) => {
+                tail = &b[i..];
+                &b[..i]
+            }
+            None => b,
+        };
         let Some(v) = variant_of(b) else { continue };
         if !members.contains(&v) {
             continue;
@@ -185,7 +199,7 @@ pub fn group_config(base: &str, members: &[String], resident: &str) -> JobResult
         )));
     }
     Ok(format!(
-        "{}\n\n{}",
+        "{}\n\n{}\n{tail}",
         head.trim_end_matches('\n'),
         keep.join("\n")
     ))
@@ -295,8 +309,12 @@ pub fn ensure_serve(
     let (s, l) = ctx
         .sidecars
         .ensure(ENGINE, &key, &make, model.vram_gib, Some(&loading))?;
-    // A model switch inside fv-serve (swap) needs the VRAM too.
-    ctx.sidecars.make_room(ENGINE, model.vram_gib);
+    // A model switch inside fv-serve (swap) needs the VRAM too. One that was just started had its
+    // room made, and is in it.
+    if l == 0.0 {
+        ctx.sidecars
+            .make_room_for_swap(ENGINE, &key, &variant, model.vram_gib);
+    }
     // Started with this model resident, or a job that swaps to it on its way
     // through: either way fv-serve holds `variant` from here.
     ctx.sidecars.note_variant(&key, &variant);
@@ -528,6 +546,10 @@ mod tests {
             );
             assert!(members.contains(&v.to_string()));
         }
+        // Live streams are director sessions: mounted for no fal app, and waiting for the writer.
+        assert_eq!(parsed["protocols"]["fal_director"], toml::Value::Boolean(true));
+        assert_eq!(parsed["protocols"]["fal_apps"], toml::Value::Array(vec![]));
+        assert_eq!(parsed["director"]["upsample_wait"], toml::Value::Boolean(true));
         assert!(out.contains("swap = true") && out.contains("bind = \"127.0.0.1:8000\""));
         // The port comes from the worker's table, never from the file.
         let bound = with_bind(&out, 8010);

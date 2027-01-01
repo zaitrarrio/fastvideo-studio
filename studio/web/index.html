@@ -178,19 +178,29 @@
         <span id="live-rec-text" class="hint" aria-live="polite"></span>
       </div>
       <p class="hint" id="live-text" aria-live="polite">No stream.</p>
+      <div id="live-world">
+        <div class="row">
+          <label class="field"><span class="label">Prompt model</span><select id="live-writer"><option value="1">Write each segment (Qwen3-VL)</option><option value="">Use my prompts as written</option></select></label>
+          <label class="field"><span class="label">Style, added to every segment</span><input id="live-style" type="text" maxlength="600" placeholder="35mm film, anamorphic, heavy rain."></label>
+        </div>
+        <label class="check"><input id="live-cast" type="checkbox"> Use the cards of the Story bible as the cast (the first four)</label>
+        <p class="hint">The opening prompt is the premise. The prompt model writes the film from it, one segment at a time, a few ahead of the picture; each segment goes on from the last frame unless it cuts.</p>
+      </div>
       <label class="field"><span class="label" id="steer-label">Next prompt</span>
         <textarea id="steer" maxlength="2000" style="min-height:64px" placeholder="Where the stream goes next"></textarea></label>
       <div class="row" id="steer-seconds-row" hidden>
         <label class="field"><span class="label">Clip length (seconds; blank: the session's default)</span><input id="steer-seconds" type="number" step="0.5" min="1" placeholder="e.g. 5"></label>
       </div>
       <div class="controls">
-        <button type="button" class="ghost small" id="live-steer" disabled>Switch prompt</button>
+        <button type="button" class="ghost small" id="live-steer" disabled>Go there now</button>
+        <button type="button" class="ghost small" id="live-append" disabled title="After the segments already planned">Add as the next beat</button>
         <button type="button" class="ghost small" id="live-pause" disabled>Pause</button>
         <button type="button" class="ghost small" id="live-resume" disabled>Resume</button>
         <button type="button" class="ghost small" id="live-reset" disabled>Reset (scene cut)</button>
         <button type="button" class="ghost small" id="live-stop" disabled>Stop</button>
       </div>
       <p class="msg bad" id="live-err" hidden></p>
+      <details class="info" id="live-beats-box" open hidden><summary>What the prompt model wrote <span class="hint">newest first</span></summary><div class="body"><div class="history" id="live-beats"></div></div></details>
     </section>
 
     <section class="panel" id="segments" aria-labelledby="seg-h" hidden>

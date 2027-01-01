@@ -35,14 +35,62 @@ export async function stopPlayer(video) {
 
 export function playing() { return !!pc; }
 
+// Why the engine refused or failed the stream's newest clip, "" when it did not. fv-serve reports it
+// only among the stream's events: the stream itself stays "starting".
+export function clipFailure(s) {
+  const evs = (s?.events || []).filter((e) => e.type === "clip_failed" || e.type === "clip_generated");
+  const last = evs[evs.length - 1];
+  return last?.type === "clip_failed" ? String(last.data?.reason || "the clip failed") : "";
+}
+
+// A clip stream that will never show a picture: its clips failed before the first frame and none is
+// left to build or play. fv-serve would wait out its first-frame timeout (300 s) in silence.
+export function liveDead(s) {
+  const st = s?.status || {}, ses = s?.session;
+  return s?.mode === "clip" && !!ses && !!clipFailure(s) && st.first_frame_ms == null && st.output_state !== "publishing"
+    && !ses.playing && !ses.clips_played && !ses.generation_queued && !ses.playout_queued;
+}
+
+// The world a live stream starts from: {upsample, style?, entities?} or {error}. `cards` are the
+// Story bible's, used when `cast` is on; without the writer nothing would read them.
+export function worldOf({ writer, style, cast, cards }, castFrom) {
+  if (!writer) return { upsample: false };
+  const out = { upsample: true };
+  if (String(style || "").trim()) out.style = String(style).trim();
+  if (cast) {
+    const r = castFrom(cards);
+    if (r.error) return { error: r.error };
+    if (r.entities.length) out.entities = r.entities.slice(0, 4);
+  }
+  return out;
+}
+
+// The segments as the writer wrote them, oldest first: {key, title, prompt, fallback}.
+export function beats(s) {
+  return (s?.segments || []).map((g, i) => ({
+    key: `${g.segment_index ?? "f"}-${g.chunk_index ?? g.first_block ?? i}`,
+    title: `${g.segment_index != null ? `#${g.segment_index} ` : ""}${g.summary || (g.fallback ? "as you wrote it" : "")}`.trim(),
+    prompt: String(g.prompt || ""),
+    fallback: !!g.fallback,
+    error: g.error ? String(g.error) : "",
+  }));
+}
+
 // One line for the stream's state.
 export function liveText(s) {
   if (!s) return "";
   const st = s.status || {}, ses = s.session || {};
   const parts = [`stream ${s.id}`, `${s.mode || "?"}`, st.state || "?", `output ${st.output_state || "?"}`];
   if (st.output_error) parts.push(`(${st.output_error})`);
-  if (s.mode === "clip") parts.push(`${ses.playing ? "playing" : "idle"}, ${ses.generation_queued ?? "?"} generating, ${ses.playout_queued ?? "?"} queued, autoplay ${ses.autoplay ?? "?"}`);
+  if (s.mode === "director") {
+    if (s.chunk?.chunk_index != null) parts.push(`chunk ${s.chunk.chunk_index}`);
+    if (s.writer) parts.push(s.writer === "hosted" ? "written by Claude" : "written on the pod");
+    if (s.writer_error) parts.push(`the prompt writer did not start, your prompts are used as written: ${s.writer_error}`);
+    if (s.note) parts.push(s.note);
+  } else if (s.mode === "clip") parts.push(`${ses.playing ? "playing" : "idle"}, ${ses.generation_queued ?? "?"} generating, ${ses.playout_queued ?? "?"} queued, autoplay ${ses.autoplay ?? "?"}`);
   else if (ses.prompt) parts.push(`prompt: ${String(ses.prompt).slice(0, 60)}`);
+  const why = clipFailure(s);
+  if (why && !st.output_error) parts.push(`last clip failed: ${why}`);
   if (st.end_reason) parts.push(st.end_reason);
   return parts.join(" · ");
 }
@@ -54,7 +102,13 @@ export function isLiveTerminal(s) {
 
 // The commands by mode: clip streams enqueue clips and toggle autoplay,
 // causal ones switch the prompt at the next block and pause the rollout.
+// A director stream (the writer, docs/pod-mode.md) goes there now or appends the beat; it does not pause.
 export function commandFor(mode, action, data) {
+  if (mode === "director") {
+    if (action === "steer") return { type: "set_prompt", data: { prompt: data.prompt } };
+    if (action === "append") return { type: "append", data: { prompt: data.prompt } };
+    throw new Error(`no command ${action}`);
+  }
   if (action === "steer") return mode === "clip" ? { type: "enqueue", data: data.seconds > 0 ? { prompt: data.prompt, seconds: data.seconds } : { prompt: data.prompt } } : { type: "set_prompt", data: { prompt: data.prompt } };
   if (action === "pause") return mode === "clip" ? { type: "set_autoplay", data: false } : { type: "set_paused", data: { paused: true } };
   if (action === "resume") return mode === "clip" ? { type: "set_autoplay", data: true } : { type: "set_paused", data: { paused: false } };

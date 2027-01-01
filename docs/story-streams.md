@@ -27,8 +27,13 @@ llama-server sidecar. Where the pieces come from:
    text and voted), the showrunner writes the segment as a strict JSON object of entity
    **ids** plus opening / action / camera / lighting / audio / music / dialogue / cut, and
    code splices each entity's canonical descriptor in word for word. The LLM never writes
-   appearance, so faces and wardrobe do not drift. A failed or timed-out LLM call (two hedged
-   requests, 30 s) falls back to the direction's text, else the last prompt, else the
+   appearance, so faces and wardrobe do not drift. When an answer leaves the ids out, the
+   entities its text names are added, and on a take that goes on the last segment's place
+   (and cast, when nobody is named) carry over. The LLM sees one line per past segment and
+   only the newest one in full; every field and list has a length limit in the schema; an
+   answer that tells one of the last six beats again is asked for again (twice at most) with a
+   turn to take (someone arrives, another place, something unplanned) and without the old text. A failed or timed-out LLM call (two hedged
+   requests, 30 s) falls back to the direction's text (with the descriptors of who and where), else the last prompt, else the
    premise: the stream never waits on the LLM, and the fallback is recorded as such.
 
 The stream **pauses** while `bufferSegments` (default 2) finished clips are unwatched: the

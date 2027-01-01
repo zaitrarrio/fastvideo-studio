@@ -27,5 +27,6 @@ playback in a browser was not checked, and the runs called the pod directly, not
   about 8 s of 70.
 - **Wan's limit is the writer**: 4-5 s an answer beside the video model, about 8 s when a repeated beat is asked
   for again, for 5 s of film.
-- **LTX's limit is not explained.** A chunk takes 13-17 s with a new prompt each time, 6.6 s with an unchanged one.
-  Asking for a resident text encoder did not change it.
+- **LTX's limit is the text stage.** A chunk takes 13-17 s with a new prompt each time, 6.6 s with an unchanged one.
+  `FASTVIDEO_LTX2_TEXT=resident` cannot change it: a two-stage request drops the encoder whatever it says. Timed and
+  fixed in `docs/runs/2027-01-01-runpod-pro6000-live-fast-ltx`.

@@ -1,16 +1,14 @@
 // The hosted writer of live streams (docs/pod-mode.md): an OpenAI-compatible
 // `/chat/completions` in front of Claude, for the director inside the pod's fv-serve. The pod
-// calls it with its own per-pod token; the model key stays on this Worker (llm.js's rule).
+// calls it (`POST /api/live/writer`) with its own per-pod token; the model key stays on this Worker (llm.js's rule).
 // It answers the director's calls only: one system message, one user message (text), a strict
 // JSON Schema or plain text.
-// Not routed yet: worker.js does not serve it and pods keep their own writer.
+// Which models it writes for is the catalog's `live_writer`; the pod writes itself when this fails.
 import Anthropic from "@anthropic-ai/sdk";
 import { LLMError } from "./llm.js";
 
-/** The alias the pod sends as `model`; what really writes is `LIVE_WRITER_MODEL`. */
-export const ALIAS = "studio-live-writer";
 export const DEFAULT_MODEL = "claude-haiku-5-5";
-/** A segment is due within seconds: give up before the director does (its timeout is 10 s). */
+/** A segment is due within seconds: give up before the pod does (worker-rs/src/livewriter.rs, 10 s). */
 const CALL_MS = 9_000;
 const MAX_BODY = 200_000;
 /** Thinking, where a model always thinks, counts towards max_tokens: room for it beside the answer. */

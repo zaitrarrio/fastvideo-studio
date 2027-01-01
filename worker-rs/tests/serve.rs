@@ -355,6 +355,43 @@ fn a_live_stream_is_a_director_session_where_fv_serve_has_them() {
     assert_eq!(code, 201, "{s}");
 }
 
+/// The Studio writes for a model the catalog marks; here with no llama-server to stand in for it.
+#[test]
+fn a_model_with_a_hosted_writer_is_written_through_the_relay() {
+    let dir = fvstudio::tempdir("serve-hosted-writer");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
+    fake.state.lock().unwrap().director = true;
+    let studio = common::Fake::start(|req| {
+        let ok = req.url() == "/api/live/writer"
+            && common::headers_of(&req).get("authorization").map(String::as_str) == Some("Bearer pod-token");
+        let body = json!({"choices": [{"message": {"content": "the next beat"}}]}).to_string();
+        let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(if ok { 200 } else { 401 }));
+    });
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let relay = free();
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    env.insert("STUDIO_LIVE_WRITER_URL".into(), format!("{}/api/live/writer", studio.base()));
+    env.insert("STUDIO_LIVE_WRITER_PORT".into(), relay.to_string());
+    let base = format!("http://127.0.0.1:{relay}/v1");
+    let w = Worker::from_env_map(&env, fvstudio::stderr_log()).unwrap();
+    assert_eq!(w.env_for("fastvideo")["FV_UPSAMPLER_BASE_URL"], base);
+    let pod = Pod::start(env);
+
+    let (code, s) = pod.call("POST", "/streams", Some(json!({"model": "ltx25-distill-graph-nvfp4", "prompt": "a harbour", "width": 832, "height": 480})), true);
+    assert_eq!(code, 201, "{s}");
+    assert!(s["writer_error"].is_null(), "{s}");
+    let sent = fake.state.lock().unwrap().requests.last().cloned().unwrap();
+    assert_eq!(sent["configure"]["upsample"], true, "{sent}");
+    let id = s["id"].as_str().unwrap().to_string();
+    let get = || pod.call("GET", &format!("/streams/{id}"), None, true).1["writer"].clone();
+    assert!(get().is_null());
+    let r = ureq::post(&format!("{base}/chat/completions")).send_string("{}").unwrap();
+    assert!(r.into_string().unwrap().contains("the next beat"));
+    assert_eq!(get(), "hosted");
+}
+
 #[test]
 fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     let dir = fvstudio::tempdir("serve-streams");

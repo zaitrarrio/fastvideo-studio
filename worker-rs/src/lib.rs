@@ -15,6 +15,7 @@ pub mod frames;
 pub mod gpu;
 pub mod h3seg;
 pub mod httpc;
+pub mod livewriter;
 pub mod media;
 pub mod mux;
 pub mod progress;

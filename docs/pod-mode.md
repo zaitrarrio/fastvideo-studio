@@ -153,6 +153,21 @@ fastvideo-rs's ADR-0026 and `docs/serve/director-sessions.md`; here
   phase: writer}` after 60 s (`STUDIO_WRITER_WAIT_MS`); the Worker asks again.
   When it cannot start, the stream opens on the prompts as written and
   carries `writer_error`.
+- Who writes (2027-01-01, owner decision: "Connect Claude Haiku"). A model the
+  catalog marks `"live_writer": "hosted"` (`ltx25-distill-graph-nvfp4`) is
+  written by Claude: with the writer off the GPU its 5 s chunk takes 4.4-4.9 s
+  instead of 6.0-6.3, and llama-server on the CPU was too slow
+  (`docs/runs/2027-01-01-runpod-pro6000-live-fast-ltx`). fv-serve asks a
+  loopback relay (`worker-rs/src/livewriter.rs`, port 18082), the relay asks
+  the Studio Worker (`POST /api/live/writer`, `studio/livewriter.js`) with the
+  pod's own token, and the Worker calls Claude: the model key never reaches the
+  pod. llama-server stays loaded and idle; when the Studio fails it writes that
+  segment and the next 60 s. Every other model is written by llama-server.
+  `LIVE_WRITER_MODEL` (`studio/wrangler.toml`) names the Claude model, or
+  `local` for llama-server everywhere; a pod learns it when it is created
+  (`STUDIO_LIVE_WRITER_URL`). The premise, style, cards and directions of such
+  a stream are sent to Anthropic. The stream object's `writer` is `hosted` or
+  `local`, whoever wrote last.
 - Commands: `set_prompt` goes there now (what is planned and not yet built is
   thrown away), `append` plays after what is planned. There is no pause,
   autoplay or reset (400).

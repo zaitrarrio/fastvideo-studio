@@ -251,6 +251,8 @@ struct State {
     live: Mutex<HashMap<String, (String, String)>>,
     /// The live writer being prepared for a model, and how that ended (`writer_ready`).
     writer: Mutex<Option<(String, WriterSlot)>>,
+    /// Between fv-serve and the writer, where the Studio can write (`livewriter`).
+    relay: Option<Arc<crate::livewriter::Relay>>,
     /// Segment streams: stream_id → (the fv-serve base, the model id); and
     /// the mirrored segments: segment id → the presigned R2 URL of its MP4.
     seg_streams: Mutex<HashMap<String, (String, String)>>,
@@ -878,6 +880,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             let (code, mut v) = forward("GET", &crate::dirstream::url(&base, id), None);
             if code == 200 && crate::dirstream::is(id) {
                 v = crate::dirstream::view(&v);
+                v["writer"] = json!(state.relay.as_ref().and_then(|r| r.last()));
             }
             let st = v
                 .get("status")
@@ -984,7 +987,8 @@ fn writer_ready(state: &Arc<State>, model: &str, wait: Duration) -> Option<Resul
 
 /// Opens a live stream as a director session: the writer (llama-server) up, then the session.
 /// `None`: this fv-serve has no director sessions. Without the writer the stream still runs, on
-/// the prompts as written, and says why (`writer_error`).
+/// the prompts as written, and says why (`writer_error`). Where the Studio writes, llama-server
+/// is only its stand-in: the stream is written without it.
 fn open_director(
     state: &Arc<State>,
     model: &crate::catalog::Model,
@@ -997,6 +1001,7 @@ fn open_director(
     }
     let mut upsample = body.get("upsample").and_then(Value::as_bool).unwrap_or(true);
     let mut writer_error = None;
+    let hosted = state.relay.as_ref().filter(|_| crate::livewriter::wants_hosted(model));
     if upsample {
         match writer_ready(state, &model.id, writer_wait(state)) {
             None => {
@@ -1006,12 +1011,18 @@ fn open_director(
                 )))
             }
             Some(Ok(())) => {}
+            Some(Err(e)) if hosted.is_some() => {
+                (state.log)(&format!("serve: the Studio's live writer has no stand-in: {e}"));
+            }
             Some(Err(e)) => {
                 (state.log)(&format!("serve: live without the writer: {e}"));
                 upsample = false;
                 writer_error = Some(e);
             }
         }
+    }
+    if let Some(r) = &state.relay {
+        r.prefer_hosted(hosted.is_some());
     }
     let (out, note) = crate::dirstream::open_body(variant, body, upsample);
     let (code, v) = forward("POST", &crate::dirstream::root(base), Some(&out));
@@ -2906,6 +2917,17 @@ pub fn serve(
     }
     let server = Server::http(&cfg.bind).map_err(|e| format!("serve: bind {}: {e}", cfg.bind))?;
     let addr = server.server_addr().to_string();
+    // Up before any fv-serve, whose environment names it (`Worker::env_for`).
+    let hosted = crate::livewriter::hosted_of(|k| worker.env.get(k).cloned());
+    let port_of = |name: &str| worker.cfg.ports[name];
+    let relay = hosted.map(|(url, token)| {
+        let llama = crate::upsampler::base_url(port_of("upsampler"));
+        Arc::new(crate::livewriter::Relay::new(url, token, llama, log.clone()))
+    });
+    let _listener = match &relay {
+        Some(r) => Some(crate::livewriter::Listener::start(r.clone(), port_of("live_writer"))?),
+        None => None,
+    };
     let state = Arc::new(State {
         worker,
         jobs: Mutex::new(HashMap::new()),
@@ -2915,6 +2937,7 @@ pub fn serve(
         running: Mutex::new(None),
         live: Mutex::new(HashMap::new()),
         writer: Mutex::new(None),
+        relay,
         seg_streams: Mutex::new(HashMap::new()),
         warming: Mutex::new(HashMap::new()),
         seg_urls: Mutex::new(HashMap::new()),

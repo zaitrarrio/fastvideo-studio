@@ -457,6 +457,34 @@ describe("pod backend", () => {
     assert.equal(r.status, 400);
   });
 
+  test("the live writer: the pod is told where it is, and only the pod's token may ask it", async () => {
+    const made = async (over) => {
+      const e = env({ ...podEnvVars, ...over });
+      const world = fakeWorld({ rest: { "/pods": () => ({ id: "p1", status: "PROVISIONING" }) } });
+      globalThis.fetch = world;
+      const r = await worker.fetch(req("/api/pod", { method: "POST", body: {} }), e);
+      assert.equal(r.status, 201, await r.text());
+      return { e, sent: world.calls.find((c) => c.path === "/pods" && c.method === "POST").body.env };
+    };
+    assert.equal("STUDIO_LIVE_WRITER_URL" in (await made({})).sent, false);
+    assert.equal("STUDIO_LIVE_WRITER_URL" in (await made({ ANTHROPIC_API_KEY: "ak", LIVE_WRITER_MODEL: "local" })).sent, false);
+    const { e, sent } = await made({ ANTHROPIC_API_KEY: "ak", PUBLIC_URL: "https://studio.example.test/" });
+    assert.equal(sent.STUDIO_LIVE_WRITER_URL, "https://studio.example.test/api/live/writer");
+    assert.equal(JSON.stringify(sent).includes("ak\""), false, "the model key stays on the Worker");
+
+    e.__fetch = async () => new Response(JSON.stringify({ id: "m", type: "message", role: "assistant", content: [{ type: "text", text: "{}" }], stop_reason: "end_turn", usage: {} }), { headers: { "content-type": "application/json" } });
+    const ask = (token, body = { messages: [{ role: "system", content: "s" }, { role: "user", content: "u" }] }) =>
+      worker.fetch(req("/api/live/writer", { method: "POST", body, auth: false, origin: null, headers: { Authorization: `Bearer ${token}` } }), e);
+    let r = await ask(sent.STUDIO_SERVE_TOKEN);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).choices[0].message.content, "{}");
+    assert.equal((await ask(e.STUDIO_TOKEN)).status, 401);
+    assert.equal((await ask("")).status, 401);
+    assert.equal((await ask(sent.STUDIO_SERVE_TOKEN, { messages: [] })).status, 400);
+    r = await worker.fetch(req("/api/live/writer"), e);
+    assert.equal(r.status, 405);
+  });
+
   test("create records the pod, status joins RunPod's state with the pod's health, delete terminates", async () => {
     const e = env(podEnvVars);
     const world = fakeWorld({

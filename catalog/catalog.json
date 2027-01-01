@@ -3249,6 +3249,7 @@
    ],
    "stage": [],
    "vram_gib": 48,
+   "live_writer": "hosted",
    "min_sm": 100,
    "tier": "turbo"
   },

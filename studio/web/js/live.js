@@ -84,6 +84,7 @@ export function liveText(s) {
   if (st.output_error) parts.push(`(${st.output_error})`);
   if (s.mode === "director") {
     if (s.chunk?.chunk_index != null) parts.push(`chunk ${s.chunk.chunk_index}`);
+    if (s.writer) parts.push(s.writer === "hosted" ? "written by Claude" : "written on the pod");
     if (s.writer_error) parts.push(`the prompt writer did not start, your prompts are used as written: ${s.writer_error}`);
     if (s.note) parts.push(s.note);
   } else if (s.mode === "clip") parts.push(`${ses.playing ? "playing" : "idle"}, ${ses.generation_queued ?? "?"} generating, ${ses.playout_queued ?? "?"} queued, autoplay ${ses.autoplay ?? "?"}`);

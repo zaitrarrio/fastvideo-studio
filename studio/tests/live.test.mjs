@@ -46,6 +46,8 @@ describe("a live stream that is a director session", () => {
     assert.deepEqual(beats(null), []);
     assert.match(liveText(s), /director · streaming · output publishing · chunk 3$/);
     assert.match(liveText({ ...s, writer_error: "no weights" }), /used as written: no weights/);
+    assert.match(liveText({ ...s, writer: "hosted" }), /written by Claude$/);
+    assert.match(liveText({ ...s, writer: "local" }), /written on the pod$/);
   });
   it("starts from the world only with the writer", () => {
     const cards = [{ id: "mara", kind: "character", name: "Mara", descriptor: "a wiry woman", notes: "mine" }];

@@ -240,6 +240,14 @@ struct H3Seg {
     chained: bool,
 }
 
+/// A session as it was opened (`sessions`).
+#[derive(Clone)]
+struct Opened {
+    at: f64,
+    prompt: String,
+    segments: Vec<Value>,
+}
+
 struct State {
     worker: Arc<Worker>,
     jobs: Mutex<HashMap<String, JobRec>>,
@@ -260,6 +268,9 @@ struct State {
     /// H3 segments chained on the h3 engine (`h3seg`): stream_id → its state, segment id → its job.
     h3_streams: Mutex<HashMap<String, H3Stream>>,
     h3_segs: Mutex<HashMap<String, H3Seg>>,
+    /// What the page needs to pick a session up again (`sessions`): id → when it was opened and
+    /// with what, and the segments asked of a segment stream.
+    opened: Mutex<HashMap<String, Opened>>,
     /// Story streams (`story.rs`): id → the stream, run by its own thread.
     stories: Mutex<HashMap<String, Arc<Mutex<crate::story::Story>>>>,
     /// `POST /warm`: model id → {state: loading | ready | failed, …}. Staging and loading a
@@ -756,8 +767,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
             );
         };
         let variant = model.recipe.get("variant").map(py_str).unwrap_or_default();
-        state.prune_sessions(); // one that ended by itself holds nothing
-        if let Some(c) = session_conflict(state, &model) {
+        if let Some(c) = session_open(state, |_| false) {
             return reply(req, 409, &c);
         }
         let (base, load_s) = match state.worker.fastvideo_serve(&model.id, None) {
@@ -773,6 +783,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
                         .lock()
                         .unwrap()
                         .insert(id.to_string(), (base.clone(), model.id.clone()));
+                    state.note_opened(id, &prompt);
                     (state.log)(&format!("serve: live {id} on {} ({model_id})", model.id));
                     v["studio_model"] = json!(model.id);
                     v["load_s"] = json!(crate::py::round_to(load_s, 1));
@@ -830,6 +841,7 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
                     .lock()
                     .unwrap()
                     .insert(id.to_string(), (base.clone(), model.id.clone()));
+                state.note_opened(id, &prompt);
                 (state.log)(&format!("serve: stream {id} on {} ({model_id})", model.id));
             }
             if let Value::Object(o) = &mut v {
@@ -916,10 +928,10 @@ fn handle_streams(state: &Arc<State>, mut req: Request, method: Method, path: &s
         }
         (Method::Delete, None) => {
             let (code, v) = forward("DELETE", &crate::dirstream::url(&base, id), None);
-            if (200..300).contains(&code) || code == 404 {
+            if stopped(code) {
                 state.live.lock().unwrap().remove(id);
             }
-            reply(req, code, &v)
+            reply(req, if code == 502 { 200 } else { code }, &v)
         }
         _ => reply(req, 405, &json!({"error": "method not allowed"})),
     }
@@ -1054,7 +1066,7 @@ fn fv_segment_create(
     let (base, load_s) = match known {
         Some(b) => (b, 0.0),
         None => {
-            if let Some(c) = session_conflict(state, &model) {
+            if let Some(c) = session_open(state, |s| s["id"] == stream_id) {
                 return (409, c);
             }
             match state.worker.fastvideo_serve(&model.id, None) {
@@ -1215,6 +1227,9 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
             );
         };
         let (code, v) = fv_segment_create(state, &body, &model, &stream_id);
+        if (200..300).contains(&code) {
+            state.note_segment(&stream_id, &body, &v);
+        }
         return reply(req, code, &v);
     }
     if let Some(rest) = path.strip_prefix("/segments/streams/") {
@@ -1253,10 +1268,10 @@ fn handle_segments(state: &Arc<State>, mut req: Request, method: Method, path: &
                     &format!("{base}/fv/v1/segments/streams/{sid}"),
                     None,
                 );
-                if (200..300).contains(&code) || code == 404 {
+                if stopped(code) {
                     state.seg_streams.lock().unwrap().remove(sid);
                 }
-                reply(req, code, &v)
+                reply(req, if code == 502 { 200 } else { code }, &v)
             }
             _ => reply(req, 405, &json!({"error": "method not allowed"})),
         };
@@ -1291,7 +1306,10 @@ fn h3_segment_next(
     prompt: &str,
 ) {
     match h3_segment_create(state, body, model, stream_id, prompt) {
-        Ok(v) => reply(req, 202, &v),
+        Ok(v) => {
+            state.note_segment(stream_id, body, &v);
+            reply(req, 202, &v)
+        }
         Err((code, v)) => reply(req, code, &v),
     }
 }
@@ -1342,6 +1360,10 @@ fn h3_segment_create(
                 seed
             }
             None => {
+                drop(streams);
+                if let Some(c) = session_open(state, |s| s["id"] == stream_id) {
+                    return Err((409, c));
+                }
                 if chained {
                     return err(
                         409,
@@ -1858,9 +1880,10 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
     let Some(model) = model else {
         return reply(req, 400, &json!({"error": format!("the snapshot's model {model_id:?} is not in this catalog")}));
     };
-    if state.stories.lock().unwrap().len() >= 4 {
-        return reply(req, 409, &json!({"error": "this pod runs four story streams already"}));
+    if let Some(c) = session_open(state, |_| false) {
+        return reply(req, 409, &c);
     }
+    state.drop_ended_stories();
     let id = format!("story_{}", random_hex(6));
     let sr = ShowrunnerConfig {
         memory: 12,
@@ -1878,6 +1901,7 @@ fn story_resume(state: &Arc<State>, req: Request, from: &str) {
     st.code = story_code();
     let story = Arc::new(Mutex::new(st));
     state.stories.lock().unwrap().insert(id.clone(), story.clone());
+    state.note_opened(&id, snap["title"].as_str().unwrap_or_default());
     let v = story.lock().unwrap().view();
     let st = state.clone();
     std::thread::spawn(move || story_loop(st, story, model));
@@ -1960,9 +1984,10 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
             if let Err(e) = cfg.validate() {
                 return reply(req, 400, &json!({"error": e}));
             }
-            if state.stories.lock().unwrap().len() >= 4 {
-                return reply(req, 409, &json!({"error": "this pod runs four story streams already"}));
+            if let Some(c) = session_open(state, |_| false) {
+                return reply(req, 409, &c);
             }
+            state.drop_ended_stories();
             let id = format!("story_{}", random_hex(6));
             let sr = ShowrunnerConfig {
                 memory: gen.get("memory").and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(12).clamp(1, 50),
@@ -1981,6 +2006,7 @@ fn handle_story(state: &Arc<State>, mut req: Request, method: Method, path: &str
             st.code = story_code();
             let story = Arc::new(Mutex::new(st));
             state.stories.lock().unwrap().insert(id.clone(), story.clone());
+            state.note_opened(&id, body["world"]["premise"].as_str().unwrap_or_default());
             let (st, m) = (state.clone(), model);
             std::thread::spawn(move || story_loop(st, story, m));
             let v = story_of(&id).map(|s| s.lock().unwrap().view()).unwrap_or(Value::Null);
@@ -2161,6 +2187,9 @@ fn handle(state: &Arc<State>, mut req: Request) {
     }
     if path == "/story" || path.starts_with("/story/") {
         return handle_story(state, req, method, &path, &url);
+    }
+    if path == "/sessions" || path.starts_with("/sessions/") {
+        return handle_sessions(state, req, method, &path);
     }
     if path == "/warm" || path.starts_with("/warm/") {
         return handle_warm(state, req, method, &path);
@@ -2724,7 +2753,7 @@ fn warm_begin(state: &Arc<State>, model_id: &str) -> (u16, Value) {
         return (400, json!({"error": format!("unknown model {}", crate::py::py_str_repr(model_id))}));
     };
     if engine == "fastvideo" {
-        if let Some(c) = session_conflict(state, &model) {
+        if let Some(c) = session_open(state, |s| s["model"] == model.id.as_str()) {
             return (409, c);
         }
     }
@@ -2866,30 +2895,126 @@ fn warm_holds(state: &Arc<State>, engine: &str, model: &crate::catalog::Model, e
     }
 }
 
-fn session_conflict(state: &Arc<State>, model: &crate::catalog::Model) -> Option<Value> {
-    let mut others: Vec<String> = Vec::new();
-    for (id, (_, m)) in state.live.lock().unwrap().iter() {
-        if *m != model.id {
-            others.push(format!("live stream {id} on {m}"));
+/// Whether a session's `DELETE` left nothing running: fv-serve closed it, no longer knew it, or is
+/// itself gone (502, `forward`), its sessions with it.
+fn stopped(code: u16) -> bool {
+    (200..300).contains(&code) || matches!(code, 404 | 502)
+}
+
+impl State {
+    fn note_opened(&self, id: &str, prompt: &str) {
+        let rec = Opened { at: now_s(), prompt: prompt.chars().take(300).collect(), segments: Vec::new() };
+        self.opened.lock().unwrap().insert(id.to_string(), rec);
+    }
+
+    /// A segment the page asked for: a page that reloads finds them all in `GET /sessions`.
+    fn note_segment(&self, stream_id: &str, body: &Value, answer: &Value) {
+        if !self.opened.lock().unwrap().contains_key(stream_id) {
+            self.note_opened(stream_id, body["prompt"].as_str().unwrap_or_default());
+        }
+        if let Some(o) = self.opened.lock().unwrap().get_mut(stream_id) {
+            o.segments.push(json!({
+                "id": answer["id"], "index": body["segment_index"], "prompt": body["prompt"],
+                "reset": body["reset"] == true, "planned_duration_sec": answer["planned_duration_sec"],
+            }));
         }
     }
-    for (id, (_, m)) in state.seg_streams.lock().unwrap().iter() {
-        if *m != model.id {
-            others.push(format!("segment stream {id} on {m}"));
+
+    /// Stories that ended stay readable until the next one starts.
+    fn drop_ended_stories(&self) {
+        self.stories.lock().unwrap().retain(|_, g| !story_over(&g.lock().unwrap()));
+    }
+
+    /// The sessions that are open: live streams, segment streams and stories, oldest first.
+    fn sessions(&self) -> Vec<Value> {
+        self.prune_sessions(); // one that ended by itself holds nothing
+        let mut found: Vec<(String, &str, String)> = Vec::new();
+        for (id, (_, m)) in self.live.lock().unwrap().iter() {
+            found.push((id.clone(), "live", m.clone()));
         }
+        for (id, (_, m)) in self.seg_streams.lock().unwrap().iter() {
+            found.push((id.clone(), "segments", m.clone()));
+        }
+        for (id, st) in self.h3_streams.lock().unwrap().iter() {
+            found.push((id.clone(), "segments", st.model.clone()));
+        }
+        let mut out = Vec::new();
+        {
+            // A story renders through a segment stream of its own id: that one is the story.
+            let stories = self.stories.lock().unwrap();
+            found.retain(|(id, _, _)| !stories.contains_key(id) && !id.starts_with("story_"));
+            for (id, g) in stories.iter() {
+                let g = g.lock().unwrap();
+                if !story_over(&g) {
+                    out.push(json!({"id": id, "kind": "story", "model": g.cfg.model, "title": g.title,
+                        "state": g.state, "segment_count": g.segments.len()}));
+                }
+            }
+        }
+        let opened = self.opened.lock().unwrap().clone();
+        for (id, kind, model) in found {
+            let mut v = json!({"id": id, "kind": kind, "model": model});
+            if let (Some(o), "segments") = (opened.get(&id), kind) {
+                v["segment_count"] = json!(o.segments.len());
+                v["segments"] = json!(o.segments);
+            }
+            out.push(v);
+        }
+        for v in &mut out {
+            if let Some(o) = v["id"].as_str().and_then(|id| opened.get(id)) {
+                v["prompt"] = json!(o.prompt);
+                v["started_at"] = json!(o.at);
+            }
+        }
+        out.sort_by(|a, b| a["started_at"].as_f64().unwrap_or(0.0).total_cmp(&b["started_at"].as_f64().unwrap_or(0.0)));
+        let open: HashSet<&str> = out.iter().filter_map(|v| v["id"].as_str()).collect();
+        self.opened.lock().unwrap().retain(|id, _| open.contains(id.as_str()));
+        out
     }
-    if others.is_empty() {
-        return None;
-    }
-    others.sort();
+}
+
+fn story_over(g: &crate::story::Story) -> bool {
+    matches!(g.state, crate::story::State::Stopped | crate::story::State::Ended)
+}
+
+/// One session at a time on a pod: what a new one is refused with (409) while another is open.
+/// `beside` says which open session is not in the way: the asking stream itself, for its next segment.
+fn session_open(state: &Arc<State>, beside: impl Fn(&Value) -> bool) -> Option<Value> {
+    let open: Vec<Value> = state.sessions().into_iter().filter(|s| !beside(s)).collect();
+    let first = open.first()?;
+    let kind = match first["kind"].as_str() {
+        Some("live") => "live stream",
+        Some("segments") => "segment stream",
+        _ => "story",
+    };
     Some(json!({
         "error": format!(
-            "fv-serve keeps one model resident and {} is open: stop it before starting a session on {}",
-            others.join(", "),
-            model.id
+            "a {kind} is open on this pod ({} on {}): stop it before starting another session",
+            first["id"].as_str().unwrap_or_default(),
+            first["model"].as_str().unwrap_or_default()
         ),
-        "where": "engine",
+        "where": "session",
+        "sessions": open,
     }))
+}
+
+/// `GET /sessions` (what is open on this pod) and `DELETE /sessions/{id}` (stop it, whichever kind).
+fn handle_sessions(state: &Arc<State>, req: Request, method: Method, path: &str) {
+    let id = path.strip_prefix("/sessions").unwrap_or("").trim_matches('/');
+    match (&method, id) {
+        (Method::Get, "") => reply(req, 200, &json!({"sessions": state.sessions()})),
+        (Method::Delete, id) if !id.is_empty() => {
+            let open = state.sessions();
+            let kind = open.iter().find(|s| s["id"] == id).and_then(|s| s["kind"].as_str()).map(str::to_string);
+            match kind.as_deref() {
+                Some("live") => handle_streams(state, req, method, &format!("/streams/{id}")),
+                Some("segments") => handle_segments(state, req, method, &format!("/segments/streams/{id}")),
+                Some(_) => handle_story(state, req, method, &format!("/story/{id}"), ""),
+                None => reply(req, 404, &json!({"error": "no such session on this pod"})),
+            }
+        }
+        _ => reply(req, 405, &json!({"error": "method not allowed"})),
+    }
 }
 
 /// Serve until the pod-hours cap (then terminate the pod and return) or
@@ -2943,6 +3068,7 @@ pub fn serve(
         seg_urls: Mutex::new(HashMap::new()),
         h3_streams: Mutex::new(HashMap::new()),
         h3_segs: Mutex::new(HashMap::new()),
+        opened: Mutex::new(HashMap::new()),
         stories: Mutex::new(HashMap::new()),
         stop: AtomicBool::new(false),
         jobs_done: AtomicU64::new(0),

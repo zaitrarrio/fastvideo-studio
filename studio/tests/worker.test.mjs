@@ -917,6 +917,26 @@ describe("live streams on the pod", () => {
     assert.match(body.error, /exited with code 1 while loading \(fv-serve: Address already in use \(os error 98\)\)$/);
   });
 
+  test("the pod's open sessions are listed and stopped by id, and a refused second one says why", async () => {
+    const e = env(podEnvVars);
+    await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));
+    const open = [{ id: "fvdirector_1", kind: "live", model: fvModel, prompt: "a fox", started_at: 1 }];
+    const world = fakeWorld({ pod: {
+      "/sessions/fvdirector_1": (c) => { assert.equal(c.method, "DELETE"); return { closed: true }; },
+      "/sessions": () => ({ sessions: open }),
+      "/warm": () => ({ model: fvModel, state: "ready" }),
+      "/streams": () => new Response(JSON.stringify({ error: "a live stream is open on this pod (fvdirector_1 on m): stop it before starting another session", where: "session", sessions: open }), { status: 409 }),
+    } });
+    globalThis.fetch = world;
+    assert.equal((await worker.fetch(new Request("https://studio.test/api/sessions"), e)).status, 401);
+    assert.deepEqual(await (await worker.fetch(req("/api/sessions"), e)).json(), { sessions: open });
+    const r = await worker.fetch(req("/api/streams", { method: "POST", body: { model: fvModel, prompt: "a fox" } }), e);
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /a live stream is open on this pod/);
+    assert.deepEqual(await (await worker.fetch(req("/api/sessions/fvdirector_1", { method: "DELETE" }), e)).json(), { id: "fvdirector_1", state: "closed" });
+    assert.equal((await worker.fetch(req("/api/sessions/fvdirector_1"), e)).status, 405);
+  });
+
   test("open, status, command and stop go to the pod with its token", async () => {
     const e = env(podEnvVars);
     await e.UPLOADS.put("studio/pod.json", JSON.stringify({ id: "p1", url: "https://p1-8000.proxy.runpod.net", token: "podtok" }));

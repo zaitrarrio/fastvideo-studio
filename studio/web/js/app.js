@@ -8,11 +8,12 @@ import { families, familyById, modelById, defaultModel, modelsForFamily, taskLab
 import { knobDefaults, buildRequest, CARD_LIMIT, cliLine, hintFor, missingInputs, readKnob, renderFamilies, renderModels, renderTasks, renderSizes, renderLengths, renderKnobs, updateKnobVisibility, renderInputs, isUpscaleKnob } from "./form.js";
 import { renderStages, summaryText, showClip, aspectOf, apiRatio, isTerminal, noteStage, fmt } from "./player.js";
 import { loadSession, saveSession, addHistory, updateHistory, findItem, isExpired, playableClips, renderHistory } from "./session.js";
-import { playWhep, stopPlayer, liveText, isLiveTerminal, liveDead, clipFailure, commandFor, worldOf, beats } from "./live.js";
+import { playWhep, watchWhep, stopPlayer, liveText, isLiveTerminal, liveDead, clipFailure, commandFor, worldOf, beats } from "./live.js";
 import { createClipPlayer } from "./clipplayer.js";
 import { createLiveRecorder, supported as recSupported } from "./liverec.js";
 import { buildTimeline, fmtTime } from "./timeline.js";
 import { storyBody, playable as storyPlayable, storyText, eventLine, castFromCards, cardsOf, idFor, parseCast } from "./story.js";
+import { kindLabel, sessionLine, sessionTitle, inTheWay, stopFirst, segFromSession } from "./sessions.js";
 import { warmText, warmLabel, podDownloadText } from "./warm.js";
 import { prewarmBlock, prewarmKey, isBusyRefusal, bootPrewarm } from "./prewarm.js";
 import { renderQueue, queueSummary, clearSummary, clearedIds, isActive as jobActive } from "./queue.js";
@@ -29,6 +30,7 @@ const MODE_KEY = "studio.mode";
 const STORY_KEY = "studio.story";
 const BIBLE_KEY = "studio.story.bible";
 const LIVE_MS = 2000;
+const SESSIONS_MS = 8000;
 const POD_MS = 10000;
 const POLL_MS = 2000;
 const HEALTH_MS = 15000;
@@ -76,7 +78,8 @@ const S = {
   segTimer: 0, segBusy: false,
   stream: null,          // the live stream object being followed
   streamTimer: 0, streamBusy: false, whepPlaying: false,
-  recClips: [], review: false, recEnded: false, recMuted: true,
+  recClips: [], recOf: null, // the live stream recorded in this tab, and its clips
+  sessions: [], sessionsTimer: 0, sessionBusy: "", sessionsSeen: false, sessionsOld: false, // what is open on the pod (web/js/sessions.js)
   cardLimit: CARD_LIMIT, // 0 = every model of the family
 };
 
@@ -301,7 +304,7 @@ function prewarmState() {
     enabled: S.prewarm.on, locked: S.locked, backend: S.backend, podReady: podReady() && S.pod?.state === "running", podId: S.pod?.id,
     model: S.model, unfit: S.model ? !!modelUnfit(S.model) : false, busy: S.busy || S.segBusy || S.storyBusy || S.streamBusy, warming: !!S.warm,
     prewarming: S.prewarm.model, activeJobs: S.queue.jobs.filter(jobActive).length, done: S.prewarm.done,
-    stream: !!S.stream && !isLiveTerminal(S.stream),
+    stream: (!!S.stream && !isLiveTerminal(S.stream)) || S.sessions.length > 0,
     segment: !!S.seg?.items.some((it) => !["succeeded", "failed"].includes(it.status)),
     story: !!S.story?.view && !["stopped", "ended"].includes(S.story.view.state),
   };
@@ -411,8 +414,9 @@ function renderSegments() {
   const g = S.seg;
   $("seg-text").textContent = segText();
   $("seg-summary").textContent = g?.items.at(-1)?.load_s ? `fv-serve up in ${fmt(g.items.at(-1).load_s)}` : "";
-  $("seg-next").disabled = S.segBusy || !podReady() || !(g ? true : segModelOk());
-  $("seg-next").textContent = S.segBusy ? "Asking…" : g ? `Next segment (#${g.index})` : "First segment";
+  const other = g ? null : blocker();
+  $("seg-next").disabled = S.segBusy || !podReady() || !!other || !(g ? true : segModelOk());
+  $("seg-next").textContent = S.segBusy ? "Asking…" : other ? stopFirst(other) : g ? `Next segment (#${g.index})` : "First segment";
   $("seg-close").disabled = !g || S.segBusy;
   $("seg-phases").hidden = !g?.items.length;
   $("seg-phases").innerHTML = g?.items.length ? segmentSteps(g.items, "Segments") : "";
@@ -428,12 +432,13 @@ function errText(e) {
   return m ? `${m}${e.param ? ` (${e.param})` : ""}` : JSON.stringify(e);
 }
 async function nextSegment() {
-  if (S.segBusy || !podReady()) return;
+  if (S.segBusy || !podReady() || (!S.seg && blocker())) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) { showSegError("Write the segment's prompt first."); showError("Write the segment's prompt first."); layout.reveal("compose"); layout.openFold("prompt"); $("prompt").focus(); return; }
   if (!S.seg && !segModelOk()) { showSegError(`${unfitLabel()}: segments chain on the last frame of the one before.`); return; }
   showSegError(""); showError("");
   layout.reveal("output");
+  const first = !S.seg;
   if (!S.seg) S.seg = { streamId: `str_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`, index: 0, model: S.model.id, items: [], current: null, restarted: false };
   const g = S.seg;
   const body = { stream_id: g.streamId, segment_index: g.index, model: g.model, prompt, duration_sec: Number($("seg-seconds").value) || 6 };
@@ -451,8 +456,9 @@ async function nextSegment() {
     scheduleSegPoll(200);
   } catch (e) {
     if (e instanceof api.AuthError) lock("The studio token was refused."); else showSegError(e.message);
+    if (first) S.seg = null; // the pod has no such stream: the next try starts one
   }
-  S.segBusy = false; renderSegments(); updateGo();
+  S.segBusy = false; renderSegments(); updateGo(); if (first) refreshSessions();
 }
 function scheduleSegPoll(ms) { clearTimeout(S.segTimer); S.segTimer = setTimeout(pollSegments, ms); }
 async function pollSegments() {
@@ -496,7 +502,7 @@ async function closeSegments() {
   segPlayer().reset();
   log.info("segments", "stream.closed", `Segment stream ${g.streamId} closed after ${g.items.length} segment${g.items.length === 1 ? "" : "s"}`, { stream: g.streamId, segments: g.items.length });
   for (const it of g.items) T.forget("segment", it.id);
-  S.seg = null; S.segBusy = false; renderSegments(); updateGo(); renderActivity();
+  S.seg = null; S.segBusy = false; renderSegments(); updateGo(); renderActivity(); refreshSessions();
 }
 // ---- story: a world bible, directions, segments planned ahead and chained (docs/story-streams.md) ----
 // A story takes the models segments take (catalog.js `storyOk`).
@@ -510,9 +516,10 @@ function renderStory() {
   $("story-live").hidden = !g;
   if (!g && podReady() && !S.locked) loadSnapshots();
   const live = !!v && !["stopped", "ended"].includes(v.state);
-  $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk();
+  const other = g ? null : blocker();
+  $("story-start").disabled = S.storyBusy || !podReady() || !storyModelOk() || !!other;
   renderWriters();
-  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? unfitLabel() : "Start story";
+  $("story-start").textContent = S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : other ? stopFirst(other) : !storyModelOk() ? unfitLabel() : "Start story";
   $("story-steer").disabled = !live || S.storyBusy;
   $("story-stop").disabled = !g || S.storyBusy;
   $("story-phases").hidden = !v?.segments?.length;
@@ -697,7 +704,7 @@ async function loadSnapshots() {
   } catch { /* the list is optional */ }
 }
 async function startStory() {
-  if (S.storyBusy || !podReady() || !storyModelOk()) return;
+  if (S.storyBusy || !podReady() || !storyModelOk() || blocker()) return;
   const resume = $("story-resume").value;
   layout.reveal("output");
   if (!resume && document.querySelector("#story-bible .ecard.editing")) { showStoryError("A card is open for editing: save or cancel it first."); document.querySelector("#story-bible .ecard.editing").scrollIntoView({ block: "nearest" }); return; }
@@ -716,7 +723,7 @@ async function startStory() {
     trackPhase(storyPhase(v));
     scheduleStoryPoll(1000);
   } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showStoryError(e.message); }
-  S.storyBusy = false; renderStory(); updateGo();
+  S.storyBusy = false; renderStory(); updateGo(); refreshSessions();
 }
 // A page reload follows the story the pod still runs.
 async function resumeStory() {
@@ -777,7 +784,7 @@ async function stopStory() {
   storyPlayer().reset();
   log.info("story", "story.stopped", `Story ${g.view?.title || g.id} stopped`, { story: g.id, segments: g.view?.segments?.length || 0 });
   T.forget("story", g.id);
-  S.story = null; S.storyBusy = false; renderStory(); updateGo(); renderActivity();
+  S.story = null; S.storyBusy = false; renderStory(); updateGo(); renderActivity(); refreshSessions();
 }
 function liveModelOk() { return liveOk(S.model); }
 // Segments: an h3-engine model chained on the last frame by the pod, or a fastvideo model fv-serve can chain
@@ -809,53 +816,98 @@ function renderLive() {
   }
 }
 function showLiveError(m) { $("live-err").textContent = m || ""; $("live-err").hidden = !m; logShown("stream", m); }
-// ---- the live stream's recording: rewind into what has aired, jump back to the live picture ----
-// (liverec.js records the WHEP stream in short chunks; clipplayer.js plays them.)
+// ---- the live player: the live picture and its recording in one (clipplayer.js) ----
+// (liverec.js records the WHEP stream in short chunks; rewinding plays them.)
 const recChunkS = () => Number(api.store("studio.recChunkS")) > 0 ? Number(api.store("studio.recChunkS")) : 6;
-S.rec = createLiveRecorder({ chunkS: recChunkS(), onClips: (cl) => { S.recClips = cl; if (S.review) livePlayer().setClips(cl, { live: !S.recEnded }); renderRec(); } });
-function livePlayer() {
-  if (!S.livePlayerCp) S.livePlayerCp = createClipPlayer($("live-player"), { onGoLive: leaveReview, onCaughtUp: () => { if (S.stream && !isLiveTerminal(S.stream)) leaveReview(); } });
-  return S.livePlayerCp;
-}
-async function startRecording() {
+const livePlayer = createClipPlayer($("live-player"), { live: $("live-video") });
+S.rec = createLiveRecorder({ chunkS: recChunkS(), onClips: (cl) => { S.recClips = cl; livePlayer.setClips(cl, { live: !!S.stream && !isLiveTerminal(S.stream) }); renderRec(); } });
+async function startRecording(id) {
   if (!recSupported()) return;
   const v = $("live-video");
   for (let k = 0; k < 30 && !v.srcObject; k++) await new Promise((r) => setTimeout(r, 100));
-  if (v.srcObject && !S.rec.recording) S.rec.start(v.srcObject);
+  if (v.srcObject && S.whepPlaying) { S.rec.start(v.srcObject, { keep: S.recOf === id }); S.recOf = id; }
   renderRec();
 }
-function endRecording() { S.rec.stop(); S.recEnded = true; if (S.review) livePlayer().setClips(S.recClips, { live: false }); renderRec(); }
 function renderRec() {
-  const n = S.recClips.length;
-  $("live-rec-bar").hidden = !recSupported() || (!n && !S.rec.recording);
-  const total = buildTimeline(S.recClips).total;
-  $("live-rewind").disabled = !n;
-  $("live-rewind").textContent = S.review ? (S.recEnded ? "✕ Close the recording" : "● Back to live") : S.recEnded ? "▶ Review the recording" : "⏪ Rewind";
-  $("live-rec-text").textContent = n ? `${n} clip${n === 1 ? "" : "s"} recorded in this tab (${fmtTime(total)})${S.recEnded ? "; the stream has ended" : ""}` : S.rec.recording ? "recording…" : "";
+  const n = S.recClips.length, live = !!S.stream && !isLiveTerminal(S.stream);
+  $("live-rec-text").textContent = !live && !n ? "" : !recSupported() ? "This browser cannot record the stream, so it cannot be rewound." : `${n ? `${fmtTime(buildTimeline(S.recClips).total)} recorded in this tab: drag the bar to rewind.` : "Rewinding works once the first seconds are recorded."} Reloading the page keeps the stream but not its recording.`;
 }
-function enterReview() {
-  if (!S.recClips.length || S.review) return;
-  S.review = true;
-  const v = $("live-video");
-  S.recMuted = v.muted; v.muted = true; v.hidden = true; $("live-screen").hidden = true;
-  $("live-dvr").hidden = false;
-  const cp = livePlayer();
-  cp.setClips(S.recClips, { live: !S.recEnded });
-  // A few seconds before the newest, so there is something to rewind from.
-  cp.seekTo(Math.max(buildTimeline(S.recClips).total - 12, 0));
-  renderRec();
+// The player goes on air with a new stream, and keeps what it recorded when the stream ends.
+function goOnAir() {
+  if (S.recOf !== S.stream?.id) { S.rec.clear(); S.recOf = null; }
+  livePlayer.setLiveOn(true); renderRec();
 }
-function leaveReview() {
-  if (!S.review) return;
-  S.review = false;
-  $("live-dvr").hidden = true; $("live-screen").hidden = false;
-  const v = $("live-video");
-  v.hidden = false; v.muted = S.recMuted; v.play?.().catch(() => {});
-  if (S.livePlayerCp) S.livePlayerCp.reset();
-  renderRec();
+async function goOffAir() {
+  S.rec.stop();
+  await stopPlayer($("live-video")); S.whepPlaying = false;
+  livePlayer.setLiveOn(false); renderRec();
+}
+
+// ---- what is open on the pod (sessions.js): one session at a time, listed, picked up again after a
+// reload, and stopped from here whoever started it ----
+function podUp() { return S.backend === "pod" && S.pod?.state === "running" && !!S.pod?.ready && !S.locked; }
+const ownSession = () => (liveMode() ? S.stream?.id : segMode() ? S.seg?.streamId : storyMode() ? S.story?.id : undefined);
+const blocker = () => inTheWay(S.sessions, ownSession());
+function scheduleSessions(ms = SESSIONS_MS) { clearTimeout(S.sessionsTimer); S.sessionsTimer = setTimeout(refreshSessions, ms); }
+async function refreshSessions() {
+  clearTimeout(S.sessionsTimer);
+  if (!podUp()) { S.sessions = []; renderSessions(); return; }
+  if (document.hidden) { scheduleSessions(); return; }
+  try {
+    S.sessions = (await api.getSessions()).sessions || [];
+    S.sessionsOld = false;
+    // The first look after a load: what the pod is running is what this page was showing.
+    if (!S.sessionsSeen && !S.streamBusy && !S.segBusy && !S.storyBusy) {
+      S.sessionsSeen = true;
+      if (S.sessions.length && !S.stream && !S.seg) followSession(S.sessions[0].id);
+    }
+  } catch (e) {
+    if (e instanceof api.AuthError) { lock("The studio token was refused."); return; }
+    if (e.status === 404) { S.sessions = []; S.sessionsOld = true; } // a pod image from before it listed them
+  }
+  renderSessions(); updateGo();
+  if (!S.sessionsOld) scheduleSessions();
+}
+function renderSessions() {
+  const box = $("pod-sessions"), up = podUp();
+  box.hidden = !up;
+  if (!up) return;
+  const own = ownSession();
+  $("session-list").innerHTML = S.sessionsOld ? `<p class="hint">This pod's image is too old to list its sessions. Start a new pod to manage them here.</p>`
+    : !S.sessions.length ? `<p class="hint">Nothing is open. One live stream, segment stream or story runs at a time.</p>`
+      : S.sessions.map((x) => `<div class="item sess" data-session="${esc(x.id)}"><span class="st wait"></span><span class="t">${esc(kindLabel(x))}${x.id === own ? " · shown here" : ""}</span><span class="p" title="${esc(sessionTitle(x))}">${esc(sessionTitle(x).slice(0, 120))}<br>${esc(sessionLine(x, { label: (id) => modelById(S.cat, id)?.label || id }))}</span><span class="controls">${x.id === own ? "" : `<button type="button" class="ghost small" data-do="open">Open</button>`}<button type="button" class="ghost small" data-do="stop"${S.sessionBusy === x.id ? " disabled" : ""}>${S.sessionBusy === x.id ? "Stopping…" : "Stop"}</button></span></div>`).join("");
+}
+// Show a session the pod is running: its mode, its model, and the page following it.
+function followSession(id) {
+  const x = S.sessions.find((s) => s.id === id); if (!x) return;
+  const m = modelById(S.cat, x.model);
+  if (x.kind === "story" && S.story?.id !== x.id) { S.story = null; storyPlayer().reset(); api.store(STORY_KEY, x.id); }
+  if (x.kind === "segments" && S.seg?.streamId !== x.id) { if (S.seg) segPlayer().reset(); S.seg = segFromSession(x); }
+  if (x.kind === "live" && S.stream?.id !== x.id) S.stream = { id: x.id, studio_model: x.model, status: {} };
+  pickMode(x.kind);
+  if (m && S.model?.id !== m.id) pickFamily(m.family, m.id);
+  layout.reveal("output");
+  log.info(x.kind === "live" ? "stream" : x.kind, "session.followed", `Following the ${kindLabel(x).toLowerCase()} the pod is running (${x.id})`, { session: x.id, model: x.model });
+  if (x.kind === "live") { goOnAir(); followStream(); }
+  if (x.kind === "segments") scheduleSegPoll(0);
+  renderMode(); renderSessions(); updateGo();
+}
+async function stopSession(id) {
+  const x = S.sessions.find((s) => s.id === id); if (!x || S.sessionBusy) return;
+  S.sessionBusy = id; renderSessions();
+  // One this page follows is stopped the way its own Stop does, so its panel is put away too.
+  if (S.stream?.id === id && !isLiveTerminal(S.stream)) await stopLive();
+  else if (S.seg?.streamId === id) await closeSegments();
+  else if (S.story?.id === id) await stopStory();
+  else {
+    try { await api.stopSession(id); log.info("pod", "session.stopped", `Stopped the ${kindLabel(x).toLowerCase()} ${id}`, { session: id }); }
+    catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else if (e.status !== 404) showError(`The session did not stop: ${e.message}`); }
+  }
+  S.sessionBusy = "";
+  await refreshSessions();
 }
 async function startStream() {
-  if (S.streamBusy || !podReady() || !liveModelOk()) return;
+  if (S.streamBusy || !podReady() || !liveModelOk() || blocker()) return;
   const prompt = $("prompt").value.trim();
   if (!prompt) { showError("Write the opening prompt first."); layout.openFold("prompt"); $("prompt").focus(); return; }
   showError(""); showLiveError("");
@@ -869,8 +921,8 @@ async function startStream() {
   if (S.size) { body.width = S.size[0]; body.height = S.size[1]; }
   try {
     await warmModel(body.model, () => { $("live-text").textContent = warmText(S.warm); updateGo(); });
-    leaveReview(); S.rec.clear(); S.recEnded = false;
     S.stream = await api.openStream(body);
+    goOnAir();
     log.info("stream", "stream.opened", `Stream ${S.stream.id} opened on ${body.model} (${S.stream.mode || "?"})`, { stream: S.stream.id, model: body.model, mode: S.stream.mode, width: body.width, height: body.height, seed: body.seed });
     trackPhase(streamPhase(S.stream), { model: body.model });
     S.whepPlaying = false;
@@ -880,7 +932,7 @@ async function startStream() {
     if (e instanceof api.AuthError) lock("The studio token was refused.");
     else showError(e.message);
   }
-  S.streamBusy = false; updateGo(); renderLive();
+  S.streamBusy = false; updateGo(); renderLive(); refreshSessions();
 }
 function followStream() {
   clearTimeout(S.streamTimer);
@@ -910,10 +962,12 @@ async function pollStream() {
   const whep = s?.playback?.whep_url;
   if (!S.whepPlaying && whep && s?.status?.output_state === "publishing") {
     S.whepPlaying = true;
-    try { await playWhep($("live-video"), whep); showLiveError(""); startRecording(); }
-    catch (e) { S.whepPlaying = false; showLiveError(`WHEP playback: ${e.message}`); }
+    try {
+      await playWhep($("live-video"), whep); showLiveError(""); startRecording(id);
+      watchWhep((why) => { log.warn("stream", "stream.reconnect", `The live picture stopped (${why}): connecting again`, { stream: id }); S.whepPlaying = false; });
+    } catch (e) { S.whepPlaying = false; showLiveError(`WHEP playback: ${e.message}`); }
   }
-  if (isLiveTerminal(s)) { endRecording(); await stopPlayer($("live-video")); S.whepPlaying = false; renderLive(); updateGo(); return; }
+  if (isLiveTerminal(s)) { await goOffAir(); renderLive(); updateGo(); refreshSessions(); return; }
   S.streamTimer = setTimeout(pollStream, LIVE_MS);
 }
 async function liveCommand(action) {
@@ -930,11 +984,10 @@ async function stopLive() {
   S.streamBusy = true; renderLive();
   try { await api.stopStream(s.id); } catch (e) { if (e instanceof api.AuthError) lock("The studio token was refused."); else showLiveError(e.message); }
   clearTimeout(S.streamTimer);
-  endRecording();
-  await stopPlayer($("live-video")); S.whepPlaying = false;
+  await goOffAir();
   S.stream = { ...s, status: { ...(s.status || {}), state: "closed", output_state: "ended" } };
   trackPhase(streamPhase(S.stream));
-  S.streamBusy = false; renderLive(); updateGo();
+  S.streamBusy = false; renderLive(); updateGo(); refreshSessions();
 }
 function podLive(p) { return !!p?.state && !["none", "gone", "terminated"].includes(p.state); }
 const providerName = (p) => (p === "vast" ? "Vast.ai" : "RunPod");
@@ -960,6 +1013,9 @@ function renderPod(p) {
   updateGo();
   if (!live) S.prewarm.done = null;
   schedulePrewarm();
+  // A pod that turned ready, or another one: look at what it has open.
+  const up = podUp() ? p.id : "";
+  if (up !== S.sessionsPod) { S.sessionsPod = up; S.sessionsOld = false; refreshSessions(); }
   if (storyMode() && !S.story) resumeStory();
 }
 
@@ -1179,24 +1235,25 @@ function foldSummaries() {
 }
 
 function updateGo() {
+  const other = blocker();
   if (storyMode()) {
     renderStory();
-    const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk();
+    const ok = !S.locked && !S.storyBusy && !S.story && podReady() && storyModelOk() && !other;
     $("go").disabled = !ok;
-    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : !storyModelOk() ? unfitLabel() : "Start story";
+    $("go").textContent = S.story ? "Story running" : S.storyBusy ? warmLabel(S.warm) : !podReady() ? "Start the pod first" : other ? stopFirst(other) : !storyModelOk() ? unfitLabel() : "Start story";
     return;
   }
   if (segMode()) {
-    const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk());
+    const ok = !S.locked && !S.segBusy && podReady() && (S.seg ? true : segModelOk() && !other);
     $("go").disabled = !ok;
-    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && !segModelOk() ? unfitLabel() : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
+    $("go").textContent = S.segBusy ? (S.warm ? warmLabel(S.warm) : "Asking…") : !podReady() ? "Start the pod first" : !S.seg && other ? stopFirst(other) : !S.seg && !segModelOk() ? unfitLabel() : S.seg ? `Next segment (#${S.seg.index})` : "First segment";
     return;
   }
   if (liveMode()) {
     const live = !!S.stream && !isLiveTerminal(S.stream);
-    const ok = liveModelOk() && !S.locked && !S.streamBusy && podReady() && !live;
+    const ok = liveModelOk() && !S.locked && !S.streamBusy && podReady() && !live && !other;
     $("go").disabled = !ok;
-    $("go").textContent = S.streamBusy ? warmLabel(S.warm) : live ? "Stream running" : !podReady() ? "Start the pod first" : !liveModelOk() ? unfitLabel() : "Start stream";
+    $("go").textContent = S.streamBusy ? warmLabel(S.warm) : live ? "Stream running" : !podReady() ? "Start the pod first" : other ? stopFirst(other) : !liveModelOk() ? unfitLabel() : "Start stream";
     return;
   }
   const ok = !!S.model && !S.locked && !S.busy && podReady();
@@ -1539,7 +1596,6 @@ $("live-pause").onclick = () => liveCommand("pause");
 $("live-resume").onclick = () => liveCommand("resume");
 $("live-reset").onclick = () => liveCommand("reset");
 $("live-stop").onclick = stopLive;
-$("live-rewind").onclick = () => (S.review ? leaveReview() : enterReview());
 $("story-start").onclick = startStory;
 $("story-develop").onclick = developBible;
 $("story-undo").onclick = undoBible;
@@ -1557,7 +1613,8 @@ $("pod-start").onclick = startPod;
 $("pod-stop").onclick = stopPod;
 $("pod-prewarm").checked = S.prewarm.on;
 $("pod-prewarm").onchange = (e) => { S.prewarm.on = e.target.checked; api.store(PREWARM_KEY, S.prewarm.on ? "1" : "0"); schedulePrewarm(); };
-$("pod-refresh").onclick = () => { refreshPod(); if (!podLive(S.pod) && S.podOptions) loadOffers(); };
+$("session-list").onclick = (e) => { const b = e.target.closest("[data-do]"), id = e.target.closest("[data-session]")?.dataset.session; if (b && id) (b.dataset.do === "stop" ? stopSession : followSession)(id); };
+$("pod-refresh").onclick = () => { refreshPod(); refreshSessions(); if (!podLive(S.pod) && S.podOptions) loadOffers(); };
 for (const b of $("prov-tabs").children) b.onclick = () => {
   if (b.disabled || S.provider === b.dataset.p) return;
   S.provider = b.dataset.p;

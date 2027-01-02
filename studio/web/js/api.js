@@ -66,6 +66,9 @@ export const openStream = (body) => call("/api/streams", { method: "POST", body,
 export const getStream = (id) => call(`/api/streams/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(40_000) });
 export const streamCommand = (id, cmd) => call(`/api/streams/${encodeURIComponent(id)}/commands`, { method: "POST", body: cmd, signal: AbortSignal.timeout(70_000) });
 export const stopStream = (id) => call(`/api/streams/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
+// What is open on the pod: a live stream, a segment stream or a story, one at a time (web/js/sessions.js).
+export const getSessions = () => call("/api/sessions", { signal: AbortSignal.timeout(40_000) });
+export const stopSession = (id) => call(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });
 export const nextSegment = (body) => call("/api/segments", { method: "POST", body, signal: AbortSignal.timeout(620_000) });
 export const getSegment = (id) => call(`/api/segments/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(130_000) });
 export const closeSegmentStream = (id) => call(`/api/segments/streams/${encodeURIComponent(id)}`, { method: "DELETE", signal: AbortSignal.timeout(70_000) });

@@ -71,3 +71,19 @@ the smoke test.
 
 `{"op": "warm", "engine": "h3", "model": "fasth3-v2"}` stages the trees
 and starts the sidecar, returning once `/api/info` reports ready.
+
+## Audio with a starting frame
+
+For FastVideo LTX models advertising `a2v`, supply required `inputs.audio` and
+optionally `inputs.first_image`. Use a matching crop and a short audio excerpt.
+Supply at least `frames / fps` seconds of audio (73 frames at 24 fps need
+3.042 seconds or more). Round up to the next audio sample or include a small
+trailing margin. The first frame guides appearance. It does not lock identity or assign different
+voices to faces. Audio-only requests keep their existing behavior.
+
+```json
+{"op":"generate","engine":"fastvideo","model":"ltx25-distill-sol","task":"a2v",
+ "prompt":"A vocalist at the microphone","width":480,"height":832,"frames":73,
+ "inputs":{"audio":{"url":"https://example.org/vocal.wav"},
+           "first_image":{"url":"https://example.org/solo.jpg"}}}
+```

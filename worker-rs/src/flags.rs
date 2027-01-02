@@ -1451,6 +1451,30 @@ mod tests {
     use crate::catalog::Catalog;
     use serde_json::json;
 
+    #[test]
+    fn a2v_requires_audio_and_forwards_optional_first_frame() {
+        let c = catalog();
+        let mut request = json!({
+            "engine": "fastvideo", "model": "ltx25-a2v-guided", "task": "a2v",
+            "prompt": "Vocal solo", "inputs": {"first_image": {"url": "https://e/start.jpg"}}
+        });
+        assert!(c.validate(&request).unwrap_err().message.contains("audio"));
+        request["inputs"]["audio"] = json!({"url": "https://e/voice.wav"});
+        let job = c.validate(&request).unwrap();
+        assert!(job.inputs.first_image.is_some());
+        assert!(job.inputs.audio.is_some());
+        let media = MediaUrls {
+            audio: Some("https://e/voice.wav".into()),
+            first_image: Some("https://e/start.jpg".into()),
+            ..Default::default()
+        };
+        let body = fastvideo_body(&job, &c.knobs, &media, None).unwrap();
+        assert_eq!(body["audio_url"], json!("https://e/voice.wav"));
+        assert_eq!(body["image_url"], json!("https://e/start.jpg"));
+        request["inputs"]["last_image"] = json!({"url": "https://e/end.jpg"});
+        assert!(c.validate(&request).is_err());
+    }
+
     fn settings() -> EngineSettings {
         EngineSettings {
             h3_bin: "h3".into(),

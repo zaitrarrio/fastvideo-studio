@@ -109,8 +109,13 @@
   "a2v": {
    "label": "Audio to video",
    "inputs": [
-    "audio"
-   ]
+    "audio",
+    "first_image"
+   ],
+   "optional": [
+    "first_image"
+   ],
+   "help": "Drive motion with audio. Add a first frame to guide appearance and framing."
   },
   "long": {
    "label": "Long video",

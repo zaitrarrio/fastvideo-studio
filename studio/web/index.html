@@ -63,6 +63,10 @@
           <label class="check" title="Stage and load the picked model as soon as the pod is ready, and when another model is picked. Never while a job, stream, segment or story is running."><input type="checkbox" id="pod-prewarm" checked> Warm the picked model</label>
           <span class="hint" id="pod-hint">A pod keeps every engine resident: no queue, no cold start, and it bills by the hour until it is stopped or reaches its cap.</span>
         </div>
+        <div id="pod-sessions" hidden>
+          <span class="label">Open on the pod</span>
+          <div class="history" id="session-list" aria-live="polite"></div>
+        </div>
       </div>
 
       <div class="modes" id="modes" role="group" aria-label="Mode" hidden>
@@ -169,14 +173,8 @@
     <section class="panel" id="live" aria-labelledby="live-h" hidden>
       <div class="controls"><h2 id="live-h" style="flex:1">Live</h2><span class="summary" id="live-summary" aria-live="polite"></span></div>
       <div class="phases" id="live-phases" hidden></div>
-      <div class="screen" id="live-screen">
-        <video id="live-video" autoplay playsinline muted controls></video>
-      </div>
-      <div id="live-dvr" hidden><div id="live-player" aria-label="Recording of the live stream"></div></div>
-      <div class="cp-bar" id="live-rec-bar" hidden>
-        <button type="button" id="live-rewind" disabled title="Play what has aired; drag back to any point">⏪ Rewind</button>
-        <span id="live-rec-text" class="hint" aria-live="polite"></span>
-      </div>
+      <div id="live-player" aria-label="Live stream player"><video id="live-video" autoplay playsinline muted></video></div>
+      <p class="hint" id="live-rec-text"></p>
       <p class="hint" id="live-text" aria-live="polite">No stream.</p>
       <div id="live-world">
         <div class="row">

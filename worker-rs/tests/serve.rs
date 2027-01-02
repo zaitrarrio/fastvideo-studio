@@ -355,6 +355,64 @@ fn a_live_stream_is_a_director_session_where_fv_serve_has_them() {
     assert_eq!(code, 201, "{s}");
 }
 
+/// One session at a time, listed with what a page needs to pick it up again, and stopped by its id
+/// whichever kind it is.
+#[test]
+fn a_pod_lists_its_session_refuses_a_second_and_stops_it() {
+    let dir = fvstudio::tempdir("serve-sessions");
+    let fake = FakeFvServe::start(dir.join("fvfiles"), 2, 0.1, None);
+    fake.state.lock().unwrap().director = true;
+    let mut env = env_map(&dir);
+    env.insert("STUDIO_FV_FAKE".into(), "1".into());
+    env.insert("STUDIO_FV_PORT".into(), fake.fake.port.to_string());
+    let pod = Pod::start(env);
+    let list = || pod.call("GET", "/sessions", None, true).1["sessions"].as_array().unwrap().clone();
+    assert_eq!(list(), Vec::<Value>::new());
+    assert_eq!(pod.call("GET", "/sessions", None, false).0, 401);
+
+    let live = json!({"model": "sol-h3", "prompt": "a harbour at night"});
+    let segment = |stream: &str, index: u64| json!({"stream_id": stream, "segment_index": index, "model": "sfwan21-1.3b", "prompt": format!("beat {index}"), "duration_sec": 6});
+    let h3 = json!({"stream_id": "h1", "segment_index": 0, "model": "h3-plug4", "prompt": "a fox"});
+    let story = json!({"world": {"premise": "a lighthouse keeper", "style": "", "entities": []}, "generation": {"model": "h3-plug4", "upsample": false}});
+    let kinds = [("/streams", live, "live"), ("/segments", segment("s1", 0), "segments"), ("/segments", h3, "segments"), ("/story", story, "story")];
+    for (path, body, kind) in &kinds {
+        let (code, v) = pod.call("POST", path, Some(body.clone()), true);
+        assert!((200..300).contains(&code), "{kind}: {code} {v}");
+        let open = list();
+        assert_eq!(open.len(), 1, "{open:?}");
+        let s = &open[0];
+        let id = s["id"].as_str().unwrap().to_string();
+        assert_eq!(s["kind"], *kind, "{s}");
+        assert!(s["started_at"].as_f64().unwrap() > 0.0 && !s["prompt"].as_str().unwrap().is_empty(), "{s}");
+        // No other session, of any kind or model, while it is open.
+        for (p2, b2, _) in &kinds {
+            let mut b2 = b2.clone();
+            if *p2 == "/segments" {
+                b2["stream_id"] = json!("another");
+            }
+            let (code, v) = pod.call("POST", p2, Some(b2), true);
+            assert_eq!(code, 409, "{kind} then {p2}: {v}");
+            assert_eq!((v["where"].as_str(), v["sessions"][0]["id"].as_str()), (Some("session"), Some(id.as_str())), "{v}");
+        }
+        assert_eq!(pod.call("DELETE", "/sessions/nope", None, true).0, 404);
+        let (code, v) = pod.call("DELETE", &format!("/sessions/{id}"), None, true);
+        assert!((200..300).contains(&code), "{kind}: {code} {v}");
+        assert_eq!(list(), Vec::<Value>::new(), "{kind}");
+    }
+
+    // A segment stream goes on with its own segments, and lists them.
+    for i in 0..2 {
+        assert_eq!(pod.call("POST", "/segments", Some(segment("s2", i)), true).0, 202);
+    }
+    let s = list().remove(0);
+    let segs: Vec<_> = s["segments"].as_array().unwrap().iter().map(|x| (x["index"].as_u64(), x["prompt"].as_str(), x["id"].is_string())).collect();
+    assert_eq!(segs, [(Some(0), Some("beat 0"), true), (Some(1), Some("beat 1"), true)]);
+    // Its engine died: stopping it still frees the pod.
+    drop(fake);
+    assert!((200..300).contains(&pod.call("DELETE", "/sessions/s2", None, true).0));
+    assert_eq!(list(), Vec::<Value>::new());
+}
+
 /// The Studio writes for a model the catalog marks; here with no llama-server to stand in for it.
 #[test]
 fn a_model_with_a_hosted_writer_is_written_through_the_relay() {
@@ -485,12 +543,10 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
     assert_eq!(code, 409, "{conflict}");
     let msg = conflict["error"].as_str().unwrap();
     assert!(
-        msg.contains("keeps one model resident")
-            && msg.contains(id.as_str())
-            && msg.contains("sol-h3"),
+        msg.contains("a live stream is open on this pod") && msg.contains(id.as_str()),
         "{msg}"
     );
-    // The same model reaches fv-serve, which is busy with the open stream.
+    // The same model is refused too: one session at a time, whatever it runs.
     assert_eq!(
         pod.call(
             "POST",
@@ -499,7 +555,7 @@ fn serve_opens_and_drives_live_streams_on_the_models_fv_serve() {
             true
         )
         .0,
-        429
+        409
     );
 
     // A job submitted now waits for the stream.
@@ -1289,7 +1345,7 @@ fn serve_runs_segments_and_mirrors_their_mp4s_to_the_bucket() {
         conflict["error"]
             .as_str()
             .unwrap()
-            .contains("segment stream s1 on sfwan21-1.3b"),
+            .contains("a segment stream is open on this pod (s1 on sfwan21-1.3b)"),
         "{conflict}"
     );
     assert_eq!(
@@ -1476,6 +1532,9 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     // A prompt must pass the job validator (2000 characters): with the prompt model away and no direction,
     // the premise is the prompt, cut to the limit (the first re-run of a story on a pod failed every render
     // with "prompt is over 2000 characters" because H3's budget is 3200).
+    // One session at a time: the first story ends before the next starts.
+    assert_eq!(make(json!({"world": {"premise": "another", "style": ""}})).0, 409);
+    assert_eq!(pod.call("DELETE", &format!("/story/{id}"), None, true).0, 200);
     let long = "A lighthouse keeper keeps the light on a stormy island. ".repeat(120);
     let (code, lp) = make(json!({"world": {"premise": long, "style": ""}}));
     assert_eq!(code, 201, "{lp}");
@@ -1503,12 +1562,11 @@ fn a_story_stream_plans_steers_and_survives_a_missing_prompt_model_and_failing_r
     assert!(e["error"].as_str().unwrap().contains("script"), "{e}");
 
     // Stopping removes the stream and its segments.
-    let (code, v) = pod.call("DELETE", &format!("/story/{id}"), None, true);
+    let (code, v) = pod.call("DELETE", &format!("/story/{sid}"), None, true);
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["state"], "stopped");
-    assert_eq!(pod.call("GET", &format!("/story/{id}"), None, true).0, 404);
-    assert_eq!(pod.call("DELETE", &format!("/story/{id}"), None, true).0, 404);
-    pod.call("DELETE", &format!("/story/{sid}"), None, true);
+    assert_eq!(pod.call("GET", &format!("/story/{sid}"), None, true).0, 404);
+    assert_eq!(pod.call("DELETE", &format!("/story/{sid}"), None, true).0, 404);
 }
 
 #[test]

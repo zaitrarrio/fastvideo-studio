@@ -95,7 +95,8 @@ function jobView(job, now, origin) {
 // ---- the mock live stream: a causal stream "publishing" to a WHEP URL (the page's RTCPeerConnection is stubbed
 // in the browser: it hands the video element a canvas stream, so the recorder has something to record) ----
 let mockStream = null;
-const mockSegs = new Map();
+const mockSegs = new Map(), mockSessionStops = [];
+let mockSegStream = null;
 function streamView(st, origin) {
   return { id: st.id, mode: st.mode, status: { state: st.stopped ? "closed" : "streaming", output_state: st.stopped ? "ended" : "publishing" }, session: { prompt: "a fox" }, playback: { whep_url: origin + "/mock/whep" }, segments: st.segments || [], prompt_version: 1, ...(st.opened ? { writer_error: null, note: null } : {}) };
 }
@@ -218,6 +219,13 @@ function startServer(media) {
         return send(res, 200, { model: mw[1], state: "ready", load_s: 0, weights_only: true, elapsed_s: 4 });
       }
       if (url.pathname === "/api/pod") return send(res, 200, process.env.MOCK_NO_POD ? { state: "none" } : { id: "mockpod", state: "running", ready: true, gpu: "mock", health: { busy: false, queued: 0, jobs_done: 0, uptime_s: 60 } });
+      // What is open on the pod, as its GET /sessions tells it.
+      const openNow = () => [
+        ...(mockStream && !mockStream.stopped ? [{ id: mockStream.id, kind: "live", model: "sfwan21-1.3b", prompt: "a red fox trots through snow", started_at: mockStream.started / 1000 }] : []),
+        ...(mockSegStream ? [{ id: mockSegStream.id, kind: "segments", model: "sfwan21-1.3b", prompt: mockSegStream.segments[0].prompt, started_at: mockSegStream.at / 1000, segment_count: mockSegStream.segments.length, segments: mockSegStream.segments }] : []),
+      ];
+      if (url.pathname === "/api/sessions") return send(res, 200, { sessions: openNow() });
+      if (url.pathname.startsWith("/api/sessions/") && req.method === "DELETE") { if (mockStream) mockStream.stopped = true; mockSegStream = null; mockSessionStops.push(url.pathname.split("/").pop()); return send(res, 200, { state: "closed" }); }
       if (url.pathname === "/api/streams" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); mockStreamCalls.push(b); mockStream = { id: "fvdirector_mock", mode: "director", started: Date.now(), stopped: false, segments: [{ segment_index: 0, chunk_index: 0, summary: "The fox sets out", prompt: `A red fox trots out of the pines. ${b.style || ""}`, fallback: false }] }; return send(res, 201, streamView(mockStream, origin)); }
       if (/^\/api\/streams\/[^/]+\/commands$/.test(url.pathname) && mockStream) {
         const b = JSON.parse(body.toString() || "{}"); mockStreamCalls.push(b);
@@ -227,10 +235,10 @@ function startServer(media) {
       }
       const ms = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
       if (ms && mockStream) { if (req.method === "DELETE") { mockStream.stopped = true; return send(res, 200, { id: mockStream.id, state: "closed" }); } return send(res, 200, streamView(mockStream, origin)); }
-      if (url.pathname === "/api/segments" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); const id = `mockseg_${b.segment_index}`; mockSegs.set(id, { t0: Date.now(), index: b.segment_index }); return send(res, 202, { id, status: "queued", load_s: 0, planned_duration_sec: 5.2 }); }
+      if (url.pathname === "/api/segments" && req.method === "POST") { const b = JSON.parse(body.toString() || "{}"); const id = `mockseg_${b.segment_index}`; mockSegs.set(id, { t0: Date.now(), index: b.segment_index }); mockSegStream ||= { id: b.stream_id, at: Date.now(), segments: [] }; mockSegStream.segments.push({ id, index: b.segment_index, prompt: b.prompt, reset: false, planned_duration_sec: 5.2 }); return send(res, 202, { id, status: "queued", load_s: 0, planned_duration_sec: 5.2 }); }
       const sg = url.pathname.match(/^\/api\/segments\/(mockseg_\d+)$/);
       if (sg && mockSegs.has(sg[1])) { const m = mockSegs.get(sg[1]), done = Date.now() - m.t0 > 800; return send(res, 200, done ? { id: sg[1], status: "succeeded", video_url: origin + "/mock/video.mp4", duration_sec: 5.2 } : { id: sg[1], status: "running" }); }
-      if (url.pathname.startsWith("/api/segments/streams/")) return send(res, 200, { stream_id: "x", state: "closed" });
+      if (url.pathname.startsWith("/api/segments/streams/")) { mockSegStream = null; return send(res, 200, { stream_id: "x", state: "closed" }); }
       if (url.pathname === "/api/story/writers") return send(res, 200, process.env.MOCK_NO_WRITER ? { available: false, why: "no writer has a key (ANTHROPIC_API_KEY, OPENAI_API_KEY or GROQ_API_KEY)" } : { available: true, provider: "anthropic", model: "claude-opus-5-5", why: "auto → anthropic" });
       if (url.pathname === "/api/story/bible" && req.method === "POST") {
         const b = JSON.parse(body.toString() || "{}");
@@ -582,33 +590,57 @@ async function liveFlow(browser, base) {
   await page.screenshot({ path: path.join(os.tmpdir(), "live-director.png") });
   // The live picture plays (a canvas stream) and is recorded in 2 s chunks.
   await page.waitForFunction(() => { const v = document.getElementById("live-video"); return v.srcObject && v.readyState >= 2; }, null, { timeout: 15000 });
-  await page.waitForFunction(() => !document.getElementById("live-rewind").disabled, null, { timeout: 15000 });
-  await page.waitForFunction(() => /^[3-9] clips recorded/.test(document.getElementById("live-rec-text").textContent), null, { timeout: 20000 });
-  console.log(`  recording: ${await page.$eval("#live-rec-text", (e) => e.textContent)}`);
-  // Rewind: the recording plays in the clip player, the live picture hides.
-  await page.click("#live-rewind");
-  await page.waitForSelector("#live-dvr:not([hidden])");
-  if (await page.$eval("#live-video", (v) => !v.hidden)) throw new Error("the live video should hide while reviewing");
-  await page.waitForFunction(() => { const a = document.querySelector("#live-player .cp-a"); return a && a.src && a.readyState >= 2; }, null, { timeout: 10000 });
-  const lp = () => page.evaluate(() => ({ max: Number(document.querySelector("#live-player .cp-seek").max), value: Number(document.querySelector("#live-player .cp-seek").value), label: document.querySelector("#live-player .cp-live").textContent, clips: document.querySelectorAll("#live-player .cp-ticks i").length + 1 }));
+  const lp = () => page.evaluate(() => {
+    const q = (x) => document.querySelector(`#live-player ${x}`);
+    return { max: Number(q(".cp-seek").max), value: Number(q(".cp-seek").value), label: q(".cp-live").textContent, air: !q("#live-video").hidden, over: q(".cp-over").hidden ? "" : q(".cp-over").textContent, clips: document.querySelectorAll("#live-player .cp-ticks i").length + 1 };
+  });
+  const until = (fn, ms = 15000) => page.waitForFunction(fn, null, { timeout: ms });
+  await until(() => document.querySelectorAll("#live-player .cp-ticks i").length >= 2, 20000);
+  // One set of controls, its icons drawn rather than typed.
+  const bars = await page.evaluate(() => ({ native: [...document.querySelectorAll("#live video")].filter((v) => v.controls).length, bars: document.querySelectorAll("#live .cp-bar").length, icons: [...document.querySelectorAll("#live .cp-bar button:not(.cp-live)")].map((b) => !!b.querySelector("svg path")) }));
+  if (bars.native || bars.bars !== 1 || bars.icons.length !== 5 || bars.icons.includes(false)) throw new Error(`the live player's controls: ${JSON.stringify(bars)}`);
+  // And they can be seen: in the light theme they were dark on the bar's near-black (2027-01-02).
+  const seen = await page.evaluate(() => { const lum = (c) => c.match(/\d+/g).slice(0, 3).reduce((a, x) => a + Number(x), 0) / 3; return lum(getComputedStyle(document.querySelector("#live .cp-play")).color) - lum(getComputedStyle(document.querySelector("#live .cp-bar")).backgroundColor); });
+  if (seen < 128) throw new Error(`the icons are ${seen} of 255 away from their bar`);
   let r = await lp();
-  console.log(`  rewound into the recording: ${r.clips} clips, ${r.value.toFixed(1)} of ${r.max.toFixed(1)} s, "${r.label.trim()}"`);
-  // Scrub to the very start: a recorded webm must seek (the player makes it seekable).
+  if (!r.air || r.label !== "LIVE" || r.over) throw new Error(`on air: ${JSON.stringify(r)}`);
+  console.log(`  on air, one control bar, ${r.max.toFixed(1)} s recorded behind it`);
+  await page.click("#live-player .cp-mute");
+  if (await page.$eval("#live-video", (v) => v.muted)) throw new Error("unmute did not reach the live picture");
+  await page.screenshot({ path: path.join(DOCS, "screenshot-live.png") });
+  // Drag back: the recording plays in the same player, silent live picture behind it.
   await page.evaluate(() => { const x = document.querySelector("#live-player .cp-seek"); x.value = "0.2"; x.dispatchEvent(new Event("input", { bubbles: true })); x.dispatchEvent(new Event("change", { bubbles: true })); });
-  await page.waitForFunction(() => { const a = [...document.querySelectorAll("#live-player video")].find((v) => !v.hidden); return a && a.currentTime >= 0 && a.currentTime < 1.5 && !a.paused; }, null, { timeout: 8000 });
-  await page.waitForFunction(() => Number(document.querySelector("#live-player .cp-seek").value) > 0.5, null, { timeout: 8000 }); // it plays on from there
-  console.log("  scrubbed to the start and it plays on");
-  // Back to the live picture.
+  await until(() => { const a = [...document.querySelectorAll("#live-player video")].find((v) => !v.hidden); return a && a.id !== "live-video" && a.currentTime >= 0 && a.currentTime < 1.5 && !a.paused; }, 8000);
+  await until(() => Number(document.querySelector("#live-player .cp-seek").value) > 0.5, 8000); // it plays on from there
+  if (!(await page.$eval("#live-video", (v) => v.muted))) throw new Error("the live sound plays over the recording");
   await page.click("#live-player .cp-live");
-  await page.waitForSelector("#live-dvr", { state: "hidden" });
-  if (await page.$eval("#live-video", (v) => v.hidden)) throw new Error("the live video should be back");
-  console.log("  back to live: the live picture shows again");
-  // Stopping keeps the recording to review.
-  await page.click("#live-stop");
-  await page.waitForFunction(() => /Review the recording/.test(document.getElementById("live-rewind").textContent), null, { timeout: 10000 });
-  await page.click("#live-rewind");
-  await page.waitForSelector("#live-dvr:not([hidden])");
-  console.log(`  after the stream ended: "${await page.$eval("#live-rewind", (b) => b.textContent)}", "${await page.$eval("#live-player .cp-live", (b) => b.textContent)}"`);
+  r = await lp();
+  if (!r.air || r.label !== "LIVE") throw new Error(`back to live: ${JSON.stringify(r)}`);
+  console.log("  rewound to the start, played on, and back to live");
+  // A reload follows the stream the pod still runs, whatever mode the page was left in.
+  await page.click('#modes [data-mode="clip"]');
+  await page.reload();
+  await until(() => !document.getElementById("live").hidden && /The fox sets out/.test(document.getElementById("live-beats").textContent));
+  await until(() => { const v = document.getElementById("live-video"); return !v.hidden && v.srcObject && v.readyState >= 2; });
+  const row = await page.$eval("#session-list", (e) => e.textContent);
+  if (!/Live stream · shown here/.test(row)) throw new Error(`the pod's session list: ${row}`);
+  console.log(`  reloaded: the stream goes on; listed as "${row.slice(0, 80)}"`);
+  // Nothing else starts while it is open.
+  await page.click('#modes [data-mode="segments"]');
+  const go = await page.$eval("#go", (b) => [b.textContent, b.disabled]);
+  if (go[0] !== "Stop the open live stream first" || !go[1]) throw new Error(`a second session: ${go}`);
+  await page.screenshot({ path: path.join(DOCS, "screenshot-sessions.png") });
+  await page.click('#session-list [data-do="open"]');
+  await until(() => !document.getElementById("live").hidden);
+  await until(() => document.querySelectorAll("#live-player .cp-ticks i").length >= 1, 20000);
+  // Stopped from the list: the recording stays, and the next session may start.
+  await page.click('#session-list [data-do="stop"]');
+  await until(() => /Nothing is open/.test(document.getElementById("session-list").textContent));
+  await until(() => /Press play to watch the recording/.test(document.querySelector("#live-player .cp-over").textContent));
+  if (await page.$eval("#go", (b) => b.textContent !== "Start stream" || b.disabled)) throw new Error("the next stream cannot start");
+  await page.click("#live-player .cp-play");
+  await until(() => { const a = [...document.querySelectorAll("#live-player video")].find((v) => !v.hidden); return a && a.id !== "live-video" && a.currentTime > 0.3; }, 8000);
+  console.log("  stopped from the list; the recording plays; the next stream may start");
   await page.screenshot({ path: path.join(DOCS, "screenshot-live-review.png") });
   await ctx.close();
   if (errors.length) throw new Error(`page errors: ${errors.join(" | ")}`);
@@ -654,6 +686,10 @@ async function segmentsFlow(browser, base) {
   await page.click("#seg-player .cp-live");
   await page.waitForFunction(() => document.querySelector("#seg-player .cp-live").classList.contains("live"), null, { timeout: 5000 });
   console.log("  jumped to the newest");
+  // A reload keeps the stream: its segments come back and the next one continues it.
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll("#seg-list .st.ok").length === 3 && /Next segment \(#3\)/.test(document.getElementById("go").textContent), null, { timeout: 15000 });
+  console.log("  reloaded: three segments back, the fourth is next");
   await page.click("#seg-close");
   await page.waitForFunction(() => document.querySelectorAll("#seg-list .item").length === 0, null, { timeout: 8000 });
   await ctx.close();

@@ -1,13 +1,24 @@
 // The live stream's state on the page (studio/web/js/live.js).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { beats, clipFailure, commandFor, liveDead, liveText, worldOf } from "../web/js/live.js";
+import { beats, clipFailure, commandFor, liveDead, liveText, STALL_MS, whepStalled, worldOf } from "../web/js/live.js";
 import { castFromCards } from "../web/js/story.js";
 
 const failed = { type: "clip_failed", data: { reason: "height must be a multiple of 64" } };
 const stream = (over = {}, session = {}) => ({
   id: "s", mode: "clip", status: { state: "starting", output_state: "idle", first_frame_ms: null }, events: [failed],
   session: { playing: false, clips_played: 0, generation_queued: 0, playout_queued: 0, ...session }, ...over,
+});
+
+describe("a live picture that stops arriving", () => {
+  it("is given up after a silence, from the start or after playing, and not before", () => {
+    const seen = { bytes: 0, at: 0 };
+    assert.equal(whepStalled(seen, 0, STALL_MS - 1), false);
+    assert.equal(whepStalled(seen, 0, STALL_MS), true, "it never carried any");
+    assert.equal(whepStalled(seen, 500, STALL_MS), false, "bytes came: the clock starts again");
+    assert.equal(whepStalled(seen, 500, 2 * STALL_MS - 1), false);
+    assert.equal(whepStalled(seen, 500, 2 * STALL_MS), true);
+  });
 });
 
 describe("a live stream whose clips fail", () => {

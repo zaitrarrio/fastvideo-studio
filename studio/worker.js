@@ -25,6 +25,7 @@ import {giaRoute} from './gia-media.js';
 //   POST /api/streams           open a live stream on the pod ({model, prompt, upsample?, style?, entities?, max_seconds?, …}) → the stream object (playback.whep_url)
 //   GET  /api/streams/:id       its state; POST /api/streams/:id/commands {type, data}; DELETE /api/streams/:id stops it
 //   POST /api/segments          the next segment of a stream ({stream_id, segment_index, model, prompt, duration_sec, …}) → 202 segment
+//   GET  /api/sessions          what is open on the pod (one live stream, segment stream or story); DELETE /api/sessions/:id stops it
 //   GET  /api/segments/:id      the segment (video_url once succeeded); GET / DELETE /api/segments/streams/:id its session
 //
 // Every /api/* request is logged as one JSON line (log.js: route, status, ms, the ids, never a prompt
@@ -149,6 +150,9 @@ async function handleApi(request, env, url) {
     if (sub === "events") return method === "GET" ? storyEvents(id, url, env) : methodNotAllowed("GET");
     return method === "POST" ? storyPost(id, sub, request, env) : methodNotAllowed("POST");
   }
+  if (path === "/api/sessions") return method === "GET" ? sessionList(env) : methodNotAllowed("GET");
+  const session = path.match(/^\/api\/sessions\/([A-Za-z0-9_.-]{1,80})$/);
+  if (session) return method === "DELETE" ? sessionStop(session[1], env) : methodNotAllowed("DELETE");
   if (path === "/api/streams") return method === "POST" ? streamOpen(request, env) : methodNotAllowed("POST");
   const stream = path.match(/^\/api\/streams\/([A-Za-z0-9_-]+)(\/commands)?$/);
   if (stream && stream[2]) return method === "POST" ? streamCommand(stream[1], request, env) : methodNotAllowed("POST");
@@ -925,6 +929,18 @@ async function storyBible(request, env) {
 async function storySnapshots(env) {
   const rec = await podRequired(env);
   return json(await pod(env, rec, "/story/snapshots", { timeoutMs: 60_000 }));
+}
+
+// What is open on the pod (one session at a time): a live stream, a segment stream or a story.
+async function sessionList(env) {
+  const rec = await podRequired(env);
+  return json(await pod(env, rec, "/sessions", { timeoutMs: 30_000 }));
+}
+
+async function sessionStop(id, env) {
+  const rec = await podRequired(env);
+  await pod(env, rec, `/sessions/${id}`, { method: "DELETE", timeoutMs: 60_000 });
+  return json({ id, state: "closed" });
 }
 
 async function storyList(env) {

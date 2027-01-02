@@ -39,9 +39,10 @@ export function createLiveRecorder({ chunkS = 6, maxClips = 60, onClips } = {}) 
   }
 
   return {
-    // Start recording `mediaStream` (the WHEP video's srcObject). A new stream drops the old recording.
-    start(mediaStream) {
-      this.clear();
+    // Start recording `mediaStream` (the WHEP video's srcObject). `keep`: the same stream, connected
+    // again, goes on with its recording; otherwise the old one is dropped.
+    start(mediaStream, { keep = false } = {}) {
+      if (keep) this.stop(); else this.clear();
       if (!supported() || !mediaStream) return false;
       stream = mediaStream; running = true; begin();
       return true;

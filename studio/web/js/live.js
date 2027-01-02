@@ -3,7 +3,7 @@
 
 export const LIVE_TERMINAL = new Set(["closed", "ended", "failed", "stopped"]);
 
-let pc = null, resource = null;
+let pc = null, resource = null, watch = 0;
 
 // Play a WHEP URL into `video`: offer recvonly video + audio, POST the SDP,
 // set the answer; the Location header is the resource to DELETE on stop.
@@ -27,7 +27,32 @@ export async function playWhep(video, url) {
   await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });
 }
 
+// Whether a WHEP connection has died: `seen` is what the last look kept ({bytes, at}), `now` ms. A
+// connection that carries no video for STALL_MS is dead, one that never carried any too: Cloudflare can
+// accept a viewer before the broadcast's first frame and then send nothing.
+export const STALL_MS = 12_000;
+export function whepStalled(seen, bytes, now) {
+  if (bytes > seen.bytes) { seen.bytes = bytes; seen.at = now; }
+  return now - seen.at >= STALL_MS;
+}
+
+// Calls `onLost(why)` once when the connection being played fails or goes silent.
+export function watchWhep(onLost) {
+  clearInterval(watch);
+  const mine = pc, seen = { bytes: 0, at: Date.now() };
+  if (!mine?.getStats) return;
+  const lost = (why) => { clearInterval(watch); if (pc === mine) onLost(why); };
+  watch = setInterval(async () => {
+    if (pc !== mine) return clearInterval(watch);
+    if (["failed", "closed"].includes(mine.connectionState)) return lost("the connection failed");
+    let bytes = 0;
+    try { (await mine.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "video") bytes += r.bytesReceived || 0; }); } catch { return; }
+    if (pc === mine && whepStalled(seen, bytes, Date.now())) lost("no video is arriving");
+  }, 2000);
+}
+
 export async function stopPlayer(video) {
+  clearInterval(watch);
   if (resource) { try { await fetch(resource, { method: "DELETE" }); } catch {} resource = null; }
   if (pc) { pc.close(); pc = null; }
   if (video) video.srcObject = null;
